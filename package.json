@@ -83,5 +83,12 @@
     "optimistic-updates",
     "zero-dependency",
     "typescript"
-  ]
+  ],
+  "cplieger": {
+    "browsers": [
+      "chromium",
+      "firefox",
+      "webkit"
+    ]
+  }
 }

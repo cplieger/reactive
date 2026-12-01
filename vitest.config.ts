@@ -23,6 +23,23 @@ function chromium() {
   };
 }
 
+// The browsers the browser projects run in, which CI sets from package.json's
+// cplieger.browsers. Chromium alone runs when it is unset, as locally.
+const ENGINES = (process.env["CPLIEGER_BROWSERS"] ?? "chromium").split(",") as (
+  "chromium" | "firefox" | "webkit"
+)[];
+
+function engines() {
+  return {
+    ...chromium(),
+    instances: ENGINES.map((browser) =>
+      browser === "chromium"
+        ? { browser }
+        : { browser, provider: playwright({ launchOptions: {} }) },
+    ),
+  };
+}
+
 const EXCLUDE = ["**/node_modules/**", "**/.stryker-tmp/**"];
 
 const strict = {
@@ -62,7 +79,7 @@ export default defineConfig({
           isolate: true,
           exclude: [...EXCLUDE, "src/**/*.node.test.ts"],
           include: ["src/index.exports.test.ts", "src/signal/**/*.test.ts", "src/dom/**/*.test.ts"],
-          browser: chromium(),
+          browser: engines(),
         },
       },
       {
@@ -71,7 +88,7 @@ export default defineConfig({
           isolate: true,
           exclude: [...EXCLUDE, "src/**/*.node.test.ts"],
           include: ["src/fetch/**/*.test.ts"],
-          browser: chromium(),
+          browser: engines(),
         },
       },
       {
@@ -81,7 +98,7 @@ export default defineConfig({
           include: ["src/actions/**/*.test.ts"],
           isolate: true,
           exclude: [...EXCLUDE, "src/**/*.node.test.ts"],
-          browser: chromium(),
+          browser: engines(),
         },
       },
       {
