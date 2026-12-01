@@ -168,6 +168,39 @@ describe("patch: a focused field survives a re-patch of the tree around it", () 
     expect(document.activeElement).toBe(field);
     expect([field.selectionStart, field.selectionEnd]).toEqual([5, 5]);
   });
+
+  it("keeps focus in a keyed row that a reorder moves", () => {
+    const parent = host();
+    const render = (keys: string[]): void => {
+      patch(parent, ...keys.map((k) => el("li", { "data-col": k }, el("input", { name: k }))));
+    };
+    render(["a", "b", "c"]);
+    const field = parent.querySelector<HTMLInputElement>("input[name=c]")!;
+    field.focus();
+
+    render(["c", "b", "a"]);
+
+    expect([...parent.children].map((r) => r.getAttribute("data-col"))).toEqual(["c", "b", "a"]);
+    expect(document.activeElement, "the focused row was re-seated").toBe(field);
+  });
+
+  it("moves only the keyed row that changed place", () => {
+    const parent = host();
+    const keys = Array.from({ length: 50 }, (_, i) => `k${String(i)}`);
+    const render = (order: string[]): void => {
+      patch(parent, ...order.map((k) => keyedRow(k, k)));
+    };
+    render(keys);
+    const watch = new MutationObserver(() => undefined);
+    watch.observe(parent, { childList: true });
+
+    render([...keys.slice(1), "k0"]);
+
+    const removed = watch.takeRecords().flatMap((r) => [...r.removedNodes]);
+    watch.disconnect();
+    expect(removed.map((n) => (n as Element).getAttribute("data-col"))).toEqual(["k0"]);
+    expect(parent.lastElementChild?.getAttribute("data-col")).toBe("k0");
+  });
 });
 
 // The DOM's dirty flags are the reason each unreflected-property sync is guarded.

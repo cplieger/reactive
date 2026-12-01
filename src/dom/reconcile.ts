@@ -2,7 +2,6 @@
 // Identity-preserving: existing elements survive across renders.
 
 import {
-  activeElement,
   firstChild,
   getAttribute,
   insertBefore,
@@ -10,9 +9,9 @@ import {
   nodeType,
   parentNode,
   remove,
-  rootNode,
   setAttribute,
 } from "./node-members.js";
+import { focusedChild, steady } from "./order.js";
 
 /** Attribute name used to store reconciliation keys on elements. */
 export const KEY_ATTR = "data-reconcile-key";
@@ -67,7 +66,7 @@ export function reconcile<T>(
   // `present` is the survivors' new indices in their current order. New rows
   // after the last survivor go before `end`, so children without a key that
   // follow the list stay after it.
-  const focused = rowOf(parent, activeElement(rootNode(parent)));
+  const focused = focusedChild(parent);
   const present: number[] = [];
   let held: number | undefined;
   let end: Node | null = null;
@@ -91,58 +90,10 @@ export function reconcile<T>(
     } else if (spec.update) {
       spec.update(el, item);
     }
-    // A row in `keep` stays put, and the focused row is always in it:
-    // re-inserting a node, even into its own place, blurs a focused input and
-    // drops `:hover`, a text selection and running animations.
+    // A row in `keep` stays put; `order.ts` owns why.
     if (parentNode(el) !== parent || (!keep.has(i) && nextSibling(el) !== next)) {
       insertBefore(parent, el, next);
     }
     next = el;
   }
-}
-
-/** The child of `parent` that holds `active`, if any. */
-function rowOf(parent: ParentNode, active: Element | null): Node | undefined {
-  let n: Node | null = active;
-  while (n !== null && parentNode(n) !== parent) {
-    n = parentNode(n);
-  }
-  return n ?? undefined;
-}
-
-/** The rows a reconcile can leave where they are: a longest increasing
- *  subsequence of `seq`, through `must` when `must` is in it. */
-function steady(seq: readonly number[], must: number | undefined): Set<number> {
-  if (must === undefined || !seq.includes(must)) {
-    return new Set(rising(seq));
-  }
-  const at = seq.indexOf(must);
-  const left = seq.slice(0, at).filter((v) => v < must);
-  const right = seq.slice(at + 1).filter((v) => v > must);
-  return new Set([...rising(left), must, ...rising(right)]);
-}
-
-/** A longest strictly increasing subsequence of `seq`. */
-function rising(seq: readonly number[]): number[] {
-  const tails: number[] = [];
-  const from: number[] = Array.from({ length: seq.length }, () => -1);
-  seq.forEach((v, i) => {
-    let lo = 0;
-    let hi = tails.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if ((seq[tails[mid] ?? 0] ?? 0) < v) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    from[i] = lo > 0 ? (tails[lo - 1] ?? -1) : -1;
-    tails[lo] = i;
-  });
-  const out: number[] = [];
-  for (let i = tails.at(-1) ?? -1; i !== -1; i = from[i] ?? -1) {
-    out.push(seq[i] ?? 0);
-  }
-  return out.reverse();
 }
