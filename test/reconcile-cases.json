@@ -1,0 +1,234 @@
+{
+  "cases": [
+    {
+      "name": "the same order moves nothing",
+      "from": ["a", "b", "c"],
+      "to": ["a", "b", "c"],
+      "moves": 0
+    },
+    {
+      "name": "a row added at the end moves nothing",
+      "from": ["a", "b"],
+      "to": ["a", "b", "c"],
+      "moves": 0
+    },
+    {
+      "name": "a row added at the start moves nothing",
+      "from": ["b", "c"],
+      "to": ["a", "b", "c"],
+      "moves": 0
+    },
+    {
+      "name": "a row added in the middle moves nothing",
+      "from": ["a", "c"],
+      "to": ["a", "b", "c"],
+      "focus": "c",
+      "moves": 0
+    },
+    {
+      "name": "a row removed from the middle moves nothing",
+      "from": ["a", "b", "c"],
+      "to": ["a", "c"],
+      "moves": 0
+    },
+    {
+      "name": "every row removed",
+      "from": ["a", "b", "c"],
+      "to": [],
+      "moves": 0
+    },
+    {
+      "name": "every row replaced",
+      "from": ["a", "b"],
+      "to": ["c", "d"],
+      "moves": 0
+    },
+    {
+      "name": "two neighbours swapped move one row",
+      "from": ["a", "b", "c"],
+      "to": ["b", "a", "c"],
+      "moves": 1
+    },
+    {
+      "name": "two neighbours swapped keep the focused one in place",
+      "from": ["a", "b", "c"],
+      "to": ["b", "a", "c"],
+      "focus": "a",
+      "moves": 1
+    },
+    {
+      "name": "a reverse moves all rows but one",
+      "from": ["a", "b", "c", "d", "e"],
+      "to": ["e", "d", "c", "b", "a"],
+      "moves": 4
+    },
+    {
+      "name": "a reverse keeps the focused row in place",
+      "from": ["a", "b", "c", "d", "e"],
+      "to": ["e", "d", "c", "b", "a"],
+      "focus": "a",
+      "moves": 4
+    },
+    {
+      "name": "the first row sent to the end moves one row",
+      "from": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
+      "to": ["b", "c", "d", "e", "f", "g", "h", "i", "j", "a"],
+      "moves": 1
+    },
+    {
+      "name": "the focused first row sent to the end stays and the rest move",
+      "from": ["a", "b", "c", "d", "e"],
+      "to": ["b", "c", "d", "e", "a"],
+      "focus": "a",
+      "moves": 4
+    },
+    {
+      "name": "the last row brought to the start moves one row",
+      "from": ["a", "b", "c", "d", "e"],
+      "to": ["e", "a", "b", "c", "d"],
+      "moves": 1
+    },
+    {
+      "name": "a row sent to the end around a focused row moves one row",
+      "from": ["a", "b", "c", "d", "e"],
+      "to": ["b", "c", "d", "e", "a"],
+      "focus": "c",
+      "moves": 1
+    },
+    {
+      "name": "rows added, removed and reordered at once",
+      "from": ["a", "b", "c", "d", "e", "f"],
+      "to": ["f", "x", "b", "a", "d", "y"],
+      "moves": 2
+    },
+    {
+      "name": "rows added, removed and reordered at once around a focused row",
+      "from": ["a", "b", "c", "d", "e", "f"],
+      "to": ["f", "x", "b", "a", "d", "y"],
+      "focus": "d",
+      "moves": 2
+    },
+    {
+      "name": "a long list followed by an element without a key moves nothing",
+      "from": [
+        "r01",
+        "r02",
+        "r03",
+        "r04",
+        "r05",
+        "r06",
+        "r07",
+        "r08",
+        "r09",
+        "r10",
+        "r11",
+        "r12",
+        "r13",
+        "r14",
+        "r15",
+        "r16",
+        "r17",
+        "r18",
+        "r19",
+        "r20",
+        "r21",
+        "r22",
+        "r23",
+        "r24",
+        "r25",
+        "r26",
+        "r27",
+        "r28",
+        "r29",
+        "r30",
+        "r31",
+        "r32",
+        "r33",
+        "r34",
+        "r35",
+        "r36",
+        "r37",
+        "r38",
+        "r39",
+        "r40"
+      ],
+      "to": [
+        "r01",
+        "r02",
+        "r03",
+        "r04",
+        "r05",
+        "r06",
+        "r07",
+        "r08",
+        "r09",
+        "r10",
+        "r11",
+        "r12",
+        "r13",
+        "r14",
+        "r15",
+        "r16",
+        "r17",
+        "r18",
+        "r19",
+        "r20",
+        "r21",
+        "r22",
+        "r23",
+        "r24",
+        "r25",
+        "r26",
+        "r27",
+        "r28",
+        "r29",
+        "r30",
+        "r31",
+        "r32",
+        "r33",
+        "r34",
+        "r35",
+        "r36",
+        "r37",
+        "r38",
+        "r39",
+        "r40"
+      ],
+      "foot": true,
+      "moves": 0
+    },
+    {
+      "name": "a row added at the end goes before an element without a key",
+      "from": ["a", "b"],
+      "to": ["a", "b", "c"],
+      "foot": true,
+      "moves": 0
+    },
+    {
+      "name": "a reorder keeps an element without a key last",
+      "from": ["a", "b", "c"],
+      "to": ["c", "a", "b"],
+      "foot": true,
+      "moves": 1
+    },
+    {
+      "name": "every row removed keeps an element without a key",
+      "from": ["a", "b", "c"],
+      "to": [],
+      "foot": true,
+      "moves": 0
+    },
+    {
+      "name": "a key given twice throws before anything changes",
+      "from": ["a", "b"],
+      "to": ["a", "b", "a"],
+      "throws": "a"
+    },
+    {
+      "name": "a key given twice among new rows throws",
+      "from": ["a"],
+      "to": ["b", "b"],
+      "throws": "b"
+    }
+  ]
+}
