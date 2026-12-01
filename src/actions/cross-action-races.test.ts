@@ -202,6 +202,45 @@ describe("dedupe + cancel interaction", () => {
     },
   );
 
+  it.each([
+    ["action.cancel()", (cancel: () => void, _ac: AbortController) => cancel()],
+    ["its signal", (_cancel: () => void, ac: AbortController) => ac.abort()],
+  ])(
+    "a same-key dispatch after the leader's run cancels it synchronously through %s runs fresh",
+    async (_how, cancelLeader) => {
+      let calls = 0;
+      const ac = new AbortController();
+      const action = defineAction<string, string>({
+        name: "test.dedupe_sync_cancel_then_fresh",
+        dedupe: true,
+        error: false,
+        run: (_args, signal) => {
+          calls += 1;
+          if (calls > 1) {
+            return Promise.resolve("fresh");
+          }
+          cancelLeader(() => {
+            action.cancel();
+          }, ac);
+          return new Promise<string>((_, reject) => {
+            const abort = (): void => {
+              reject(new DOMException("aborted", "AbortError"));
+            };
+            if (signal.aborted) {
+              abort();
+            }
+            signal.addEventListener("abort", abort);
+          });
+        },
+      });
+      const leader = action.dispatch("k", { signal: ac.signal });
+      const next = action.dispatch("k");
+      expect(await leader).toBeNull();
+      expect(await next).toBe("fresh");
+      expect(calls).toBe(2);
+    },
+  );
+
   it("aborting a deduped follower settles it alone as cancelled; the leader still finishes", async () => {
     let leaderResolve!: (v: string) => void;
     const action = defineAction<string, string>({

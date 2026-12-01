@@ -419,11 +419,10 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
         .catch(NOOP);
     }
 
-    // A dedupe slot must describe a dispatch that is still running: runOnce's
-    // synchronous failure paths already left `inFlight`, so publishing a slot
-    // for them would hand the next same-key dispatch a finished error instead
-    // of letting it run.
-    if (dedupeKey !== null && dedupeEntry !== null && inFlight.has(id)) {
+    // A dedupe slot describes a running dispatch: a synchronous failure has left
+    // `inFlight` and a run cancelled before its first await is aborted, and a slot
+    // for either would hand the next same-key dispatch a finished result.
+    if (dedupeKey !== null && dedupeEntry !== null && inFlight.has(id) && !ac.signal.aborted) {
       // `Object.assign` rather than a fresh object: `runOnce` holds this same
       // reference and writes the leader's outcome onto it after publication.
       const published: DedupeSlot = Object.assign(dedupeEntry, { promise: result });
