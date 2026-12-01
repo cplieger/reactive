@@ -25,7 +25,7 @@ There is no `maxWait`. Call `flush()` when a dispatch must fire.
 - `refreshOnFocus`, on by default, polls at once when the window gets focus.
 - `backoffOnError: { factor, max }` stretches the gap by `factor` after each failed poll in a row, up to `max`. A poll fails when the dispatch resolves to `null`.
 - `onSuccess(result)` fires for each result that is not `null`. A throw from it is logged and polling goes on.
-- The stop function can be called more than once. It also runs on page unload. It aborts the poll in flight through the dispatch's `signal`, so that poll fires no success or error notice.
+- The stop function can be called more than once. It also runs on page unload. It aborts the poll in flight through the dispatch's `signal`, so that poll fires no success or error notice. A dispatch of the same action that joined the poll's dispatch through `dedupe` ends as cancelled with it.
 - A poller made under an [owner](signals.md#owners), such as `createRoot`, a `bindList` row or an effect created under one, stops with that owner, as the stop function does.
 
 Without a DOM, the pause and the focus refresh are skipped and the loop polls on a plain interval.
