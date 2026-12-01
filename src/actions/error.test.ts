@@ -239,6 +239,18 @@ describe("retryNetwork preset", () => {
     expect(retryNetwork({ message: "x", code: "server_rejected" })).toBe(false);
   });
 
+  it("returns false for a status-0 failure whose code is not a transport one", () => {
+    expect(retryNetwork({ message: "x", status: 0, code: "redirect" })).toBe(false);
+    expect(retryNetwork({ message: "x", status: 0, code: "invalid" })).toBe(false);
+  });
+
+  it("returns false for a real HTTP answer whose body carries a transport code", () => {
+    expect(retryNetwork({ message: "x", status: 400, code: "network" })).toBe(false);
+    expect(retryNetwork({ message: "x", status: 401, code: "timeout" })).toBe(false);
+    expect(retryNetwork({ message: "x", status: 503, code: "network" })).toBe(true);
+    expect(retryNetwork({ message: "x", status: 0, code: "network" })).toBe(true);
+  });
+
   it("composes with custom permanent-code filter", () => {
     const PERMANENT = new Set(["custom_permanent"]);
     const composed = (err: { code?: string; status?: number; message: string }): boolean =>
