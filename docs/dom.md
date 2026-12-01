@@ -52,7 +52,7 @@ A reorder moves the fewest elements it can: it keeps a longest run of elements t
 
 ## Updating a subtree with patch
 
-`patch(parent, ...children)` makes the children of `parent` exactly the nodes passed, in order. A string becomes a text node, a `DocumentFragment` contributes its children, and `null` or `undefined` is skipped. Where an existing child corresponds to a requested one, `patch` keeps it and changes it to match. Focus, selection and scroll position survive.
+`patch(parent, ...children)` makes the children of `parent` exactly the nodes passed, in order. A string becomes a text node, a `DocumentFragment` contributes its children, and `null` or `undefined` is skipped. Where an existing child corresponds to a requested one, `patch` keeps it and changes it to match. Focus, selection and scroll position survive. A reorder moves the fewest children it can and never the one that holds focus.
 
 It decides which existing child corresponds to which requested child in this order, strongest first:
 
