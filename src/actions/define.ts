@@ -123,6 +123,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
   >();
   const scopeCancelResolvers = new Map<string, () => void>();
   const activeDedupeKeys = new Set<string>();
+  const publishedSlots = new Map<string, { readonly key: string; readonly slot: DedupeSlot }>();
 
   // Every registry write goes through here. A `sensitive` record copies only
   // the lifecycle fields by name, never a spread, so args, result, an error
@@ -280,6 +281,13 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
       return;
     }
     controller.abort(reason);
+    // An aborted run settles as cancelled, so a same-key dispatch made before
+    // it settles must run fresh, not join it and resolve null.
+    const published = publishedSlots.get(id);
+    if (published !== undefined) {
+      publishedSlots.delete(id);
+      evictDedupeSlot(published.key, published.slot);
+    }
     if (started.has(id)) {
       return;
     }
@@ -421,8 +429,10 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
       const published: DedupeSlot = Object.assign(dedupeEntry, { promise: result });
       activeDedupes.set(dedupeKey, published);
       activeDedupeKeys.add(dedupeKey);
+      publishedSlots.set(id, { key: dedupeKey, slot: published });
       void result
         .finally(() => {
+          publishedSlots.delete(id);
           if (activeDedupes.get(dedupeKey) === published) {
             activeDedupes.delete(dedupeKey);
             activeDedupeKeys.delete(dedupeKey);

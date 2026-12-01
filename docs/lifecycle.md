@@ -54,7 +54,7 @@ Three settings answer three different questions.
 
 - `scope` serializes. Dispatches with the same scope key run one after the other, in dispatch order. A string gives every dispatch the same key, and a function derives the key from the arguments.
 - `dedupe` collapses. A dispatch whose key matches one in flight resolves with that dispatch's result and sends no request of its own. `dedupe: true` keys on the serialized arguments, and a function returns the key. A joined dispatch runs its own callbacks, and its outcome carries no `attempts`.
-- `handle.abort()` or the dispatch's `signal` cancels one dispatch, and `action.cancel()` cancels every dispatch of that action in flight. On a dispatch that joined through `dedupe`, either one ends that call alone as cancelled, and the dispatch it joined keeps running.
+- `handle.abort()` or the dispatch's `signal` cancels one dispatch, and `action.cancel()` cancels every dispatch of that action in flight. On a dispatch that joined through `dedupe`, either one ends that call alone as cancelled, and the dispatch it joined keeps running. Once a dispatch that runs is cancelled, a later dispatch with its `dedupe` key runs fresh instead of joining it, even before the cancelled run settles.
 
 ## Cancellation and timeouts
 

@@ -651,6 +651,33 @@ describe("pollAction — stop() aborts the poll in flight", () => {
     expect(notifySuccess).not.toHaveBeenCalled();
   });
 
+  it("lets a deduped poll restarted in the same tick get its first result at once", async () => {
+    let calls = 0;
+    const action = defineAction<undefined, number>({
+      name: "test.poll.abort_dedupe_restart",
+      dedupe: () => "same",
+      run: (_args, signal) => {
+        calls += 1;
+        if (calls > 1) {
+          return Promise.resolve(42);
+        }
+        return new Promise<number>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      },
+    });
+
+    const stopFirst = pollAction(action, undefined, { interval: 60_000 });
+    stopFirst();
+    const onSuccess = vi.fn();
+    const stopSecond = pollAction(action, undefined, { interval: 60_000, onSuccess });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(onSuccess).toHaveBeenCalledWith(42);
+    stopSecond();
+  });
+
   it("fires no error notice for a request that fails after stop()", async () => {
     const action = defineAction<undefined, number>({
       name: "test.poll.abort_error_notice",
