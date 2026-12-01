@@ -24,6 +24,48 @@ import { focusedChild, steady } from "./order.js";
 
 const handlerKeysMap = new WeakMap<HTMLElement, Set<string>>();
 
+// The `open` each kept details or dialog last had from a template. A patch
+// applies a template's change against it, so an `open` the person toggled
+// since stays until the template itself changes.
+const templateOpen = new WeakMap<Element, boolean>();
+
+/** Records the template `open` of each details or dialog in `node`, itself
+ *  included, that a template has not set yet. */
+function noteOpen(node: Node): void {
+  if (nodeType(node) !== 1) {
+    return;
+  }
+  const name = nodeName(node);
+  if ((name === "DETAILS" || name === "DIALOG") && !templateOpen.has(node as Element)) {
+    templateOpen.set(node as Element, hasAttribute(node as Element, "open"));
+  }
+  for (let n = firstChild(node); n !== null; n = nextSibling(n)) {
+    noteOpen(n);
+  }
+}
+
+/** Opens or closes `el` when the template's `open` differs from the last one.
+ *  A dialog goes through show() and close(): removing its attribute skips
+ *  close() and leaves a modal one in the top layer
+ *  (https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element). */
+function patchOpen(el: HTMLElement, open: boolean): void {
+  const last = templateOpen.get(el);
+  templateOpen.set(el, open);
+  if (last === undefined || last === open) {
+    return;
+  }
+  if (nodeName(el) === "DETAILS") {
+    (el as HTMLDetailsElement).open = open;
+    return;
+  }
+  const dialog = el as HTMLDialogElement;
+  if (open && !dialog.open) {
+    dialog.show();
+  } else if (!open && dialog.open) {
+    dialog.close();
+  }
+}
+
 /** Register an on* handler property key for reconciliation tracking. */
 export function trackHandler(el: HTMLElement, key: string): void {
   let keys = handlerKeysMap.get(el);
@@ -135,6 +177,7 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
     } else {
       seats.push(newChild);
       seated.add(newChild);
+      noteOpen(newChild);
     }
   }
 
@@ -220,10 +263,8 @@ function nodeKey(node: Node): string {
 }
 
 function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
-  // `open` on a details or dialog element is the person's: a summary click, Esc
-  // or a `method=dialog` form toggles it, and removing it from a dialog skips
-  // close(), leaving a modal one in the top layer
-  // (https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element).
+  // A summary click, Esc or a `method=dialog` form toggles `open` on a details
+  // or dialog, so the attribute loops leave it to patchOpen.
   const name = nodeName(oldEl);
   const keepsOpen = name === "DETAILS" || name === "DIALOG";
   for (const attr of attributes(newEl)) {
@@ -241,6 +282,10 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
     if (!hasAttribute(newEl, attr.name)) {
       removeAttribute(oldEl, attr.name);
     }
+  }
+
+  if (keepsOpen) {
+    patchOpen(oldEl, hasAttribute(newEl, "open"));
   }
 
   // `checked`, `indeterminate`, `selected` and `value` are IDL properties whose

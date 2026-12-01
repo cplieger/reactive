@@ -955,6 +955,84 @@ describe("patchAttrs: state the person owns", () => {
     expect(details.open).toBe(false);
   });
 
+  it("closes a details element when the template stops opening it", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (open: boolean): void => {
+      patch(parent, el("details", { "data-col": "more", open }, el("summary", null, "More")));
+    };
+    render(true);
+    const details = parent.children[0] as HTMLDetailsElement;
+
+    render(false);
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(false);
+  });
+
+  it("opens a details element when the template starts opening it", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    const render = (open: boolean): void => {
+      patch(parent, el("details", { "data-col": "more", open }, el("summary", null, "More")));
+    };
+    render(false);
+    const details = parent.children[0] as HTMLDetailsElement;
+
+    render(false);
+    expect(details.open).toBe(false);
+    render(true);
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it("opens a details element nested in a new subtree when the template does", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (open: boolean): void => {
+      patch(
+        parent,
+        el(
+          "section",
+          { "data-col": "panel" },
+          el("details", { open }, el("summary", null, "More")),
+        ),
+      );
+    };
+    render(false);
+    const details = parent.querySelector("details")!;
+
+    render(true);
+
+    expect(parent.querySelector("details")).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it("closes and reopens a dialog as the template says", () => {
+    expect.assertions(4);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const render = (open: boolean): void => {
+        patch(parent, el("dialog", { "data-col": "note", open }, "Saved"));
+      };
+      render(true);
+      const dialog = parent.children[0] as HTMLDialogElement;
+
+      render(false);
+      expect(dialog.open).toBe(false);
+      render(true);
+
+      expect(parent.children[0]).toBe(dialog);
+      expect(dialog.open).toBe(true);
+      expect(dialog.matches(":modal")).toBe(false);
+      dialog.close();
+    } finally {
+      parent.remove();
+    }
+  });
+
   it("keeps a modal dialog open and modal", () => {
     expect.assertions(3);
     const parent = document.createElement("div");
