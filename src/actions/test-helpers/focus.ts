@@ -12,7 +12,8 @@ const realSetTimeout = globalThis.setTimeout;
  *  earlier fire the blur from inside it. WebKit runs the focus fixup rule only
  *  when it updates the rendering of the test frame, which it can skip for
  *  seconds (https://html.spec.whatwg.org/multipage/interaction.html#focus-fixup-rule),
- *  so after 250ms the helper applies the rule itself. */
+ *  so after 250ms the helper applies the rule itself, to a disabled `el` only,
+ *  as the rule does. */
 export function blurredOff(el: HTMLElement): Promise<void> {
   return new Promise<void>((resolve) => {
     el.addEventListener(
@@ -23,7 +24,7 @@ export function blurredOff(el: HTMLElement): Promise<void> {
       { once: true },
     );
     realSetTimeout(() => {
-      if (document.activeElement === el) {
+      if (document.activeElement === el && el.matches(":disabled")) {
         el.blur();
       }
     }, 250);
