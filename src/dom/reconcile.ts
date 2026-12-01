@@ -2,6 +2,7 @@
 // Identity-preserving: existing elements survive across renders.
 
 import {
+  activeElement,
   firstChild,
   getAttribute,
   insertBefore,
@@ -9,6 +10,7 @@ import {
   nodeType,
   parentNode,
   remove,
+  rootNode,
   setAttribute,
 } from "./node-members.js";
 
@@ -42,50 +44,105 @@ export function reconcile<T>(
     }
   }
 
-  // DEPARTING ELEMENTS GO FIRST, before anything is placed. The walk below runs
-  // backwards and skips an element already sitting before the last one it placed; a
-  // departing element still in the tree makes every PREDECESSOR's `nextSibling` point at
-  // a node about to vanish, so the guard sees a mismatch and re-seats a row nothing
-  // changed — which restarts its animations and drops `:hover` and focus. So `onRemove`
-  // fires before the survivors are placed, holding its own intact element; only the
-  // siblings' positions are not yet final. `key` is still called exactly once per item,
-  // and the pairs carry it into the walk so neither loop indexes an array.
   const pairs: [T, string][] = [];
-  const wanted = new Set<string>();
+  const at = new Map<string, number>();
   for (const item of items) {
     const k = spec.key(item);
-    if (wanted.has(k)) {
+    if (at.has(k)) {
       throw new TypeError(`reconcile: the key "${k}" is given twice`);
     }
+    at.set(k, pairs.length);
     pairs.push([item, k]);
-    wanted.add(k);
   }
+  // Departing elements leave before anything is placed, so `onRemove` gets its
+  // element intact and the keep set and anchor below see only the survivors.
   for (const [k, el] of existing) {
-    if (!wanted.has(k)) {
+    if (!at.has(k)) {
       spec.onRemove?.(el, k);
       remove(el);
       existing.delete(k);
     }
   }
 
-  let target: Node | null = null;
-  for (const [item, k] of pairs.reverse()) {
+  // `present` is the survivors' new indices in their current order. New rows
+  // after the last survivor go before `end`, so children without a key that
+  // follow the list stay after it.
+  const focused = rowOf(parent, activeElement(rootNode(parent)));
+  const present: number[] = [];
+  let held: number | undefined;
+  let end: Node | null = null;
+  for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
+    const k = nodeType(n) === 1 ? getAttribute(n as Element, KEY_ATTR) : null;
+    const i = k === null ? undefined : at.get(k);
+    if (k !== null && i !== undefined && existing.get(k) === n) {
+      present.push(i);
+      held = n === focused ? i : held;
+      end = nextSibling(n);
+    }
+  }
+  const keep = steady(present, held);
+
+  let next = end;
+  for (const [i, [item, k]] of [...pairs.entries()].reverse()) {
     let el = existing.get(k);
     if (el === undefined) {
       el = spec.mount(item);
       setAttribute(el, KEY_ATTR, k);
-    } else {
-      existing.delete(k);
-      if (spec.update) {
-        spec.update(el, item);
+    } else if (spec.update) {
+      spec.update(el, item);
+    }
+    // A row in `keep` stays put, and the focused row is always in it:
+    // re-inserting a node, even into its own place, blurs a focused input and
+    // drops `:hover`, a text selection and running animations.
+    if (parentNode(el) !== parent || (!keep.has(i) && nextSibling(el) !== next)) {
+      insertBefore(parent, el, next);
+    }
+    next = el;
+  }
+}
+
+/** The child of `parent` that holds `active`, if any. */
+function rowOf(parent: ParentNode, active: Element | null): Node | undefined {
+  let n: Node | null = active;
+  while (n !== null && parentNode(n) !== parent) {
+    n = parentNode(n);
+  }
+  return n ?? undefined;
+}
+
+/** The rows a reconcile can leave where they are: a longest increasing
+ *  subsequence of `seq`, through `must` when `must` is in it. */
+function steady(seq: readonly number[], must: number | undefined): Set<number> {
+  if (must === undefined || !seq.includes(must)) {
+    return new Set(rising(seq));
+  }
+  const at = seq.indexOf(must);
+  const left = seq.slice(0, at).filter((v) => v < must);
+  const right = seq.slice(at + 1).filter((v) => v > must);
+  return new Set([...rising(left), must, ...rising(right)]);
+}
+
+/** A longest strictly increasing subsequence of `seq`. */
+function rising(seq: readonly number[]): number[] {
+  const tails: number[] = [];
+  const from: number[] = Array.from({ length: seq.length }, () => -1);
+  seq.forEach((v, i) => {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((seq[tails[mid] ?? 0] ?? 0) < v) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
       }
     }
-    // Skip the move when el is already at its target position: re-inserting a node
-    // that is already correctly placed still detaches+reattaches it in the DOM,
-    // which blurs a focused input / drops a text selection inside that row.
-    if (parentNode(el) !== parent || nextSibling(el) !== target) {
-      insertBefore(parent, el, target);
-    }
-    target = el;
+    from[i] = lo > 0 ? (tails[lo - 1] ?? -1) : -1;
+    tails[lo] = i;
+  });
+  const out: number[] = [];
+  for (let i = tails.at(-1) ?? -1; i !== -1; i = from[i] ?? -1) {
+    out.push(seq[i] ?? 0);
   }
+  return out.reverse();
 }

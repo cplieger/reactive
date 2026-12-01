@@ -64,3 +64,20 @@ export function removeChild(parent: Node, node: Node): void {
 export function remove(el: Element): void {
   Element.prototype.remove.call(el);
 }
+
+export function rootNode(node: Node): Node {
+  return Node.prototype.getRootNode.call(node);
+}
+
+/** The focused element of a document or shadow root, else null. A document's
+ *  named images and forms shadow its members too. */
+export function activeElement(root: Node): Element | null {
+  const type = nodeType(root);
+  if (type === 9) {
+    return Reflect.get(Document.prototype, "activeElement", root);
+  }
+  if (type === 11 && "host" in root) {
+    return Reflect.get(ShadowRoot.prototype, "activeElement", root);
+  }
+  return null;
+}

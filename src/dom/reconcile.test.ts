@@ -1040,15 +1040,13 @@ describe("reconcile does not disturb the rows it kept", () => {
     }
   });
 
-  // A REORDER genuinely moves rows, so the row that has to travel loses focus and the
-  // one that does not keeps it. Stated so the fix is not read as "focus always survives".
-  it("still moves the row a reorder actually moves", () => {
+  it("keeps focus on a row a reorder swaps with its neighbour", () => {
     const { parent, first } = seated(["a", "b", "c"]);
     try {
       reconcile(parent, ["b", "a", "c"], spec);
 
       expect([...parent.children].map((c) => c.textContent)).toEqual(["b", "a", "c"]);
-      expect(document.activeElement, "the row that travelled keeps no focus").not.toBe(first);
+      expect(document.activeElement, "the focused row was re-seated").toBe(first);
     } finally {
       parent.remove();
     }
@@ -1089,6 +1087,136 @@ describe("reconcile does not disturb the rows it kept", () => {
   });
 });
 
+describe("reconcile: a reorder moves the fewest rows and never the focused one", () => {
+  const spec: ReconcileSpec<string> = {
+    key: (id) => id,
+    mount: (id) => {
+      const row = document.createElement("li");
+      row.textContent = id;
+      row.append(document.createElement("input"));
+      return row;
+    },
+  };
+  const ids = (n: number): string[] => Array.from({ length: n }, (_, i) => `k${String(i)}`);
+  const labels = (parent: ParentNode): (string | null)[] =>
+    [...parent.children].map((c) => c.textContent);
+
+  /** The keyed rows `act` took out of `parent`, whether or not it put them back. */
+  function moved(parent: Node, act: () => void): string[] {
+    const watch = new MutationObserver(() => undefined);
+    watch.observe(parent, { childList: true });
+    act();
+    const out = watch
+      .takeRecords()
+      .flatMap((r) => [...r.removedNodes])
+      .map((n) => (n as Element).getAttribute(KEY_ATTR) ?? "");
+    watch.disconnect();
+    return out;
+  }
+
+  function list(keys: string[]): HTMLUListElement {
+    const ul = document.createElement("ul");
+    document.body.append(ul);
+    reconcile(ul, keys, spec);
+    return ul;
+  }
+
+  it("keeps focus in a row the reorder sends to the end", () => {
+    const ul = list(["a", "b", "c"]);
+    try {
+      const input = ul.children[0]!.querySelector("input")!;
+      input.focus();
+
+      reconcile(ul, ["b", "c", "a"], spec);
+
+      expect(labels(ul)).toEqual(["b", "c", "a"]);
+      expect(document.activeElement, "the focused row was re-seated").toBe(input);
+    } finally {
+      ul.remove();
+    }
+  });
+
+  it("keeps focus in a row through a full reverse", () => {
+    const keys = ids(20);
+    const ul = list(keys);
+    try {
+      const input = ul.children[3]!.querySelector("input")!;
+      input.focus();
+
+      const reversed = moved(ul, () => {
+        reconcile(ul, [...keys].reverse(), spec);
+      });
+
+      expect(labels(ul)).toEqual([...keys].reverse());
+      expect(document.activeElement, "the focused row was re-seated").toBe(input);
+      expect(reversed).not.toContain("k3");
+    } finally {
+      ul.remove();
+    }
+  });
+
+  it("keeps focus in a row inside a shadow root", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const ul = document.createElement("ul");
+    host.attachShadow({ mode: "open" }).append(ul);
+    try {
+      reconcile(ul, ["a", "b", "c"], spec);
+      const input = ul.children[0]!.querySelector("input")!;
+      input.focus();
+
+      reconcile(ul, ["c", "b", "a"], spec);
+
+      expect(labels(ul)).toEqual(["c", "b", "a"]);
+      expect(ul.getRootNode()).toBeInstanceOf(ShadowRoot);
+      expect((ul.getRootNode() as ShadowRoot).activeElement, "the focused row was re-seated").toBe(
+        input,
+      );
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("moves only the row that changed place", () => {
+    const keys = ids(100);
+    const ul = list(keys);
+    try {
+      const next = [keys[99]!, ...keys.slice(0, 99)];
+
+      expect(moved(ul, () => reconcile(ul, next, spec))).toEqual(["k99"]);
+      expect(labels(ul)).toEqual(next);
+    } finally {
+      ul.remove();
+    }
+  });
+
+  it("moves no row when an unkeyed element follows a long list", () => {
+    const keys = ids(240);
+    const ul = list(keys);
+    const foot = document.createElement("li");
+    ul.append(foot);
+    try {
+      expect(moved(ul, () => reconcile(ul, keys, spec))).toEqual([]);
+      expect(ul.lastElementChild).toBe(foot);
+    } finally {
+      ul.remove();
+    }
+  });
+
+  it("puts a row added at the end before an unkeyed element that follows the list", () => {
+    const ul = list(["a", "b"]);
+    const foot = document.createElement("li");
+    foot.textContent = "foot";
+    ul.append(foot);
+    try {
+      expect(moved(ul, () => reconcile(ul, ["a", "b", "c"], spec))).toEqual([]);
+      expect(labels(ul)).toEqual(["a", "b", "c", "foot"]);
+    } finally {
+      ul.remove();
+    }
+  });
+});
+
 // A form exposes each named field as a property that shadows the built-in member
 // of that name (https://html.spec.whatwg.org/multipage/forms.html#the-form-element).
 describe("reconcile: forms whose fields are named after DOM members", () => {
@@ -1101,6 +1229,7 @@ describe("reconcile: forms whose fields are named after DOM members", () => {
     "setAttribute",
     "insertBefore",
     "remove",
+    "getRootNode",
   ];
 
   function withFields(tag: string, id: string): HTMLElement {
@@ -1152,6 +1281,27 @@ describe("reconcile: forms whose fields are named after DOM members", () => {
       expect([...form.children].map((r) => r.textContent)).toEqual(["b", "a", "c"]);
     } finally {
       Element.prototype.remove.call(form);
+    }
+  });
+
+  it("keeps focus through a reorder when the document has an image named activeElement", () => {
+    const img = document.createElement("img");
+    img.name = "activeElement";
+    const parent = document.createElement("div");
+    document.body.append(img, parent);
+    const spec: ReconcileSpec<string> = { key: (id) => id, mount: (id) => withFields("div", id) };
+    try {
+      reconcile(parent, ["a", "b", "c"], spec);
+      const field = parent.children[0]!.querySelector("input")!;
+      field.focus();
+
+      reconcile(parent, ["b", "c", "a"], spec);
+
+      expect([...parent.children].map((r) => r.textContent)).toEqual(["b", "c", "a"]);
+      expect(Reflect.get(Document.prototype, "activeElement", document)).toBe(field);
+    } finally {
+      img.remove();
+      parent.remove();
     }
   });
 });
