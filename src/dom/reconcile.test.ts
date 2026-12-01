@@ -1215,6 +1215,30 @@ describe("reconcile: a reorder moves the fewest rows and never the focused one",
       ul.remove();
     }
   });
+
+  it("puts the rows of an emptied list where the last ones were", () => {
+    const ul = list(["a", "b"]);
+    const foot = document.createElement("li");
+    foot.textContent = "foot";
+    ul.append(foot);
+    try {
+      reconcile(ul, [], spec);
+      reconcile(ul, [], spec);
+      reconcile(ul, ["c"], spec);
+      expect(labels(ul)).toEqual(["c", "foot"]);
+    } finally {
+      ul.remove();
+    }
+  });
+
+  it("appends rows to a parent that never held one, after its other children", () => {
+    const ul = document.createElement("ul");
+    const head = document.createElement("li");
+    head.textContent = "head";
+    ul.append(head);
+    reconcile(ul, ["a", "b"], spec);
+    expect(labels(ul)).toEqual(["head", "a", "b"]);
+  });
 });
 
 // A form exposes each named field as a property that shadows the built-in member

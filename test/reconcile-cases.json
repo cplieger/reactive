@@ -219,6 +219,21 @@
       "moves": 0
     },
     {
+      "name": "every row replaced goes before an element without a key",
+      "from": ["a", "b"],
+      "to": ["c", "d"],
+      "foot": true,
+      "moves": 0
+    },
+    {
+      "name": "an emptied list refilled goes before an element without a key",
+      "from": ["a"],
+      "via": [],
+      "to": ["b"],
+      "foot": true,
+      "moves": 0
+    },
+    {
       "name": "a key given twice throws before anything changes",
       "from": ["a", "b"],
       "to": ["a", "b", "a"],

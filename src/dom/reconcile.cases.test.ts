@@ -8,15 +8,17 @@ interface Case {
   readonly name: string;
   /** The rows of the first pass. */
   readonly from: readonly string[];
-  /** The rows of the second pass. */
+  /** The rows of a pass between `from` and `to`. */
+  readonly via?: readonly string[];
+  /** The rows of the last pass. */
   readonly to: readonly string[];
-  /** The row whose button holds focus before the second pass. */
+  /** The row whose button holds focus before the last pass. */
   readonly focus?: string;
   /** An element without a key follows the rows of `from`. */
   readonly foot?: boolean;
-  /** How many rows of both passes the second pass re-inserts. */
+  /** How many rows of the last two passes the last pass re-inserts. */
   readonly moves?: number;
-  /** The second pass throws a TypeError naming this key. */
+  /** The last pass throws a TypeError naming this key. */
   readonly throws?: string;
 }
 
@@ -53,6 +55,9 @@ describe("reconcile: the shared reorder cases", () => {
     if (c.foot === true) {
       list.append(document.createElement("li"));
     }
+    if (c.via !== undefined) {
+      reconcile(list, c.via, spec);
+    }
     return list;
   };
   const tailOf = (c: Case): null[] => (c.foot === true ? [null] : []);
@@ -66,7 +71,7 @@ describe("reconcile: the shared reorder cases", () => {
         reconcile(list, c.to, spec);
       }).toThrow(new TypeError(`reconcile: the key "${c.throws ?? ""}" is given twice`));
       expect(seen.takeRecords()).toHaveLength(0);
-      expect(keysOf(list)).toEqual([...c.from, ...tailOf(c)]);
+      expect(keysOf(list)).toEqual([...(c.via ?? c.from), ...tailOf(c)]);
     });
   }
 

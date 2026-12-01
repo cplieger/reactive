@@ -32,7 +32,7 @@ Text goes in the children, never in the attributes. A key such as `textContent` 
 
 Elements that leave are removed before the others are placed. `onRemove` therefore receives its element intact, while the positions of its siblings are not final yet.
 
-A reorder moves the fewest elements it can: it keeps a longest run of elements that are already in order and moves the rest around them. The element that holds focus, or holds the focused element, is never moved, so a reorder keeps that focus. An element that is not moved also keeps its text selection, animations and hover state. Children without a key keep their place, and an element added after the last keyed element goes right after it, before any child without a key that followed it.
+A reorder moves the fewest elements it can: it keeps a longest run of elements that are already in order and moves the rest around them. The element that holds focus, or holds the focused element, is never moved, so a reorder keeps that focus. An element that is not moved also keeps its text selection, animations and hover state. Children without a key keep their place, and an element added after the last keyed element goes right after it, before any child without a key that followed it. When every keyed element leaves, the new ones go where the last ones were, and an emptied list refilled later goes where it ended. A parent that never held a keyed element gets its first ones after all its children.
 
 ## Binding a list source with bindList
 

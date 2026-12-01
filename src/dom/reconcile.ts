@@ -24,6 +24,27 @@ export interface ReconcileSpec<T> {
   onRemove?: (el: HTMLElement, key: string) => void;
 }
 
+// Where each emptied list ended, so its next rows go back there instead of
+// after the children without a key that followed it.
+const emptyEnds = new WeakMap<ParentNode, Node | null>();
+
+/** The child after the last row, which stays when departing rows leave. */
+function afterRows(parent: ParentNode, existing: ReadonlySet<Node>): Node | null {
+  let end: Node | null = null;
+  for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
+    if (existing.has(n)) {
+      end = nextSibling(n);
+    }
+  }
+  return end;
+}
+
+/** Where an emptied list ended, while that child is still there. */
+function emptyEnd(parent: ParentNode): Node | null {
+  const end = emptyEnds.get(parent) ?? null;
+  return end !== null && parentNode(end) === parent ? end : null;
+}
+
 /** Reconcile a keyed list of items into a parent node, preserving existing elements by key.
  *  Throws a TypeError naming a key given twice, before the DOM changes. */
 export function reconcile<T>(
@@ -53,8 +74,13 @@ export function reconcile<T>(
     at.set(k, pairs.length);
     pairs.push([item, k]);
   }
+  // New rows after the last survivor go before `end`, so children without a
+  // key that follow the list stay after it. With no survivor, `end` is the
+  // first child after the departing rows, or where an emptied list ended.
+  let end = existing.size > 0 ? afterRows(parent, new Set(existing.values())) : emptyEnd(parent);
+
   // Departing elements leave before anything is placed, so `onRemove` gets its
-  // element intact and the keep set and anchor below see only the survivors.
+  // element intact and the keep set below sees only the survivors.
   for (const [k, el] of existing) {
     if (!at.has(k)) {
       spec.onRemove?.(el, k);
@@ -62,14 +88,20 @@ export function reconcile<T>(
       existing.delete(k);
     }
   }
+  // `onRemove` may have moved it.
+  if (end !== null && parentNode(end) !== parent) {
+    end = null;
+  }
+  if (pairs.length === 0) {
+    emptyEnds.set(parent, end);
+  } else {
+    emptyEnds.delete(parent);
+  }
 
-  // `present` is the survivors' new indices in their current order. New rows
-  // after the last survivor go before `end`, so children without a key that
-  // follow the list stay after it.
+  // `present` is the survivors' new indices in their current order.
   const focused = focusedChild(parent);
   const present: number[] = [];
   let held: number | undefined;
-  let end: Node | null = null;
   for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
     const k = nodeType(n) === 1 ? getAttribute(n as Element, KEY_ATTR) : null;
     const i = k === null ? undefined : at.get(k);
