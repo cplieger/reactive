@@ -1004,3 +1004,102 @@ describe("nodeKey: a foreign-namespace attribute of the same local name", () => 
     expect(old.textContent).toBe("after");
   });
 });
+
+// A form exposes each named field as a property that shadows the built-in member
+// of that name (https://html.spec.whatwg.org/multipage/forms.html#the-form-element).
+const SHADOWED = [
+  "attributes",
+  "nodeName",
+  "parentNode",
+  "childNodes",
+  "id",
+  "firstChild",
+  "nextSibling",
+  "nodeType",
+  "getAttribute",
+  "setAttribute",
+  "hasAttribute",
+  "removeAttribute",
+  "insertBefore",
+  "appendChild",
+  "removeChild",
+];
+
+function shadowingFields(value: string): HTMLInputElement[] {
+  return SHADOWED.map((name) => {
+    const field = document.createElement("input");
+    field.name = name;
+    field.setAttribute("value", value);
+    return field;
+  });
+}
+
+function shadowingForm(attrs: Record<string, string>, value: string): HTMLFormElement {
+  const form = document.createElement("form");
+  for (const [k, v] of Object.entries(attrs)) {
+    form.setAttribute(k, v);
+  }
+  form.append(...shadowingFields(value));
+  return form;
+}
+
+describe("patch: a form whose fields are named after DOM members", () => {
+  it("the fixture's fields do shadow the form's own members", () => {
+    expect.assertions(1);
+    const form = shadowingForm({}, "");
+    expect(form.attributes).toBeInstanceOf(HTMLInputElement);
+  });
+
+  it("patches a reused form's attributes and fields in place", () => {
+    expect.assertions(4);
+    const parent = document.createElement("div");
+    const old = shadowingForm({ id: "f", class: "a", "data-stale": "x" }, "old");
+    parent.append(old);
+    const fields = [...old.elements];
+
+    patch(parent, shadowingForm({ id: "f", class: "b" }, "new"));
+
+    expect(parent.firstElementChild).toBe(old);
+    expect([
+      Element.prototype.getAttribute.call(old, "class"),
+      Element.prototype.hasAttribute.call(old, "data-stale"),
+    ]).toEqual(["b", false]);
+    expect([...old.elements].every((f, i) => f === fields[i])).toBe(true);
+    expect((old.elements[0] as HTMLInputElement).value).toBe("new");
+  });
+
+  it("patches a form passed as the parent", () => {
+    expect.assertions(2);
+    const form = shadowingForm({}, "old");
+    const fields = [...form.elements];
+
+    patch(form, ...shadowingFields("new"));
+
+    expect([...form.elements].every((f, i) => f === fields[i])).toBe(true);
+    expect((form.elements[SHADOWED.length - 1] as HTMLInputElement).value).toBe("new");
+  });
+
+  it("copies a handler whose name a field shadows", () => {
+    expect.assertions(1);
+    const parent = document.createElement("div");
+    parent.append(el("form", { onsubmit: () => undefined }, el("input", { name: "onsubmit" })));
+    const onsubmit = (): void => undefined;
+
+    patch(parent, el("form", { onsubmit }, el("input", { name: "onsubmit" })));
+
+    expect(Reflect.get(HTMLElement.prototype, "onsubmit", parent.firstChild)).toBe(onsubmit);
+  });
+
+  it("follows a keyed form through a reorder", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const a = shadowingForm({ "form-id": "a" }, "a");
+    const b = shadowingForm({ "form-id": "b" }, "b");
+    parent.append(a, b);
+
+    patch(parent, shadowingForm({ "form-id": "b" }, "b"), shadowingForm({ "form-id": "a" }, "a"));
+
+    expect(parent.children[0]).toBe(b);
+    expect(parent.children[1]).toBe(a);
+  });
+});

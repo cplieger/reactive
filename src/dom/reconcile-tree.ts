@@ -5,6 +5,22 @@
 // same-key siblings pairing in document order); the next unclaimed unkeyed
 // child. Each child is claimed at most once, so the tiers cannot disagree.
 
+import {
+  attributes,
+  childNodes,
+  firstChild,
+  getAttribute,
+  hasAttribute,
+  insertBefore,
+  nextSibling,
+  nodeName,
+  nodeType,
+  parentNode,
+  removeAttribute,
+  removeChild,
+  setAttribute,
+} from "./node-members.js";
+
 const handlerKeysMap = new WeakMap<HTMLElement, Set<string>>();
 
 /** Register an on* handler property key for reconciliation tracking. */
@@ -35,8 +51,8 @@ export function patch(
     }
     if (typeof child === "string") {
       newChildren.push(document.createTextNode(child));
-    } else if (child.nodeType === 11) {
-      newChildren.push(...Array.from(child.childNodes));
+    } else if (nodeType(child) === 11) {
+      newChildren.push(...Array.from(childNodes(child)));
     } else {
       newChildren.push(child);
     }
@@ -67,7 +83,7 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
   // queue consumes by shift, the cursor only moves forward.
   const byKey = new Map<string, Node[]>();
   const positional: Node[] = [];
-  for (let node = parent.firstChild; node !== null; node = node.nextSibling) {
+  for (let node = firstChild(parent); node !== null; node = nextSibling(node)) {
     const key = nodeKey(node);
     if (key) {
       const queue = byKey.get(key);
@@ -86,7 +102,7 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
   // and the next reference node is the seated child's next sibling — O(1), where
   // a childNodes.item(i) lookup per step is not. That invariant is also what
   // makes the sweep at the end of the loop exact.
-  let ref: Node | null = parent.firstChild;
+  let ref: Node | null = firstChild(parent);
   let cursor = 0;
 
   for (const newChild of newChildren) {
@@ -98,7 +114,7 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
     // one, find it patchable on the shared tag, and let the sweep delete the node
     // the caller actually named.
     let matched: Node | null = null;
-    if (newChild.parentNode !== parent) {
+    if (parentNode(newChild) !== parent) {
       const key = nodeKey(newChild);
       if (key) {
         // Tier 2 — the same KEY.
@@ -130,17 +146,18 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
       // reattaches it, which blurs a focused input, so move only when the
       // position actually differs.
       if (ref !== matched) {
-        parent.insertBefore(matched, ref);
+        insertBefore(parent, matched, ref);
       }
-      if (matched.nodeType === 3) {
+      const type = nodeType(matched);
+      if (type === 3) {
         if (matched.textContent !== newChild.textContent) {
           matched.textContent = newChild.textContent;
         }
-      } else if (matched.nodeType === 1) {
+      } else if (type === 1) {
         patchAttrs(matched as HTMLElement, newChild as HTMLElement);
-        reconcileChildren(matched, Array.from(newChild.childNodes));
+        reconcileChildren(matched, Array.from(childNodes(newChild)));
       }
-      ref = matched.nextSibling;
+      ref = nextSibling(matched);
     } else {
       // Nothing to reconcile: either the caller handed back a node this parent
       // already has, or nothing corresponds to it, or the tags disagree. Either
@@ -149,9 +166,9 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
       // `ref`, was consumed so no later index can claim it, and the sweep below
       // takes it. One removal path, not two.
       if (ref !== newChild) {
-        parent.insertBefore(newChild, ref);
+        insertBefore(parent, newChild, ref);
       }
-      ref = newChild.nextSibling;
+      ref = nextSibling(newChild);
     }
   }
 
@@ -160,27 +177,28 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
   // node twice and the requested count exceeds what a tree can hold, leaving a
   // stale sibling behind.
   while (ref !== null) {
-    const next = ref.nextSibling;
-    parent.removeChild(ref);
+    const next = nextSibling(ref);
+    removeChild(parent, ref);
     ref = next;
   }
 }
 
 function canPatch(oldNode: Node, newNode: Node): boolean {
-  if (oldNode.nodeType !== newNode.nodeType) {
+  const type = nodeType(oldNode);
+  if (type !== nodeType(newNode)) {
     return false;
   }
-  if (oldNode.nodeType === 3) {
+  if (type === 3) {
     return true;
   }
-  if (oldNode.nodeType !== 1) {
+  if (type !== 1) {
     return false;
   }
-  return oldNode.nodeName === newNode.nodeName;
+  return nodeName(oldNode) === nodeName(newNode);
 }
 
 function nodeKey(node: Node): string {
-  if (node.nodeType !== 1) {
+  if (nodeType(node) !== 1) {
     return "";
   }
   // A specific entity id (`*-id`) wins over the generic `data-col` key. The
@@ -188,7 +206,7 @@ function nodeKey(node: Node): string {
   // add a second attribute named "data-col", and first-wins would key the node
   // off it, recreating the node instead of reusing it.
   let colKey = "";
-  for (const attr of (node as Element).attributes) {
+  for (const attr of attributes(node as Element)) {
     if (attr.name.endsWith("-id")) {
       return `${attr.name}=${attr.value}`;
     }
@@ -204,21 +222,22 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
   // or a `method=dialog` form toggles it, and removing it from a dialog skips
   // close(), leaving a modal one in the top layer
   // (https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element).
-  const keepsOpen = oldEl.nodeName === "DETAILS" || oldEl.nodeName === "DIALOG";
-  for (const attr of newEl.attributes) {
+  const name = nodeName(oldEl);
+  const keepsOpen = name === "DETAILS" || name === "DIALOG";
+  for (const attr of attributes(newEl)) {
     if (keepsOpen && attr.name === "open") {
       continue;
     }
-    if (oldEl.getAttribute(attr.name) !== attr.value) {
-      oldEl.setAttribute(attr.name, attr.value);
+    if (getAttribute(oldEl, attr.name) !== attr.value) {
+      setAttribute(oldEl, attr.name, attr.value);
     }
   }
-  for (const attr of Array.from(oldEl.attributes)) {
+  for (const attr of Array.from(attributes(oldEl))) {
     if (keepsOpen && attr.name === "open") {
       continue;
     }
-    if (!newEl.hasAttribute(attr.name)) {
-      oldEl.removeAttribute(attr.name);
+    if (!hasAttribute(newEl, attr.name)) {
+      removeAttribute(oldEl, attr.name);
     }
   }
 
@@ -229,7 +248,7 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
   // caret, so a consumer that re-renders mid-keystroke must drive the field from
   // an effect; docs/dom.md records the obligation. canPatch guarantees both
   // nodes share a nodeName, so one side picks the branch.
-  if (oldEl.nodeName === "INPUT") {
+  if (name === "INPUT") {
     const oldInput = oldEl as HTMLInputElement;
     const newInput = newEl as HTMLInputElement;
     // Each `!==` guard is required: a `.value` write sets the dirty-value flag
@@ -248,13 +267,13 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
     if (oldInput.type !== "file" && oldInput.value !== newInput.value) {
       oldInput.value = newInput.value;
     }
-  } else if (oldEl.nodeName === "TEXTAREA") {
+  } else if (name === "TEXTAREA") {
     const oldArea = oldEl as HTMLTextAreaElement;
     const newArea = newEl as HTMLTextAreaElement;
     if (oldArea.value !== newArea.value) {
       oldArea.value = newArea.value;
     }
-  } else if (oldEl.nodeName === "OPTION") {
+  } else if (name === "OPTION") {
     const oldOption = oldEl as HTMLOptionElement;
     const newOption = newEl as HTMLOptionElement;
     if (oldOption.selected !== newOption.selected) {
@@ -275,8 +294,11 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
   if (newKeys) {
     const oldRec = oldEl as unknown as Record<string, unknown>;
     const newRec = newEl as unknown as Record<string, unknown>;
+    // A standard handler is read through its prototype getter, past a form
+    // field of the same name; a custom on* key is an own property.
+    const proto = Object.getPrototypeOf(newEl) as object;
     for (const key of newKeys) {
-      oldRec[key] = newRec[key];
+      oldRec[key] = key in proto ? Reflect.get(proto, key, newEl) : newRec[key];
     }
     handlerKeysMap.set(oldEl, new Set(newKeys));
   } else if (oldKeys) {

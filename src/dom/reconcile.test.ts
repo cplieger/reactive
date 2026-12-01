@@ -1088,3 +1088,70 @@ describe("reconcile does not disturb the rows it kept", () => {
     }
   });
 });
+
+// A form exposes each named field as a property that shadows the built-in member
+// of that name (https://html.spec.whatwg.org/multipage/forms.html#the-form-element).
+describe("reconcile: forms whose fields are named after DOM members", () => {
+  const SHADOWED = [
+    "firstChild",
+    "nextSibling",
+    "parentNode",
+    "nodeType",
+    "getAttribute",
+    "setAttribute",
+    "insertBefore",
+    "remove",
+  ];
+
+  function withFields(tag: string, id: string): HTMLElement {
+    const row = document.createElement(tag);
+    row.textContent = id;
+    for (const name of SHADOWED) {
+      const field = document.createElement("input");
+      field.name = name;
+      row.append(field);
+    }
+    return row;
+  }
+
+  it("keys, keeps and reorders rows that are forms", () => {
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const spec: ReconcileSpec<string> = { key: (id) => id, mount: (id) => withFields("form", id) };
+    try {
+      reconcile(parent, ["a", "b", "c"], spec);
+      const [a, b, c] = [...parent.children];
+      const field = a!.querySelector("input")!;
+      field.focus();
+
+      reconcile(parent, ["a", "c", "b"], spec);
+      expect(parent.children[0]).toBe(a);
+      expect(parent.children[1]).toBe(c);
+      expect(parent.children[2]).toBe(b);
+      expect(document.activeElement, "the unmoved row was re-seated").toBe(field);
+
+      reconcile(parent, ["c"], spec);
+      expect(parent.children.length).toBe(1);
+      expect(parent.children[0]).toBe(c);
+    } finally {
+      parent.remove();
+    }
+  });
+
+  it("reconciles rows inside a form", () => {
+    const form = document.createElement("form");
+    document.body.append(form);
+    const spec: ReconcileSpec<string> = { key: (id) => id, mount: (id) => withFields("div", id) };
+    try {
+      reconcile(form, ["a", "b"], spec);
+      const [a, b] = [...form.children];
+
+      reconcile(form, ["b", "a", "c"], spec);
+      expect(form.children[0]).toBe(b);
+      expect(form.children[1]).toBe(a);
+      expect([...form.children].map((r) => r.textContent)).toEqual(["b", "a", "c"]);
+    } finally {
+      Element.prototype.remove.call(form);
+    }
+  });
+});

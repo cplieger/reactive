@@ -1,6 +1,17 @@
 // Keyed-list DOM reconciliation with mount/update/onRemove lifecycle.
 // Identity-preserving: existing elements survive across renders.
 
+import {
+  firstChild,
+  getAttribute,
+  insertBefore,
+  nextSibling,
+  nodeType,
+  parentNode,
+  remove,
+  setAttribute,
+} from "./node-members.js";
+
 /** Attribute name used to store reconciliation keys on elements. */
 export const KEY_ATTR = "data-reconcile-key";
 
@@ -20,12 +31,12 @@ export function reconcile<T>(
   spec: ReconcileSpec<T>,
 ): void {
   const existing = new Map<string, HTMLElement>();
-  for (let n = parent.firstChild; n !== null; n = n.nextSibling) {
-    if (n.nodeType !== 1) {
+  for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
+    if (nodeType(n) !== 1) {
       continue;
     }
     const el = n as HTMLElement;
-    const k = el.getAttribute(KEY_ATTR);
+    const k = getAttribute(el, KEY_ATTR);
     if (k !== null) {
       existing.set(k, el);
     }
@@ -52,7 +63,7 @@ export function reconcile<T>(
   for (const [k, el] of existing) {
     if (!wanted.has(k)) {
       spec.onRemove?.(el, k);
-      el.remove();
+      remove(el);
       existing.delete(k);
     }
   }
@@ -62,7 +73,7 @@ export function reconcile<T>(
     let el = existing.get(k);
     if (el === undefined) {
       el = spec.mount(item);
-      el.setAttribute(KEY_ATTR, k);
+      setAttribute(el, KEY_ATTR, k);
     } else {
       existing.delete(k);
       if (spec.update) {
@@ -72,8 +83,8 @@ export function reconcile<T>(
     // Skip the move when el is already at its target position: re-inserting a node
     // that is already correctly placed still detaches+reattaches it in the DOM,
     // which blurs a focused input / drops a text selection inside that row.
-    if (el.parentNode !== parent || el.nextSibling !== target) {
-      parent.insertBefore(el, target);
+    if (parentNode(el) !== parent || nextSibling(el) !== target) {
+      insertBefore(parent, el, target);
     }
     target = el;
   }

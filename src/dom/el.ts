@@ -3,6 +3,7 @@
 // properties AND registered via trackHandler, so patch() reconciles them across
 // re-renders. No innerHTML, no string templating — safe under a strict CSP.
 
+import { appendChild } from "./node-members.js";
 import { trackHandler } from "./reconcile-tree.js";
 
 /** A value for an element attribute/property/handler. Functions are treated as
@@ -62,7 +63,7 @@ export function el(
     if (child === null || child === undefined) {
       continue;
     }
-    e.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    appendChild(e, typeof child === "string" ? document.createTextNode(child) : child);
   }
   return e;
 }
