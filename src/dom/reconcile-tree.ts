@@ -200,35 +200,52 @@ function nodeKey(node: Node): string {
 }
 
 function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
+  // `open` on a details or dialog element is the person's: a summary click, Esc
+  // or a `method=dialog` form toggles it, and removing it from a dialog skips
+  // close(), leaving a modal one in the top layer
+  // (https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element).
+  const keepsOpen = oldEl.nodeName === "DETAILS" || oldEl.nodeName === "DIALOG";
   for (const attr of newEl.attributes) {
+    if (keepsOpen && attr.name === "open") {
+      continue;
+    }
     if (oldEl.getAttribute(attr.name) !== attr.value) {
       oldEl.setAttribute(attr.name, attr.value);
     }
   }
   for (const attr of Array.from(oldEl.attributes)) {
+    if (keepsOpen && attr.name === "open") {
+      continue;
+    }
     if (!newEl.hasAttribute(attr.name)) {
       oldEl.removeAttribute(attr.name);
     }
   }
 
-  // `checked`, `selected` and an input's or textarea's `value` are dirty-flag
-  // IDL properties whose content attributes are only defaults, so the loops
-  // above never reach the live state; without this a re-patch could not turn a
-  // checkbox off or replace a field's text. Writing `value` moves the caret, so a
-  // consumer that re-renders mid-keystroke must drive the field from an effect;
-  // docs/dom.md records the obligation. canPatch guarantees both nodes share a
-  // nodeName, so one side picks the branch.
+  // `checked`, `indeterminate`, `selected` and an input's or textarea's `value`
+  // are IDL properties whose content attributes are only defaults or absent, so
+  // the loops above never reach the live state; without this a re-patch could
+  // not turn a checkbox off or replace a field's text. Writing `value` moves the
+  // caret, so a consumer that re-renders mid-keystroke must drive the field from
+  // an effect; docs/dom.md records the obligation. canPatch guarantees both
+  // nodes share a nodeName, so one side picks the branch.
   if (oldEl.nodeName === "INPUT") {
     const oldInput = oldEl as HTMLInputElement;
     const newInput = newEl as HTMLInputElement;
     // Each `!==` guard is required: a `.value` write sets the dirty-value flag
     // for good, severing the property from its attribute, and on a raw-content
     // field (`type=date`, `number`, `time`, ...) it destroys a half-typed entry.
-    // The tests pin all four guards through those flags, not through the caret.
+    // The tests pin the guards through those flags, not through the caret.
     if (oldInput.checked !== newInput.checked) {
       oldInput.checked = newInput.checked;
     }
-    if (oldInput.value !== newInput.value) {
+    if (oldInput.indeterminate !== newInput.indeterminate) {
+      oldInput.indeterminate = newInput.indeterminate;
+    }
+    // A file input's value names the person's chosen files and only accepts
+    // "", which drops them
+    // (https://html.spec.whatwg.org/multipage/input.html#dom-input-value-filename).
+    if (oldInput.type !== "file" && oldInput.value !== newInput.value) {
       oldInput.value = newInput.value;
     }
   } else if (oldEl.nodeName === "TEXTAREA") {

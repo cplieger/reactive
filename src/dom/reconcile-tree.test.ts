@@ -890,6 +890,93 @@ describe("patchAttrs: unreflected DOM properties", () => {
     expect(nameField.value).toBe("from the server");
     expect(toggle.checked).toBe(true);
   });
+
+  it("turns a reused checkbox's indeterminate state on and off on re-patch", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    patch(parent, el("input", { type: "checkbox", "data-col": "all" }));
+    const box = parent.children[0] as HTMLInputElement;
+
+    patch(parent, el("input", { type: "checkbox", "data-col": "all", indeterminate: true }));
+    expect(parent.children[0]).toBe(box);
+    expect(box.indeterminate).toBe(true);
+
+    patch(parent, el("input", { type: "checkbox", "data-col": "all" }));
+    expect(box.indeterminate).toBe(false);
+  });
+});
+
+describe("patchAttrs: state the person owns", () => {
+  it("keeps the files chosen in a reused file input", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    patch(parent, el("input", { type: "file", "data-col": "upload" }));
+    const input = parent.children[0] as HTMLInputElement;
+    const chosen = new DataTransfer();
+    chosen.items.add(new File(["x"], "report.txt"));
+    input.files = chosen.files;
+
+    patch(parent, el("input", { type: "file", "data-col": "upload" }));
+
+    expect(parent.children[0]).toBe(input);
+    expect(input.files.length).toBe(1);
+    expect(input.files[0]?.name).toBe("report.txt");
+  });
+
+  it("keeps a details element the person opened", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (): void => {
+      patch(parent, el("details", { "data-col": "more" }, el("summary", null, "More"), "Body"));
+    };
+    render();
+    const details = parent.children[0] as HTMLDetailsElement;
+    details.open = true;
+
+    render();
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it("keeps a details element the person closed", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (): void => {
+      patch(parent, el("details", { "data-col": "more", open: true }, el("summary", null, "More")));
+    };
+    render();
+    const details = parent.children[0] as HTMLDetailsElement;
+    details.open = false;
+
+    render();
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(false);
+  });
+
+  it("keeps a modal dialog open and modal", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const render = (): void => {
+        patch(parent, el("dialog", { "data-col": "confirm" }, "Sure?"));
+      };
+      render();
+      const dialog = parent.children[0] as HTMLDialogElement;
+      dialog.showModal();
+
+      render();
+
+      expect(parent.children[0]).toBe(dialog);
+      expect(dialog.open).toBe(true);
+      expect(dialog.matches(":modal")).toBe(true);
+      dialog.close();
+    } finally {
+      parent.remove();
+    }
+  });
 });
 
 describe("nodeKey: a foreign-namespace attribute of the same local name", () => {

@@ -16,6 +16,7 @@ const BOOL_PROPS = new Set([
   "hidden",
   "disabled",
   "checked",
+  "indeterminate",
   "selected",
   "multiple",
   "readOnly",

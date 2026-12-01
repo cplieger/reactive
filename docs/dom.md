@@ -14,7 +14,7 @@ Each attribute key is applied one of four ways:
 
 - `className` sets the `class`.
 - A key starting with `on` sets the handler property and registers it with `trackHandler`, so `patch` keeps handlers in step across re-renders.
-- `hidden`, `disabled`, `checked`, `selected`, `multiple`, `readOnly`, `required`, `open`, `default`, `value`, `colSpan`, `rowSpan`, `tabIndex` and `htmlFor` are set as properties.
+- `hidden`, `disabled`, `checked`, `indeterminate`, `selected`, `multiple`, `readOnly`, `required`, `open`, `default`, `value`, `colSpan`, `rowSpan`, `tabIndex` and `htmlFor` are set as properties.
 - Every other key, `data-*`, `aria-*`, `style` and `id` included, is set with `setAttribute`.
 
 String children become text nodes and are never parsed as HTML. A `null` or `undefined` attribute or child is skipped.
@@ -60,7 +60,9 @@ It decides which existing child corresponds to which requested child in this ord
 
 A requested node that is not already a child of `parent` is a template. Its tag, attributes and content may be copied into a kept child, and the template itself is never inserted. A reference to a freshly built node is therefore not a reference to something on the page.
 
-A kept element takes the template's attributes and its `on*` handlers registered with `trackHandler`. It also takes three live properties that attributes cannot reach: `checked` on an input, `selected` on an option, and `value` on an input or a textarea. Those attributes set only `defaultChecked`, `defaultSelected` and `defaultValue`. Without the property sync, a re-render could never turn a checkbox off or replace the text in a field. Each property is written only when it differs.
+A kept element takes the template's attributes and its `on*` handlers registered with `trackHandler`. It also takes four live properties that attributes cannot reach: `checked` and `indeterminate` on an input, `selected` on an option, and `value` on an input or a textarea. The `checked`, `selected` and `value` attributes set only `defaultChecked`, `defaultSelected` and `defaultValue`, and `indeterminate` has no attribute. Without the property sync, a re-render could never turn a checkbox off or replace the text in a field. Each property is written only when it differs.
+
+Two pieces of state belong to the person and are kept. A file input keeps the files the person chose, because its `value` can only be cleared. A `<details>` or `<dialog>` keeps its `open` state, whatever the template says, because the person opens and closes it. To open or close a kept one from code, set `details.open`, or call `dialog.showModal()` or `dialog.close()`.
 
 Writing `value` replaces what a user has typed and moves the caret to the end. That is safe where a re-render cannot happen mid-keystroke, as with a form re-rendered by a click. A form re-rendered by a timer or a server push is not safe, so drive that field from an effect instead of re-rendering over it.
 
