@@ -24,9 +24,9 @@ export interface PollOptions<TResult = unknown> {
 /** Start polling an action in the background and return its stop function.
  *  Single-flight: a tick, focus-triggered ones included, that lands during a
  *  dispatch is dropped. The first poll runs at once unless the document is
- *  hidden, then waits until it is shown. `stop()` is idempotent and also runs
- *  on page unload. Without `document` or `window` the loop is a plain
- *  interval. */
+ *  hidden, then waits until it is shown. `stop()` is idempotent, runs on page
+ *  unload and aborts the poll in flight, which then fires no notice. Without
+ *  `document` or `window` the loop is a plain interval. */
 export function pollAction<TArgs, TResult>(
   action: Action<TArgs, TResult>,
   args: TArgs,
@@ -78,7 +78,7 @@ export function pollAction<TArgs, TResult>(
     }
     inFlight = true;
     try {
-      const result = await action.dispatch(args);
+      const result = await action.dispatch(args, { signal: loop.signal });
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- state changes during async
       if (stopped) {
         return;
@@ -129,21 +129,21 @@ export function pollAction<TArgs, TResult>(
       clearTimeout(timer);
       timer = undefined;
     }
-    listenerCtrl.abort();
+    loop.abort();
     unregisterCleanup();
     releaseOwner();
   }
 
-  const listenerCtrl = new AbortController();
+  const loop = new AbortController();
 
   if (pauseWhenHidden && typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVisibility, { signal: listenerCtrl.signal });
+    document.addEventListener("visibilitychange", onVisibility, { signal: loop.signal });
     if (document.hidden) {
       paused = true;
     }
   }
   if (refreshOnFocus && typeof window !== "undefined") {
-    window.addEventListener("focus", onFocus, { signal: listenerCtrl.signal });
+    window.addEventListener("focus", onFocus, { signal: loop.signal });
   }
 
   const unregisterCleanup = registerCleanup(stop);
