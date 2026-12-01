@@ -169,6 +169,78 @@ describe("dedupe + cancel interaction", () => {
     expect(activeDedupes).toBe(0);
   });
 
+  it.each([
+    ["its handle", (h: { abort: () => void }, _ac: AbortController) => h.abort()],
+    ["its signal", (_h: { abort: () => void }, ac: AbortController) => ac.abort()],
+  ])(
+    "a same-key dispatch made right after aborting the leader through %s runs fresh",
+    async (_how, abortLeader) => {
+      let calls = 0;
+      const action = defineAction<string, string>({
+        name: "test.dedupe_abort_then_fresh",
+        dedupe: true,
+        error: false,
+        run: (_args, signal) => {
+          calls += 1;
+          if (calls > 1) {
+            return Promise.resolve("fresh");
+          }
+          return new Promise<string>((_, reject) => {
+            signal.addEventListener("abort", () => {
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          });
+        },
+      });
+      const ac = new AbortController();
+      const leader = action.dispatch("k", { signal: ac.signal });
+      abortLeader(leader, ac);
+      const next = action.dispatch("k");
+      expect(await leader).toBeNull();
+      expect(await next).toBe("fresh");
+      expect(calls).toBe(2);
+    },
+  );
+
+  it.each([
+    ["action.cancel()", (cancel: () => void, _ac: AbortController) => cancel()],
+    ["its signal", (_cancel: () => void, ac: AbortController) => ac.abort()],
+  ])(
+    "a same-key dispatch after the leader's run cancels it synchronously through %s runs fresh",
+    async (_how, cancelLeader) => {
+      let calls = 0;
+      const ac = new AbortController();
+      const action = defineAction<string, string>({
+        name: "test.dedupe_sync_cancel_then_fresh",
+        dedupe: true,
+        error: false,
+        run: (_args, signal) => {
+          calls += 1;
+          if (calls > 1) {
+            return Promise.resolve("fresh");
+          }
+          cancelLeader(() => {
+            action.cancel();
+          }, ac);
+          return new Promise<string>((_, reject) => {
+            const abort = (): void => {
+              reject(new DOMException("aborted", "AbortError"));
+            };
+            if (signal.aborted) {
+              abort();
+            }
+            signal.addEventListener("abort", abort);
+          });
+        },
+      });
+      const leader = action.dispatch("k", { signal: ac.signal });
+      const next = action.dispatch("k");
+      expect(await leader).toBeNull();
+      expect(await next).toBe("fresh");
+      expect(calls).toBe(2);
+    },
+  );
+
   it("aborting a deduped follower settles it alone as cancelled; the leader still finishes", async () => {
     let leaderResolve!: (v: string) => void;
     const action = defineAction<string, string>({

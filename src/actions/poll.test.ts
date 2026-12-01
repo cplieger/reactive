@@ -12,6 +12,7 @@ import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { createRoot } from "../index.js";
 import { pollAction } from "./poll.js";
+import { notifyError, notifySuccess } from "./notifier.js";
 
 beforeEach(() => {
   resetDefine();
@@ -590,6 +591,113 @@ describe("pollAction — overlap and teardown", () => {
     release(7);
     await vi.advanceTimersByTimeAsync(0);
     expect(onSuccess).not.toHaveBeenCalled();
+  });
+});
+
+describe("pollAction — stop() aborts the poll in flight", () => {
+  it("aborts the signal run() received", async () => {
+    let seen: AbortSignal | undefined;
+    const action = defineAction<undefined, number>({
+      name: "test.poll.abort_signal",
+      run: (_args, signal) => {
+        seen = signal;
+        return new Promise<number>(() => undefined);
+      },
+    });
+
+    const stop = pollAction(action, undefined, { interval: 1000 });
+    await Promise.resolve();
+    expect(seen?.aborted).toBe(false);
+
+    stop();
+    expect(seen?.aborted).toBe(true);
+  });
+
+  it("aborts the signal when its owner is disposed", async () => {
+    let seen: AbortSignal | undefined;
+    const action = defineAction<undefined, number>({
+      name: "test.poll.abort_owner",
+      run: (_args, signal) => {
+        seen = signal;
+        return new Promise<number>(() => undefined);
+      },
+    });
+
+    const disposeRoot = createRoot((dispose) => {
+      pollAction(action, undefined, { interval: 1000 });
+      return dispose;
+    });
+    await Promise.resolve();
+    disposeRoot();
+    expect(seen?.aborted).toBe(true);
+  });
+
+  it("fires no success notice for a request that settles after stop()", async () => {
+    let release!: (n: number) => void;
+    const action = defineAction<undefined, number>({
+      name: "test.poll.abort_success_notice",
+      run: () =>
+        new Promise<number>((r) => {
+          release = r;
+        }),
+      success: "Refreshed",
+    });
+
+    const stop = pollAction(action, undefined, { interval: 1000 });
+    await Promise.resolve();
+    stop();
+    release(7);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notifySuccess).not.toHaveBeenCalled();
+  });
+
+  it("lets a deduped poll restarted in the same tick get its first result at once", async () => {
+    let calls = 0;
+    const action = defineAction<undefined, number>({
+      name: "test.poll.abort_dedupe_restart",
+      dedupe: () => "same",
+      run: (_args, signal) => {
+        calls += 1;
+        if (calls > 1) {
+          return Promise.resolve(42);
+        }
+        return new Promise<number>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      },
+    });
+
+    const stopFirst = pollAction(action, undefined, { interval: 60_000 });
+    stopFirst();
+    const onSuccess = vi.fn();
+    const stopSecond = pollAction(action, undefined, { interval: 60_000, onSuccess });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(onSuccess).toHaveBeenCalledWith(42);
+    stopSecond();
+  });
+
+  it("fires no error notice for a request that fails after stop()", async () => {
+    const action = defineAction<undefined, number>({
+      name: "test.poll.abort_error_notice",
+      run: (_args, signal) =>
+        new Promise<number>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+          setTimeout(() => {
+            reject(new Error("server down"));
+          }, 20);
+        }),
+      error: "Refresh failed",
+    });
+
+    const stop = pollAction(action, undefined, { interval: 1000 });
+    await Promise.resolve();
+    stop();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(notifyError).not.toHaveBeenCalled();
   });
 });
 

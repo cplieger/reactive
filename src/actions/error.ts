@@ -143,19 +143,22 @@ export function classifyFetchError(e: unknown, signal: AbortSignal): ActionError
 /** HTTP statuses that represent transient server-side conditions. */
 const TRANSIENT_STATUSES = new Set([408, 429, 502, 503, 504]);
 
-/** Retry classifier preset: network/timeout failures and transient HTTP statuses. */
+/**
+ * Retry classifier preset: network/timeout failures and transient HTTP statuses.
+ * A failure with no HTTP answer (status 0 or absent) retries only on code
+ * `network`, `timeout` or, at status 0, no code; a refused redirect does not.
+ * A real HTTP status decides alone, since a server body can carry any code.
+ */
 export function retryNetwork(err: ActionErrorLike): boolean {
   if (err.code === "cancelled") {
     return false;
   }
-  if (err.code === "network" || err.code === "timeout") {
-    return true;
+  if (err.status === undefined || err.status === 0) {
+    return (
+      err.code === "network" ||
+      err.code === "timeout" ||
+      (err.status === 0 && err.code === undefined)
+    );
   }
-  if (err.status === 0) {
-    return true;
-  }
-  if (err.status !== undefined && TRANSIENT_STATUSES.has(err.status)) {
-    return true;
-  }
-  return false;
+  return TRANSIENT_STATUSES.has(err.status);
 }

@@ -19,7 +19,7 @@ This page lists what `@cplieger/reactive/signal` and `@cplieger/reactive/dom` le
 
 ## Controlled form inputs
 
-`patch()` syncs the live `checked`, `selected` and `value` properties of an input, an option or a textarea, so the render owns them. It does not route changes back or own the field's state. A view that re-renders while a user types must therefore own that field itself, by driving it from an effect. [Updating a subtree with patch](dom.md#updating-a-subtree-with-patch) gives the detail.
+`patch()` syncs the live `checked`, `indeterminate`, `selected` and `value` properties of an input, an option or a textarea, so the render owns them. It does not route changes back or own the field's state. A view that re-renders while a user types must therefore own that field itself, by driving it from an effect. [Updating a subtree with patch](dom.md#updating-a-subtree-with-patch) gives the detail.
 
 ## A computed that writes a signal it reads
 

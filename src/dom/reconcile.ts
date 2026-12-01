@@ -1,6 +1,18 @@
 // Keyed-list DOM reconciliation with mount/update/onRemove lifecycle.
 // Identity-preserving: existing elements survive across renders.
 
+import {
+  firstChild,
+  getAttribute,
+  insertBefore,
+  nextSibling,
+  nodeType,
+  parentNode,
+  remove,
+  setAttribute,
+} from "./node-members.js";
+import { focusedChild, steady } from "./order.js";
+
 /** Attribute name used to store reconciliation keys on elements. */
 export const KEY_ATTR = "data-reconcile-key";
 
@@ -12,65 +24,108 @@ export interface ReconcileSpec<T> {
   onRemove?: (el: HTMLElement, key: string) => void;
 }
 
-/** Reconcile a keyed list of items into a parent node, preserving existing elements by key. */
+// Where each emptied list ended, so its next rows go back there instead of
+// after the children without a key that followed it.
+const emptyEnds = new WeakMap<ParentNode, Node | null>();
+
+/** The child after the last row, which stays when departing rows leave. */
+function afterRows(parent: ParentNode, existing: ReadonlySet<Node>): Node | null {
+  let end: Node | null = null;
+  for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
+    if (existing.has(n)) {
+      end = nextSibling(n);
+    }
+  }
+  return end;
+}
+
+/** Where an emptied list ended, while that child is still there. */
+function emptyEnd(parent: ParentNode): Node | null {
+  const end = emptyEnds.get(parent) ?? null;
+  return end !== null && parentNode(end) === parent ? end : null;
+}
+
+/** Reconcile a keyed list of items into a parent node, preserving existing elements by key.
+ *  Throws a TypeError naming a key given twice, before the DOM changes. */
 export function reconcile<T>(
   parent: ParentNode,
   items: readonly T[],
   spec: ReconcileSpec<T>,
 ): void {
   const existing = new Map<string, HTMLElement>();
-  for (let n = parent.firstChild; n !== null; n = n.nextSibling) {
-    if (n.nodeType !== 1) {
+  for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
+    if (nodeType(n) !== 1) {
       continue;
     }
     const el = n as HTMLElement;
-    const k = el.getAttribute(KEY_ATTR);
+    const k = getAttribute(el, KEY_ATTR);
     if (k !== null) {
       existing.set(k, el);
     }
   }
 
-  // DEPARTING ELEMENTS GO FIRST, before anything is placed. The walk below runs
-  // backwards and skips an element already sitting before the last one it placed; a
-  // departing element still in the tree makes every PREDECESSOR's `nextSibling` point at
-  // a node about to vanish, so the guard sees a mismatch and re-seats a row nothing
-  // changed — which restarts its animations and drops `:hover` and focus. So `onRemove`
-  // fires before the survivors are placed, holding its own intact element; only the
-  // siblings' positions are not yet final. `key` is still called exactly once per item,
-  // and the pairs carry it into the walk so neither loop indexes an array.
   const pairs: [T, string][] = [];
-  const wanted = new Set<string>();
+  const at = new Map<string, number>();
   for (const item of items) {
     const k = spec.key(item);
+    if (at.has(k)) {
+      throw new TypeError(`reconcile: the key "${k}" is given twice`);
+    }
+    at.set(k, pairs.length);
     pairs.push([item, k]);
-    wanted.add(k);
   }
+  // New rows after the last survivor go before `end`, so children without a
+  // key that follow the list stay after it. With no survivor, `end` is the
+  // first child after the departing rows, or where an emptied list ended.
+  let end = existing.size > 0 ? afterRows(parent, new Set(existing.values())) : emptyEnd(parent);
+
+  // Departing elements leave before anything is placed, so `onRemove` gets its
+  // element intact and the keep set below sees only the survivors.
   for (const [k, el] of existing) {
-    if (!wanted.has(k)) {
+    if (!at.has(k)) {
       spec.onRemove?.(el, k);
-      el.remove();
+      remove(el);
       existing.delete(k);
     }
   }
+  // `onRemove` may have moved it.
+  if (end !== null && parentNode(end) !== parent) {
+    end = null;
+  }
+  if (pairs.length === 0) {
+    emptyEnds.set(parent, end);
+  } else {
+    emptyEnds.delete(parent);
+  }
 
-  let target: Node | null = null;
-  for (const [item, k] of pairs.reverse()) {
+  // `present` is the survivors' new indices in their current order.
+  const focused = focusedChild(parent);
+  const present: number[] = [];
+  let held: number | undefined;
+  for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
+    const k = nodeType(n) === 1 ? getAttribute(n as Element, KEY_ATTR) : null;
+    const i = k === null ? undefined : at.get(k);
+    if (k !== null && i !== undefined && existing.get(k) === n) {
+      present.push(i);
+      held = n === focused ? i : held;
+      end = nextSibling(n);
+    }
+  }
+  const keep = steady(present, held);
+
+  let next = end;
+  for (const [i, [item, k]] of [...pairs.entries()].reverse()) {
     let el = existing.get(k);
     if (el === undefined) {
       el = spec.mount(item);
-      el.setAttribute(KEY_ATTR, k);
-    } else {
-      existing.delete(k);
-      if (spec.update) {
-        spec.update(el, item);
-      }
+      setAttribute(el, KEY_ATTR, k);
+    } else if (spec.update) {
+      spec.update(el, item);
     }
-    // Skip the move when el is already at its target position: re-inserting a node
-    // that is already correctly placed still detaches+reattaches it in the DOM,
-    // which blurs a focused input / drops a text selection inside that row.
-    if (el.parentNode !== parent || el.nextSibling !== target) {
-      parent.insertBefore(el, target);
+    // A row in `keep` stays put; `order.ts` owns why.
+    if (parentNode(el) !== parent || (!keep.has(i) && nextSibling(el) !== next)) {
+      insertBefore(parent, el, next);
     }
-    target = el;
+    next = el;
   }
 }

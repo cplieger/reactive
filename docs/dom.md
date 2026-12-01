@@ -14,7 +14,7 @@ Each attribute key is applied one of four ways:
 
 - `className` sets the `class`.
 - A key starting with `on` sets the handler property and registers it with `trackHandler`, so `patch` keeps handlers in step across re-renders.
-- `hidden`, `disabled`, `checked`, `selected`, `multiple`, `readOnly`, `required`, `open`, `default`, `value`, `colSpan`, `rowSpan`, `tabIndex` and `htmlFor` are set as properties.
+- `hidden`, `disabled`, `checked`, `indeterminate`, `selected`, `multiple`, `readOnly`, `required`, `open`, `default`, `value`, `colSpan`, `rowSpan`, `tabIndex` and `htmlFor` are set as properties.
 - Every other key, `data-*`, `aria-*`, `style` and `id` included, is set with `setAttribute`.
 
 String children become text nodes and are never parsed as HTML. A `null` or `undefined` attribute or child is skipped.
@@ -25,12 +25,14 @@ Text goes in the children, never in the attributes. A key such as `textContent` 
 
 `reconcile(parent, items, spec)` makes the children of `parent` match `items`, keeping the existing element for each key. `spec` has four members:
 
-- `key(item)` returns the item's key. It is called once per item.
+- `key(item)` returns the item's key. It is called once per item. Keys must be unique: a key given twice throws a `TypeError` that names it, before the page changes.
 - `mount(item)` creates the element for a new key. `reconcile` stores the key on the element in the attribute named by the exported `KEY_ATTR`, which is `data-reconcile-key`.
 - `update(el, item)` is optional and runs for each element that stays.
 - `onRemove(el, key)` is optional and runs for each element that leaves.
 
-Elements that leave are removed before the others are placed. `onRemove` therefore receives its element intact, while the positions of its siblings are not final yet. An element already in its final position is not moved. A focused input or a text selection inside that row survives, and so do the row's animations and hover state.
+Elements that leave are removed before the others are placed. `onRemove` therefore receives its element intact, while the positions of its siblings are not final yet.
+
+A reorder moves the fewest elements it can: it keeps a longest run of elements that are already in order and moves the rest around them. The element that holds focus, or holds the focused element, is never moved, so a reorder keeps that focus. An element that is not moved also keeps its text selection, animations and hover state. Children without a key keep their place, and an element added after the last keyed element goes right after it, before any child without a key that followed it. When every keyed element leaves, the new ones go where the last ones were, and an emptied list refilled later goes where it ended. A parent that never held a keyed element gets its first ones after all its children.
 
 ## Binding a list source with bindList
 
@@ -50,7 +52,7 @@ Elements that leave are removed before the others are placed. `onRemove` therefo
 
 ## Updating a subtree with patch
 
-`patch(parent, ...children)` makes the children of `parent` exactly the nodes passed, in order. A string becomes a text node, a `DocumentFragment` contributes its children, and `null` or `undefined` is skipped. Where an existing child corresponds to a requested one, `patch` keeps it and changes it to match. Focus, selection and scroll position survive.
+`patch(parent, ...children)` makes the children of `parent` exactly the nodes passed, in order. A string becomes a text node, a `DocumentFragment` contributes its children, and `null` or `undefined` is skipped. Where an existing child corresponds to a requested one, `patch` keeps it and changes it to match. Focus, selection and scroll position survive. A reorder moves the fewest children it can and never the one that holds focus.
 
 It decides which existing child corresponds to which requested child in this order, strongest first:
 
@@ -60,7 +62,9 @@ It decides which existing child corresponds to which requested child in this ord
 
 A requested node that is not already a child of `parent` is a template. Its tag, attributes and content may be copied into a kept child, and the template itself is never inserted. A reference to a freshly built node is therefore not a reference to something on the page.
 
-A kept element takes the template's attributes and its `on*` handlers registered with `trackHandler`. It also takes three live properties that attributes cannot reach: `checked` on an input, `selected` on an option, and `value` on an input or a textarea. Those attributes set only `defaultChecked`, `defaultSelected` and `defaultValue`. Without the property sync, a re-render could never turn a checkbox off or replace the text in a field. Each property is written only when it differs.
+A kept element takes the template's attributes and its `on*` handlers registered with `trackHandler`. It also takes four live properties that attributes cannot reach: `checked` and `indeterminate` on an input, `selected` on an option, and `value` on an input or a textarea. The `checked`, `selected` and `value` attributes set only `defaultChecked`, `defaultSelected` and `defaultValue`, and `indeterminate` has no attribute. Without the property sync, a re-render could never turn a checkbox off or replace the text in a field. Each property is written only when it differs.
+
+Two pieces of state belong to the person and are kept. A file input keeps the files the person chose, because its `value` can only be cleared. A `<details>` or `<dialog>` keeps the `open` state the person gave it, because the person opens and closes it. A template still opens or closes a kept one when its own `open` changes from the last render: a details through `details.open`, a dialog through `dialog.show()` or `dialog.close()`. A kept element that no `patch` built takes its first template's `open` as the starting point and is not changed by it. To open a dialog as a modal, call `dialog.showModal()`.
 
 Writing `value` replaces what a user has typed and moves the caret to the end. That is safe where a re-render cannot happen mid-keystroke, as with a form re-rendered by a click. A form re-rendered by a timer or a server push is not safe, so drive that field from an effect instead of re-rendering over it.
 

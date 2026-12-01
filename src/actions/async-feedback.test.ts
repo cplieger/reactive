@@ -1028,3 +1028,32 @@ describe("withAsyncFeedback — fragment renderers and a moved child", () => {
     expect([second.mock.calls.length, third.mock.calls.length]).toEqual([1, 1]);
   });
 });
+
+describe("withAsyncFeedback — a button in a form with a field named parentNode", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The field shadows the form's own parentNode
+  // (https://html.spec.whatwg.org/multipage/forms.html#the-form-element), so a walk
+  // up from the button that reads it cycles between the form and the field.
+  it("puts the button's content back", async () => {
+    const btn = makeButton("<span>Save</span>");
+    const label = btn.firstChild;
+    const form = document.createElement("form");
+    const field = document.createElement("input");
+    field.name = "parentNode";
+    form.append(field, btn);
+    document.body.append(form);
+
+    await withAsyncFeedback(btn, () => Promise.resolve());
+    vi.advanceTimersByTime(1200);
+
+    expect(btn.firstChild).toBe(label);
+    expect(btn.disabled).toBe(false);
+  });
+});

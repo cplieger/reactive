@@ -890,6 +890,171 @@ describe("patchAttrs: unreflected DOM properties", () => {
     expect(nameField.value).toBe("from the server");
     expect(toggle.checked).toBe(true);
   });
+
+  it("turns a reused checkbox's indeterminate state on and off on re-patch", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    patch(parent, el("input", { type: "checkbox", "data-col": "all" }));
+    const box = parent.children[0] as HTMLInputElement;
+
+    patch(parent, el("input", { type: "checkbox", "data-col": "all", indeterminate: true }));
+    expect(parent.children[0]).toBe(box);
+    expect(box.indeterminate).toBe(true);
+
+    patch(parent, el("input", { type: "checkbox", "data-col": "all" }));
+    expect(box.indeterminate).toBe(false);
+  });
+});
+
+describe("patchAttrs: state the person owns", () => {
+  it("keeps the files chosen in a reused file input", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    patch(parent, el("input", { type: "file", "data-col": "upload" }));
+    const input = parent.children[0] as HTMLInputElement;
+    const chosen = new DataTransfer();
+    chosen.items.add(new File(["x"], "report.txt"));
+    input.files = chosen.files;
+
+    patch(parent, el("input", { type: "file", "data-col": "upload" }));
+
+    expect(parent.children[0]).toBe(input);
+    expect(input.files.length).toBe(1);
+    expect(input.files[0]?.name).toBe("report.txt");
+  });
+
+  it("keeps a details element the person opened", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (): void => {
+      patch(parent, el("details", { "data-col": "more" }, el("summary", null, "More"), "Body"));
+    };
+    render();
+    const details = parent.children[0] as HTMLDetailsElement;
+    details.open = true;
+
+    render();
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it("keeps a details element the person closed", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (): void => {
+      patch(parent, el("details", { "data-col": "more", open: true }, el("summary", null, "More")));
+    };
+    render();
+    const details = parent.children[0] as HTMLDetailsElement;
+    details.open = false;
+
+    render();
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(false);
+  });
+
+  it("closes a details element when the template stops opening it", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (open: boolean): void => {
+      patch(parent, el("details", { "data-col": "more", open }, el("summary", null, "More")));
+    };
+    render(true);
+    const details = parent.children[0] as HTMLDetailsElement;
+
+    render(false);
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(false);
+  });
+
+  it("opens a details element when the template starts opening it", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    const render = (open: boolean): void => {
+      patch(parent, el("details", { "data-col": "more", open }, el("summary", null, "More")));
+    };
+    render(false);
+    const details = parent.children[0] as HTMLDetailsElement;
+
+    render(false);
+    expect(details.open).toBe(false);
+    render(true);
+
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it("opens a details element nested in a new subtree when the template does", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const render = (open: boolean): void => {
+      patch(
+        parent,
+        el(
+          "section",
+          { "data-col": "panel" },
+          el("details", { open }, el("summary", null, "More")),
+        ),
+      );
+    };
+    render(false);
+    const details = parent.querySelector("details")!;
+
+    render(true);
+
+    expect(parent.querySelector("details")).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it("closes and reopens a dialog as the template says", () => {
+    expect.assertions(4);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const render = (open: boolean): void => {
+        patch(parent, el("dialog", { "data-col": "note", open }, "Saved"));
+      };
+      render(true);
+      const dialog = parent.children[0] as HTMLDialogElement;
+
+      render(false);
+      expect(dialog.open).toBe(false);
+      render(true);
+
+      expect(parent.children[0]).toBe(dialog);
+      expect(dialog.open).toBe(true);
+      expect(dialog.matches(":modal")).toBe(false);
+      dialog.close();
+    } finally {
+      parent.remove();
+    }
+  });
+
+  it("keeps a modal dialog open and modal", () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const render = (): void => {
+        patch(parent, el("dialog", { "data-col": "confirm" }, "Sure?"));
+      };
+      render();
+      const dialog = parent.children[0] as HTMLDialogElement;
+      dialog.showModal();
+
+      render();
+
+      expect(parent.children[0]).toBe(dialog);
+      expect(dialog.open).toBe(true);
+      expect(dialog.matches(":modal")).toBe(true);
+      dialog.close();
+    } finally {
+      parent.remove();
+    }
+  });
 });
 
 describe("nodeKey: a foreign-namespace attribute of the same local name", () => {
@@ -915,5 +1080,104 @@ describe("nodeKey: a foreign-namespace attribute of the same local name", () => 
     expect(parent.children.length).toBe(1);
     expect(parent.children[0]).toBe(old);
     expect(old.textContent).toBe("after");
+  });
+});
+
+// A form exposes each named field as a property that shadows the built-in member
+// of that name (https://html.spec.whatwg.org/multipage/forms.html#the-form-element).
+const SHADOWED = [
+  "attributes",
+  "nodeName",
+  "parentNode",
+  "childNodes",
+  "id",
+  "firstChild",
+  "nextSibling",
+  "nodeType",
+  "getAttribute",
+  "setAttribute",
+  "hasAttribute",
+  "removeAttribute",
+  "insertBefore",
+  "appendChild",
+  "removeChild",
+];
+
+function shadowingFields(value: string): HTMLInputElement[] {
+  return SHADOWED.map((name) => {
+    const field = document.createElement("input");
+    field.name = name;
+    field.setAttribute("value", value);
+    return field;
+  });
+}
+
+function shadowingForm(attrs: Record<string, string>, value: string): HTMLFormElement {
+  const form = document.createElement("form");
+  for (const [k, v] of Object.entries(attrs)) {
+    form.setAttribute(k, v);
+  }
+  form.append(...shadowingFields(value));
+  return form;
+}
+
+describe("patch: a form whose fields are named after DOM members", () => {
+  it("the fixture's fields do shadow the form's own members", () => {
+    expect.assertions(1);
+    const form = shadowingForm({}, "");
+    expect(form.attributes).toBeInstanceOf(HTMLInputElement);
+  });
+
+  it("patches a reused form's attributes and fields in place", () => {
+    expect.assertions(4);
+    const parent = document.createElement("div");
+    const old = shadowingForm({ id: "f", class: "a", "data-stale": "x" }, "old");
+    parent.append(old);
+    const fields = [...old.elements];
+
+    patch(parent, shadowingForm({ id: "f", class: "b" }, "new"));
+
+    expect(parent.firstElementChild).toBe(old);
+    expect([
+      Element.prototype.getAttribute.call(old, "class"),
+      Element.prototype.hasAttribute.call(old, "data-stale"),
+    ]).toEqual(["b", false]);
+    expect([...old.elements].every((f, i) => f === fields[i])).toBe(true);
+    expect((old.elements[0] as HTMLInputElement).value).toBe("new");
+  });
+
+  it("patches a form passed as the parent", () => {
+    expect.assertions(2);
+    const form = shadowingForm({}, "old");
+    const fields = [...form.elements];
+
+    patch(form, ...shadowingFields("new"));
+
+    expect([...form.elements].every((f, i) => f === fields[i])).toBe(true);
+    expect((form.elements[SHADOWED.length - 1] as HTMLInputElement).value).toBe("new");
+  });
+
+  it("copies a handler whose name a field shadows", () => {
+    expect.assertions(1);
+    const parent = document.createElement("div");
+    parent.append(el("form", { onsubmit: () => undefined }, el("input", { name: "onsubmit" })));
+    const onsubmit = (): void => undefined;
+
+    patch(parent, el("form", { onsubmit }, el("input", { name: "onsubmit" })));
+
+    expect(Reflect.get(HTMLElement.prototype, "onsubmit", parent.firstChild)).toBe(onsubmit);
+  });
+
+  it("follows a keyed form through a reorder", () => {
+    expect.assertions(2);
+    const parent = document.createElement("div");
+    const a = shadowingForm({ "form-id": "a" }, "a");
+    const b = shadowingForm({ "form-id": "b" }, "b");
+    parent.append(a, b);
+
+    patch(parent, shadowingForm({ "form-id": "b" }, "b"), shadowingForm({ "form-id": "a" }, "a"));
+
+    expect(parent.children[0]).toBe(b);
+    expect(parent.children[1]).toBe(a);
   });
 });

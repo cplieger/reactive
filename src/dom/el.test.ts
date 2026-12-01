@@ -24,6 +24,13 @@ describe("el", () => {
     expect(opt.selected).toBe(true);
   });
 
+  it("sets indeterminate as a property, which has no attribute", () => {
+    expect.assertions(2);
+    const box = el("input", { type: "checkbox", indeterminate: true }) as HTMLInputElement;
+    expect(box.indeterminate).toBe(true);
+    expect(box.hasAttribute("indeterminate")).toBe(false);
+  });
+
   it("wires on* handlers as properties and they fire", () => {
     expect.assertions(2);
     let clicks = 0;

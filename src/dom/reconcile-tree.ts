@@ -5,7 +5,66 @@
 // same-key siblings pairing in document order); the next unclaimed unkeyed
 // child. Each child is claimed at most once, so the tiers cannot disagree.
 
+import {
+  attributes,
+  childNodes,
+  firstChild,
+  getAttribute,
+  hasAttribute,
+  insertBefore,
+  nextSibling,
+  nodeName,
+  nodeType,
+  parentNode,
+  removeAttribute,
+  removeChild,
+  setAttribute,
+} from "./node-members.js";
+import { focusedChild, steady } from "./order.js";
+
 const handlerKeysMap = new WeakMap<HTMLElement, Set<string>>();
+
+// The `open` each kept details or dialog last had from a template. A patch
+// applies a template's change against it, so an `open` the person toggled
+// since stays until the template itself changes.
+const templateOpen = new WeakMap<Element, boolean>();
+
+/** Records the template `open` of each details or dialog in `node`, itself
+ *  included, that a template has not set yet. */
+function noteOpen(node: Node): void {
+  if (nodeType(node) !== 1) {
+    return;
+  }
+  const name = nodeName(node);
+  if ((name === "DETAILS" || name === "DIALOG") && !templateOpen.has(node as Element)) {
+    templateOpen.set(node as Element, hasAttribute(node as Element, "open"));
+  }
+  for (let n = firstChild(node); n !== null; n = nextSibling(n)) {
+    noteOpen(n);
+  }
+}
+
+/** Opens or closes `el` when the template's `open` differs from the last one.
+ *  A dialog goes through show() and close(): removing its attribute skips
+ *  close() and leaves a modal one in the top layer
+ *  (https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element). */
+function patchOpen(el: HTMLElement, open: boolean): void {
+  const last = templateOpen.get(el);
+  templateOpen.set(el, open);
+  if (last === undefined || last === open) {
+    return;
+  }
+  if (nodeName(el) === "DETAILS") {
+    (el as HTMLDetailsElement).open = open;
+    return;
+  }
+  const dialog = el as HTMLDialogElement;
+  if (open && !dialog.open) {
+    dialog.show();
+  } else if (!open && dialog.open) {
+    dialog.close();
+  }
+}
 
 /** Register an on* handler property key for reconciliation tracking. */
 export function trackHandler(el: HTMLElement, key: string): void {
@@ -35,8 +94,8 @@ export function patch(
     }
     if (typeof child === "string") {
       newChildren.push(document.createTextNode(child));
-    } else if (child.nodeType === 11) {
-      newChildren.push(...Array.from(child.childNodes));
+    } else if (nodeType(child) === 11) {
+      newChildren.push(...Array.from(childNodes(child)));
     } else {
       newChildren.push(child);
     }
@@ -51,23 +110,16 @@ export function patch(
  * top.
  */
 export function reconcileChildren(parent: Node, newChildren: Node[]): void {
-  // A node the caller NAMED is reserved for itself. This is the one fact that
-  // keeps the three tiers disjoint: a node already in this parent is seated as
-  // itself (tier 1), so tiers 2 and 3 must never hand it to a different child.
-  // Without the reservation a node can be claimed twice, and the second claim
-  // either removes it as a tag mismatch or patches another child's content into
-  // it — which also means reading out of a live sibling this loop has already
-  // mutated.
+  // A node the caller NAMED is reserved for itself (tier 1), so tiers 2 and 3
+  // never hand it to another child: a second claim would remove it as a tag
+  // mismatch or patch another child's content into it.
   const named = new Set<Node>(newChildren);
 
-  // Partition the current children ONCE, before any mutation, by the tier
-  // allowed to claim them: a keyed child only ever through its key's FIFO queue,
-  // an unkeyed one only ever through the positional cursor. Nothing is in both,
-  // so tiers 2 and 3 cannot collide, and neither can yield a node twice — a
-  // queue consumes by shift, the cursor only moves forward.
+  // A keyed child is claimed only through its key's FIFO queue and an unkeyed
+  // one only through the cursor, so no child is claimed twice.
   const byKey = new Map<string, Node[]>();
   const positional: Node[] = [];
-  for (let node = parent.firstChild; node !== null; node = node.nextSibling) {
+  for (let node = firstChild(parent); node !== null; node = nextSibling(node)) {
     const key = nodeKey(node);
     if (key) {
       const queue = byKey.get(key);
@@ -81,24 +133,19 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
     }
   }
 
-  // The node currently at the index being resolved. Every branch below seats the
-  // resolved child at exactly that index, so the children before it are final
-  // and the next reference node is the seated child's next sibling — O(1), where
-  // a childNodes.item(i) lookup per step is not. That invariant is also what
-  // makes the sweep at the end of the loop exact.
-  let ref: Node | null = parent.firstChild;
+  // `seats` is the node that ends up at each index, resolved before the tree
+  // changes; a node seated as itself is a child for any later mention of it.
+  const seats: Node[] = [];
+  const hosts: [Node, Node][] = [];
+  const seated = new Set<Node>();
   let cursor = 0;
 
   for (const newChild of newChildren) {
-    // Tier 1 — the same NODE. A child the caller handed back needs no lookup and
-    // no reconciliation: it already IS the requested child, so it falls straight
-    // through to being seated as itself below. Short-circuiting the other two
-    // tiers is what stops a sibling being claimed as its host — with duplicate
-    // keys, the key queue would otherwise skip the reserved node, reach the next
-    // one, find it patchable on the shared tag, and let the sweep delete the node
-    // the caller actually named.
+    // Tier 1 — the same NODE, seated as itself. Skipping tiers 2 and 3 for it
+    // stops a same-key sibling being claimed as its host and `place` removing
+    // the node the caller named.
     let matched: Node | null = null;
-    if (newChild.parentNode !== parent) {
+    if (parentNode(newChild) !== parent && !seated.has(newChild)) {
       const key = nodeKey(newChild);
       if (key) {
         // Tier 2 — the same KEY.
@@ -122,65 +169,81 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
       }
     }
 
+    // A matched child whose tag disagrees is consumed, so no later index can
+    // claim it, and is removed with the children nobody asked for.
     if (matched !== null && canPatch(matched, newChild)) {
-      // An existing child hosts this one: seat it, then patch it to match. The
-      // requested node is a template and is not inserted.
-      //
-      // Re-inserting a node that is already in place still detaches and
-      // reattaches it, which blurs a focused input, so move only when the
-      // position actually differs.
-      if (ref !== matched) {
-        parent.insertBefore(matched, ref);
-      }
-      if (matched.nodeType === 3) {
-        if (matched.textContent !== newChild.textContent) {
-          matched.textContent = newChild.textContent;
-        }
-      } else if (matched.nodeType === 1) {
-        patchAttrs(matched as HTMLElement, newChild as HTMLElement);
-        reconcileChildren(matched, Array.from(newChild.childNodes));
-      }
-      ref = matched.nextSibling;
+      seats.push(matched);
+      hosts.push([matched, newChild]);
     } else {
-      // Nothing to reconcile: either the caller handed back a node this parent
-      // already has, or nothing corresponds to it, or the tags disagree. Either
-      // way the requested node itself is seated here. A child that was matched
-      // but not patchable is NOT removed at this point — it now sits at or after
-      // `ref`, was consumed so no later index can claim it, and the sweep below
-      // takes it. One removal path, not two.
-      if (ref !== newChild) {
-        parent.insertBefore(newChild, ref);
-      }
-      ref = newChild.nextSibling;
+      seats.push(newChild);
+      seated.add(newChild);
+      noteOpen(newChild);
     }
   }
 
-  // Everything from `ref` on is a child the caller did not ask for. The
-  // invariant above makes that exact where comparing counts cannot be: pass one
-  // node twice and the requested count exceeds what a tree can hold, leaving a
-  // stale sibling behind.
-  while (ref !== null) {
-    const next = ref.nextSibling;
-    parent.removeChild(ref);
-    ref = next;
+  place(parent, seats);
+
+  for (const [host, template] of hosts) {
+    const type = nodeType(host);
+    if (type === 3) {
+      if (host.textContent !== template.textContent) {
+        host.textContent = template.textContent;
+      }
+    } else if (type === 1) {
+      patchAttrs(host as HTMLElement, template as HTMLElement);
+      reconcileChildren(host, Array.from(childNodes(template)));
+    }
+  }
+}
+
+/** Makes the children of `parent` exactly `seats`, in order. A node named twice
+ *  ends at its last index, as `replaceChildren(a, a)` leaves one `a`. */
+function place(parent: Node, seats: readonly Node[]): void {
+  const last = new Map<Node, number>(seats.map((n, i) => [n, i]));
+  const want = seats.filter((n, i) => last.get(n) === i);
+  const order = new Map<Node, number>(want.map((n, i) => [n, i]));
+  for (let n = firstChild(parent); n !== null;) {
+    const next = nextSibling(n);
+    if (!order.has(n)) {
+      removeChild(parent, n);
+    }
+    n = next;
+  }
+  const present: number[] = [];
+  for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
+    const i = order.get(n);
+    if (i !== undefined) {
+      present.push(i);
+    }
+  }
+  const focused = focusedChild(parent);
+  const keep = steady(present, focused === undefined ? undefined : order.get(focused));
+  let next: Node | null = null;
+  for (const [i, n] of [...want.entries()].reverse()) {
+    // A child in `keep` stays put; `order.ts` owns why.
+    if (parentNode(n) !== parent || (!keep.has(i) && nextSibling(n) !== next)) {
+      insertBefore(parent, n, next);
+    }
+    next = n;
   }
 }
 
 function canPatch(oldNode: Node, newNode: Node): boolean {
-  if (oldNode.nodeType !== newNode.nodeType) {
+  const type = nodeType(oldNode);
+  if (type !== nodeType(newNode)) {
     return false;
   }
-  if (oldNode.nodeType === 3) {
+  if (type === 3) {
     return true;
   }
-  if (oldNode.nodeType !== 1) {
+  if (type !== 1) {
     return false;
   }
-  return oldNode.nodeName === newNode.nodeName;
+  return nodeName(oldNode) === nodeName(newNode);
 }
 
 function nodeKey(node: Node): string {
-  if (node.nodeType !== 1) {
+  if (nodeType(node) !== 1) {
     return "";
   }
   // A specific entity id (`*-id`) wins over the generic `data-col` key. The
@@ -188,7 +251,7 @@ function nodeKey(node: Node): string {
   // add a second attribute named "data-col", and first-wins would key the node
   // off it, recreating the node instead of reusing it.
   let colKey = "";
-  for (const attr of (node as Element).attributes) {
+  for (const attr of attributes(node as Element)) {
     if (attr.name.endsWith("-id")) {
       return `${attr.name}=${attr.value}`;
     }
@@ -200,44 +263,60 @@ function nodeKey(node: Node): string {
 }
 
 function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
-  for (const attr of newEl.attributes) {
-    if (oldEl.getAttribute(attr.name) !== attr.value) {
-      oldEl.setAttribute(attr.name, attr.value);
+  // A summary click, Esc or a `method=dialog` form toggles `open` on a details
+  // or dialog, so the attribute loops leave it to patchOpen.
+  const name = nodeName(oldEl);
+  const keepsOpen = name === "DETAILS" || name === "DIALOG";
+  for (const attr of attributes(newEl)) {
+    if (keepsOpen && attr.name === "open") {
+      continue;
+    }
+    if (getAttribute(oldEl, attr.name) !== attr.value) {
+      setAttribute(oldEl, attr.name, attr.value);
     }
   }
-  for (const attr of Array.from(oldEl.attributes)) {
-    if (!newEl.hasAttribute(attr.name)) {
-      oldEl.removeAttribute(attr.name);
+  for (const attr of Array.from(attributes(oldEl))) {
+    if (keepsOpen && attr.name === "open") {
+      continue;
+    }
+    if (!hasAttribute(newEl, attr.name)) {
+      removeAttribute(oldEl, attr.name);
     }
   }
 
-  // `checked`, `selected` and an input's or textarea's `value` are dirty-flag
-  // IDL properties whose content attributes are only defaults, so the loops
-  // above never reach the live state; without this a re-patch could not turn a
-  // checkbox off or replace a field's text. Writing `value` moves the caret, so a
-  // consumer that re-renders mid-keystroke must drive the field from an effect;
-  // docs/dom.md records the obligation. canPatch guarantees both nodes share a
-  // nodeName, so one side picks the branch.
-  if (oldEl.nodeName === "INPUT") {
+  if (keepsOpen) {
+    patchOpen(oldEl, hasAttribute(newEl, "open"));
+  }
+
+  // `checked`, `indeterminate`, `selected` and `value` are IDL properties whose
+  // attributes are only defaults or absent, so the loops above never reach the
+  // live state (docs/dom.md has the caret obligation). canPatch guarantees both
+  // nodes share a nodeName, so one side picks the branch.
+  if (name === "INPUT") {
     const oldInput = oldEl as HTMLInputElement;
     const newInput = newEl as HTMLInputElement;
     // Each `!==` guard is required: a `.value` write sets the dirty-value flag
-    // for good, severing the property from its attribute, and on a raw-content
-    // field (`type=date`, `number`, `time`, ...) it destroys a half-typed entry.
-    // The tests pin all four guards through those flags, not through the caret.
+    // for good, and on a raw-content field (`type=date`, `number`, `time`, ...)
+    // it destroys a half-typed entry.
     if (oldInput.checked !== newInput.checked) {
       oldInput.checked = newInput.checked;
     }
-    if (oldInput.value !== newInput.value) {
+    if (oldInput.indeterminate !== newInput.indeterminate) {
+      oldInput.indeterminate = newInput.indeterminate;
+    }
+    // A file input's value names the person's chosen files and only accepts
+    // "", which drops them
+    // (https://html.spec.whatwg.org/multipage/input.html#dom-input-value-filename).
+    if (oldInput.type !== "file" && oldInput.value !== newInput.value) {
       oldInput.value = newInput.value;
     }
-  } else if (oldEl.nodeName === "TEXTAREA") {
+  } else if (name === "TEXTAREA") {
     const oldArea = oldEl as HTMLTextAreaElement;
     const newArea = newEl as HTMLTextAreaElement;
     if (oldArea.value !== newArea.value) {
       oldArea.value = newArea.value;
     }
-  } else if (oldEl.nodeName === "OPTION") {
+  } else if (name === "OPTION") {
     const oldOption = oldEl as HTMLOptionElement;
     const newOption = newEl as HTMLOptionElement;
     if (oldOption.selected !== newOption.selected) {
@@ -245,7 +324,6 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
     }
   }
 
-  // Reconcile on* event handler properties (not reflected as attributes).
   const newKeys = handlerKeysMap.get(newEl);
   const oldKeys = handlerKeysMap.get(oldEl);
   if (oldKeys) {
@@ -258,8 +336,11 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
   if (newKeys) {
     const oldRec = oldEl as unknown as Record<string, unknown>;
     const newRec = newEl as unknown as Record<string, unknown>;
+    // A standard handler is read through its prototype getter, past a form
+    // field of the same name; a custom on* key is an own property.
+    const proto = Object.getPrototypeOf(newEl) as object;
     for (const key of newKeys) {
-      oldRec[key] = newRec[key];
+      oldRec[key] = key in proto ? Reflect.get(proto, key, newEl) : newRec[key];
     }
     handlerKeysMap.set(oldEl, new Set(newKeys));
   } else if (oldKeys) {

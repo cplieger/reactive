@@ -1,4 +1,5 @@
 import { el } from "../dom/el.js";
+import { parentNode } from "../dom/node-members.js";
 
 const RESET_MS = 1200;
 
@@ -50,7 +51,7 @@ function wraps(node: Node, of: Node): boolean {
     if (at === node) {
       return true;
     }
-    at = at.parentNode ?? (at instanceof ShadowRoot ? at.host : null);
+    at = parentNode(at) ?? (at instanceof ShadowRoot ? at.host : null);
   }
   return false;
 }
