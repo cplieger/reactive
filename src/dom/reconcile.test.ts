@@ -635,24 +635,24 @@ describe("reconcile: extended", () => {
 });
 
 describe("reconcile: edge cases", () => {
-  it("duplicate keys: both elements mount (second key collides as new)", () => {
+  it("a key given twice throws a TypeError naming it and leaves the list as it was", () => {
     const parent = document.createElement("div");
-    reconcile(
-      parent,
-      [
-        { id: "a", v: 1 },
-        { id: "a", v: 2 },
-      ],
-      {
-        key: (i) => i.id,
-        mount: (i) => {
-          const el = document.createElement("span");
-          el.textContent = String(i.v);
-          return el;
-        },
+    const spec: ReconcileSpec<{ id: string }> = {
+      key: (i) => i.id,
+      mount: (i) => {
+        const el = document.createElement("span");
+        el.textContent = i.id;
+        return el;
       },
-    );
-    expect(parent.children.length).toBe(2);
+    };
+    reconcile(parent, [{ id: "a" }, { id: "b" }], spec);
+    const before = [...parent.children];
+    const call = (): void => {
+      reconcile(parent, [{ id: "b" }, { id: "x" }, { id: "b" }], spec);
+    };
+    expect(call).toThrow(TypeError);
+    expect(call).toThrow('reconcile: the key "b" is given twice');
+    expect([...parent.children]).toEqual(before);
   });
 });
 

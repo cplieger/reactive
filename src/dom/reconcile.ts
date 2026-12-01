@@ -12,7 +12,8 @@ export interface ReconcileSpec<T> {
   onRemove?: (el: HTMLElement, key: string) => void;
 }
 
-/** Reconcile a keyed list of items into a parent node, preserving existing elements by key. */
+/** Reconcile a keyed list of items into a parent node, preserving existing elements by key.
+ *  Throws a TypeError naming a key given twice, before the DOM changes. */
 export function reconcile<T>(
   parent: ParentNode,
   items: readonly T[],
@@ -42,6 +43,9 @@ export function reconcile<T>(
   const wanted = new Set<string>();
   for (const item of items) {
     const k = spec.key(item);
+    if (wanted.has(k)) {
+      throw new TypeError(`reconcile: the key "${k}" is given twice`);
+    }
     pairs.push([item, k]);
     wanted.add(k);
   }

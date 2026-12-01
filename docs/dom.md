@@ -25,7 +25,7 @@ Text goes in the children, never in the attributes. A key such as `textContent` 
 
 `reconcile(parent, items, spec)` makes the children of `parent` match `items`, keeping the existing element for each key. `spec` has four members:
 
-- `key(item)` returns the item's key. It is called once per item.
+- `key(item)` returns the item's key. It is called once per item. Keys must be unique: a key given twice throws a `TypeError` that names it, before the page changes.
 - `mount(item)` creates the element for a new key. `reconcile` stores the key on the element in the attribute named by the exported `KEY_ATTR`, which is `data-reconcile-key`.
 - `update(el, item)` is optional and runs for each element that stays.
 - `onRemove(el, key)` is optional and runs for each element that leaves.
