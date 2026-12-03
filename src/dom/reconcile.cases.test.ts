@@ -145,6 +145,12 @@ describe("reconcile: the shared reorder cases", () => {
       expect(calls).toEqual([]);
       expectRows(list, c.via ?? c.from, foot);
       expect(rows.filter((el, i) => list.children[i] !== el)).toEqual([]);
+
+      // reconcile keeps where an emptied list ended between passes, so the
+      // next valid pass shows whether the rejection changed it.
+      const next = [...new Set(c.to)];
+      reconcile(list, given(next), spec);
+      expectRows(list, next, foot);
     });
   }
 

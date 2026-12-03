@@ -4,11 +4,16 @@ import { createFetch } from "./instance.js";
 import type { RedirectMode } from "./types.js";
 
 // vitest.config.ts's redirect fixture: /__redirect/from/<id> answers 307 to
-// /__redirect/to/<id>, which echoes its hit counts.
+// /__redirect/to/<id>, which echoes its hit counts and the method and body it
+// received.
 interface Hits {
   from: number;
   to: number;
+  method?: string;
+  body?: string;
 }
+
+const FOLLOWED = { from: 1, to: 1, method: "POST", body: '{"password":"x"}' };
 
 function route(): { from: string; hits: () => Promise<Hits> } {
   const id = crypto.randomUUID();
@@ -46,13 +51,13 @@ describe("request redirect mode", () => {
       body: { password: "x" },
       redirect: "follow",
     });
-    expect(res).toMatchObject({ ok: true, status: 200, data: { from: 1, to: 1 } });
+    expect(res).toMatchObject({ ok: true, status: 200, data: FOLLOWED });
   });
 
   it("follows a 307 with its method and body when no mode is set", async () => {
     const r = route();
     const res = await createFetch().requestRaw<Hits>("POST", r.from, { body: { password: "x" } });
-    expect(res).toMatchObject({ ok: true, status: 200, data: { from: 1, to: 1 } });
+    expect(res).toMatchObject({ ok: true, status: 200, data: FOLLOWED });
   });
 
   it('passes "error" to fetch as "manual", the winning mode only, and nothing when unset', async () => {

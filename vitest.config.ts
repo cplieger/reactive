@@ -44,9 +44,17 @@ function engines() {
 // A real redirect for the redirect tests: only a browser's network stack
 // enforces fetch's redirect mode, which a stubbed fetchFn never exercises.
 // GET or POST /__redirect/from/<id> answers 307 to /__redirect/to/<id>, and
-// /__redirect/hits/<id> reports how many requests each of the two received.
+// /__redirect/hits/<id> reports how many requests each of the two received,
+// with the method and body of the last one the target received.
+interface Hits {
+  from: number;
+  to: number;
+  method?: string;
+  body?: string;
+}
+
 function redirectFixture(): Plugin {
-  const hits = new Map<string, { from: number; to: number }>();
+  const hits = new Map<string, Hits>();
   return {
     name: "reactive-redirect-fixture",
     configureServer(server) {
@@ -62,11 +70,22 @@ function redirectFixture(): Plugin {
           res.end();
           return;
         }
-        if (kind === "to") {
-          count.to++;
-        }
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify(count));
+        if (kind !== "to") {
+          res.end(JSON.stringify(count));
+          return;
+        }
+        count.to++;
+        count.method = req.method ?? "";
+        let body = "";
+        req.setEncoding("utf8");
+        req.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        req.on("end", () => {
+          count.body = body;
+          res.end(JSON.stringify(count));
+        });
       });
     },
   };

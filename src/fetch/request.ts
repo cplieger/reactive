@@ -341,11 +341,12 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (loose?.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
         throw new TypeError('as: "blob" excludes decoder and ignoreBody');
       }
-      const mode: unknown = opts?.redirect ?? cfg.redirect;
-      if (mode !== undefined && !isRedirectMode(mode)) {
-        throw new TypeError(redirectModeError(mode));
+      // createFetch already refused a bad cfg.redirect.
+      const own: unknown = opts?.redirect;
+      if (own !== undefined && !isRedirectMode(own)) {
+        throw new TypeError(redirectModeError(own));
       }
-      redirect = mode;
+      redirect = own ?? cfg.redirect;
       if (method !== "GET" && opts?.rawBody !== undefined) {
         init.body = opts.rawBody;
       } else if (method !== "GET" && opts?.body != null) {
