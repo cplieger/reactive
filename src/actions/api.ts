@@ -5,7 +5,7 @@
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
-import type { ApiErr, FetchConfig, RequestOptions } from "../fetch/types.js";
+import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
 import { defineAction, IDEMPOTENCY_HEADER } from "./define.js";
 import { ActionError } from "./error.js";
@@ -36,6 +36,8 @@ export interface ApiConfig {
   ) => Headers | undefined | Promise<Headers | undefined>;
   /** RequestInit.credentials mode applied to every request (e.g. "include" for cookies). */
   readonly credentials?: RequestCredentials;
+  /** The redirect mode of every request, as `FetchConfig.redirect`. */
+  readonly redirect?: RedirectMode;
   /** Custom fetch implementation. Useful for SSR (isomorphic-fetch) or testing. */
   readonly fetchFn?: typeof fetch;
 }
@@ -56,6 +58,9 @@ export function configureApi(config: ApiConfig): void {
   }
   if (config.credentials !== undefined) {
     fetchConfig.credentials = config.credentials;
+  }
+  if (config.redirect !== undefined) {
+    fetchConfig.redirect = config.redirect;
   }
   if (config.fetchFn !== undefined) {
     fetchConfig.fetchFn = config.fetchFn;
@@ -83,7 +88,7 @@ export interface ApiDecodeContext {
  *  real HTTP response's status, the message the fetch layer lifted, the
  *  server-supplied code (when present), the parsed JSON body (when one
  *  parsed), and the response headers. Transport-level failures (network /
- *  timeout / cancellation / invalid — status 0) never reach the hook. */
+ *  timeout / cancellation / invalid / redirect — status 0) never reach the hook. */
 export interface ApiErrorInfo {
   readonly status: number;
   readonly message: string;
@@ -121,7 +126,7 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
    *  409 whose body is a meaningful payload), `{ kind: "error", error }` to
    *  replace the default error, or `undefined` to keep the default
    *  {@link ActionError} mapping. Transport failures (status 0: network /
-   *  timeout / cancelled / invalid) never reach this hook, so retry
+   *  timeout / cancelled / invalid / redirect) never reach this hook, so retry
    *  classification and cancellation semantics are preserved. */
   decodeError?: (
     info: ApiErrorInfo,
@@ -243,7 +248,7 @@ async function executeRequest<T>(
 /**
  * Map a fetch {@link ApiErr} envelope onto an {@link ActionError}. A `status`
  * of 0 marks a transport failure (`code: network | timeout | cancelled |
- * invalid`); any other status is a real HTTP response.
+ * invalid | redirect`); any other status is a real HTTP response.
  */
 function actionErrorFromApiErr(err: ApiErr): ActionError {
   const { status, error, code } = err;
@@ -257,6 +262,9 @@ function actionErrorFromApiErr(err: ApiErr): ActionError {
     if (code === "invalid") {
       // No HTTP status: retryNetwork treats a status-less error as non-retryable.
       return new ActionError(error, { code: "invalid" });
+    }
+    if (code === "redirect") {
+      return new ActionError(error, { status: 0, code: "redirect" });
     }
     return new ActionError(error, { status: 0, code: "network" });
   }

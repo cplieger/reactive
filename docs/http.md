@@ -24,6 +24,7 @@ The options follow [RTK Query's `fetchBaseQuery`](https://redux.js.org/toolkit/r
 - `baseUrl` goes before every `RequestSpec.path`.
 - `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received.
 - `credentials` is the `RequestInit.credentials` mode, for example `"include"` to send cookies.
+- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry.
 - `fetchFn` replaces `fetch`, for server-side rendering or tests.
 
 Each request has a 30-second limit, `API_TIMEOUT_MS` from `@cplieger/reactive/fetch`.
@@ -106,7 +107,7 @@ const deleteTool = apiAction<{ name: string }, DeleteToolResult>({
 });
 ```
 
-A network failure, a timeout or a cancellation has status 0 and never reaches `decodeError`, so the hook cannot change how `retryNetwork` classifies a failure or how cancellation behaves. `info.body` comes from the server, so check its shape before you read a field.
+A network failure, a timeout, a cancellation or a refused redirect has status 0 and never reaches `decodeError`, so the hook cannot change how `retryNetwork` classifies a failure or how cancellation behaves. `info.body` comes from the server, so check its shape before you read a field.
 
 A wire format beyond these hooks still fits a plain `defineAction`, whose `run()` can do anything.
 

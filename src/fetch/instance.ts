@@ -1,4 +1,4 @@
-import { makeRequest, makeRequestRaw } from "./request.js";
+import { isRedirectMode, makeRequest, makeRequestRaw, redirectModeError } from "./request.js";
 import { makeVerbs } from "./verbs.js";
 import type { FetchVerbs } from "./verbs.js";
 import type { FetchConfig, RequestFn, RequestRawFn } from "./types.js";
@@ -16,7 +16,8 @@ export interface FetchInstance extends FetchVerbs {
  * Create an isolated fetch instance. `config` is shallow-copied and frozen, so
  * two instances never share settings and a changed backend is a new instance;
  * read late-bound state, such as a token, inside `prepareHeaders`.
- * Throws a `TypeError` on a `maxResponseBytes` that is `NaN` or negative.
+ * Throws a `TypeError` on a `maxResponseBytes` that is `NaN` or negative, or
+ * a `redirect` other than `"follow"` or `"error"`.
  */
 export function createFetch(config: FetchConfig = {}): FetchInstance {
   const max = config.maxResponseBytes;
@@ -24,6 +25,10 @@ export function createFetch(config: FetchConfig = {}): FetchInstance {
     throw new TypeError(
       `createFetch: maxResponseBytes must be a byte count of 0 or more (or Infinity for no cap), not ${String(max)}`,
     );
+  }
+  const redirect: unknown = config.redirect;
+  if (redirect !== undefined && !isRedirectMode(redirect)) {
+    throw new TypeError(`createFetch: ${redirectModeError(redirect)}`);
   }
   const cfg: FetchConfig = Object.freeze({ ...config });
   const requestRaw = makeRequestRaw(cfg);

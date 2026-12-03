@@ -10,6 +10,13 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
  */
 export type Decoder<T> = (value: unknown) => T;
 
+/** What a request does on a 301, 302, 303, 307 or 308. Unset is `"follow"`.
+ *  `"error"` refuses the redirect without contacting its target, so a write
+ *  is never re-sent there; it fails with status 0 and code `"redirect"`. It
+ *  reaches `fetch` as `RequestInit.redirect` `"manual"`, the mode in which a
+ *  browser stops at the 3xx. */
+export type RedirectMode = "follow" | "error";
+
 /** Configuration for a fetch instance. Captured immutably by
  *  {@link createFetch} (shallow-copied and frozen at construction); a changed
  *  backend produces a new instance. */
@@ -23,6 +30,9 @@ export interface FetchConfig {
   /** `RequestInit.credentials` mode applied to every request (e.g. `"include"`
    *  for cookies). */
   credentials?: RequestCredentials;
+  /** The redirect mode of every request a request's own `redirect` does not
+   *  set. See {@link RedirectMode}. */
+  redirect?: RedirectMode;
   /** Custom fetch implementation. Useful for SSR (isomorphic fetch) or tests. */
   fetchFn?: typeof fetch;
   /** Inject headers on every request. Mutate the provided instance and/or
@@ -67,12 +77,13 @@ export interface ApiOk<T> {
 /** Failure result envelope. Never thrown — always returned by `requestRaw`. */
 export interface ApiErr {
   readonly ok: false;
-  /** HTTP status, or 0 for a network / timeout / cancelled / invalid failure. */
+  /** HTTP status, or 0 for a network / timeout / cancelled / invalid /
+   *  redirect failure. */
   readonly status: number;
   /** Human-readable message. */
   readonly error: string;
   /** Machine code: `"network"` | `"timeout"` | `"cancelled"` | `"decode"` |
-   *  `"invalid"`, or a code lifted from the server's error body, which can
+   *  `"invalid"` | `"redirect"`, or a code lifted from the server's error body, which can
    *  spoof a reserved one. Disambiguate by `status`, never by `code` alone:
    *  reserved codes carry `status === 0` (`"decode"` its real 2xx status), a
    *  lifted code always the real non-2xx status. */
@@ -81,7 +92,7 @@ export interface ApiErr {
   readonly requestId?: string;
   /** The parsed JSON body of the failed response, present when a real HTTP
    *  response carried parseable JSON (any shape). Absent on network / timeout
-   *  / cancelled / invalid failures and on non-JSON / empty bodies.
+   *  / cancelled / invalid / redirect failures and on non-JSON / empty bodies.
    *
    *  SECURITY: server-controlled content, same trust level as `error` —
    *  validate the shape before reading fields, and render any text from it
@@ -89,7 +100,7 @@ export interface ApiErr {
   readonly body?: unknown;
   /** Response headers, present only when an HTTP response was actually
    *  received (a non-2xx error, or a 2xx whose body failed decoding). Absent
-   *  on network / timeout / cancelled / invalid failures, the same rule that
+   *  on network / timeout / cancelled / invalid / redirect failures, the rule that
    *  makes {@link ApiOk.headers} always present. */
   readonly headers?: Headers;
 }
@@ -113,6 +124,8 @@ interface RequestOptionsBase {
   headers?: Record<string, string> | Headers;
   /** Overrides the default request timeout (`API_TIMEOUT_MS`) for this request. */
   timeoutMs?: number;
+  /** Overrides {@link FetchConfig.redirect} for this request. */
+  redirect?: RedirectMode;
 }
 
 /** Options for a request whose 2xx body is read as JSON, the default. */

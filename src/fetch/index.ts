@@ -14,5 +14,6 @@ export type {
   FailedRequest,
   FetchConfig,
   HttpMethod,
+  RedirectMode,
   RequestOptions,
 } from "./types.js";

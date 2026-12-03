@@ -10,6 +10,7 @@ This page covers how to set up an instance and shape each request, for a develop
 | --- | --- | --- |
 | `baseUrl` | _(unset)_ | Put before every path. Must be an absolute URL for the [path rules](security-model.md#paths-and-base-urls) to hold |
 | `credentials` | _(unset)_ | The `RequestInit.credentials` mode for every request, such as `"include"` for cookies |
+| `redirect` | _(unset)_, `"follow"` | What every request does on a redirect: `"follow"` or `"error"`. A request's own `redirect` wins. See [Redirects](#redirects) |
 | `prepareHeaders` | _(unset)_ | A hook that sets headers on every request. See below |
 | `fetchFn` | the global `fetch` | Another `fetch` implementation, for server-side rendering or tests |
 | `maxResponseBytes` | _(unset)_, no limit | A cap on the response body size. See [the size cap](security-model.md#response-size-cap) |
@@ -67,6 +68,7 @@ Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` 
 | `timeoutMs` | Overrides the 30,000 ms default for this request. Must be a finite number from 0 to `Number.MAX_SAFE_INTEGER` |
 | `ignoreBody` | Skips reading a 2xx body. `data` is `undefined` and the decoder is not called. Error bodies are still read |
 | `as` | `"json"`, the default, or `"blob"`. See [Binary responses](#binary-responses) |
+| `redirect` | `"follow"` or `"error"` for this request, over the instance's `redirect`. See [Redirects](#redirects) |
 
 ```typescript
 const controller = new AbortController();
@@ -89,6 +91,20 @@ if (res.ok) img.src = URL.createObjectURL(res.data);
 The `Blob`'s `type` is the response's `Content-Type`, lowercased, or empty when there is none or it holds a character outside printable ASCII. An empty body and a 204 both give an empty `Blob`. `maxResponseBytes` caps the body as it does for JSON. A non-2xx response is still read as JSON, so its `code` and `body` reach you as with any other request.
 
 The compiler refuses a `decoder` or `ignoreBody` with `as: "blob"`, and a type argument other than `Blob`. From JavaScript, either option with `as: "blob"` is an `invalid` request and is not sent. `apiGetTyped` and `apiPostTyped` always read JSON.
+
+## Redirects
+
+A request follows a redirect unless `redirect` says otherwise. On a 307 or 308 the browser sends the same method and body again to the new location, so a write that meets one reaches a URL the caller never chose. Set `redirect: "error"` on a request, or on the instance for every request, to refuse it:
+
+```typescript
+const api = createFetch({ redirect: "error" });
+const res = await api.apiPostRaw("/password", { password });
+if (!res.ok && res.status === 0 && res.code === "redirect") console.warn("refused a redirect");
+```
+
+A refused redirect fails with status 0, code `redirect` and the message `redirect refused`. The browser stops at the 3xx response and never contacts its target. `retryNetwork` does not retry it, and an `onError` hook sees it like any other failure.
+
+The library asks `fetch` for this with `RequestInit.redirect` set to `"manual"`, the mode in which a browser stops at the redirect, so a custom `fetchFn` sees `"manual"` when a request asks for `"error"`. A `fetchFn` that returns the 3xx response itself, as Node's `fetch` does, is refused the same way. `"follow"` is passed as it is, and with no mode set, `redirect` is left out of the request. Any other value from JavaScript, such as `"manual"`, is an `invalid` request and is not sent, and `createFetch` throws a `TypeError` for one.
 
 ## Timeouts
 

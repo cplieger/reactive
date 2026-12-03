@@ -1,6 +1,13 @@
 import type { FetchConfig } from "./types.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
-import type { AnyRequestOptions, ApiErr, ApiResult, FailedRequest, HttpMethod } from "./types.js";
+import type {
+  AnyRequestOptions,
+  ApiErr,
+  ApiResult,
+  FailedRequest,
+  HttpMethod,
+  RedirectMode,
+} from "./types.js";
 
 /** The single implementation behind every `RequestRawFn` overload. */
 export type RequestRawCore = <T>(
@@ -17,6 +24,21 @@ export type RequestCore = <T>(
 ) => Promise<T | null>;
 
 const JSON_CT = "application/json";
+
+/** The Fetch standard's redirect statuses. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** Whether `v` is a {@link RedirectMode}, for a JavaScript caller the types
+ *  cannot hold to one. */
+export function isRedirectMode(v: unknown): v is RedirectMode {
+  return v === "follow" || v === "error";
+}
+
+/** The message refusing a `redirect` value that is not a {@link RedirectMode}. */
+export function redirectModeError(v: unknown): string {
+  const got = typeof v === "string" ? JSON.stringify(v) : typeof v;
+  return `redirect must be "follow" or "error", not ${got}`;
+}
 
 /** Extract a human-readable message from an unknown thrown value without
  *  risking a `[object Object]` stringification. */
@@ -175,6 +197,13 @@ function classifyThrown(e: unknown, winner: AbortSource | undefined): ApiErr {
   return makeErr(0, errMsg(e), "network");
 }
 
+/** Whether a response fetched under `"manual"` is the redirect it stopped at:
+ *  a browser's opaque-redirect response, or the 3xx itself from a runtime,
+ *  such as Node's, that does not filter it. */
+function isStoppedRedirect(res: Response): boolean {
+  return res.type === "opaqueredirect" || REDIRECT_STATUSES.has(statusOf(res));
+}
+
 /** Start releasing a body the decided result no longer reads, without
  *  waiting: a cancel that throws, rejects or never settles cannot replace or
  *  hold that result. */
@@ -294,6 +323,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
   ): Promise<ApiResult<T>> {
     let callerSignal: AbortSignal | undefined;
     let winner: () => AbortSource | undefined;
+    let redirect: RedirectMode | undefined;
 
     // --- Build phase ------------------------------------------------------
     // A throw here is a client-side "invalid" request (or "cancelled" if the
@@ -311,6 +341,11 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (loose?.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
         throw new TypeError('as: "blob" excludes decoder and ignoreBody');
       }
+      const mode: unknown = opts?.redirect ?? cfg.redirect;
+      if (mode !== undefined && !isRedirectMode(mode)) {
+        throw new TypeError(redirectModeError(mode));
+      }
+      redirect = mode;
       if (method !== "GET" && opts?.rawBody !== undefined) {
         init.body = opts.rawBody;
       } else if (method !== "GET" && opts?.body != null) {
@@ -334,6 +369,9 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
 
       if (cfg.credentials !== undefined) {
         init.credentials = cfg.credentials;
+      }
+      if (redirect !== undefined) {
+        init.redirect = redirect === "error" ? "manual" : redirect;
       }
 
       const composed = requestSignal(callerSignal, opts?.timeoutMs ?? API_TIMEOUT_MS);
@@ -360,6 +398,10 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
     // JSON.parse / decoder throw is a "decode" error, handled by its own
     // inner try before it can reach here.
     try {
+      if (redirect === "error" && isStoppedRedirect(res)) {
+        releaseQuietly(() => res.body?.cancel());
+        return makeErr(0, "redirect refused", "redirect");
+      }
       if (!res.ok) {
         return await parseErrorResponse(res, cfg.maxResponseBytes);
       }

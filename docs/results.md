@@ -26,10 +26,11 @@ This page lists what every request returns, for a developer writing the code tha
 | `timeout` | 0 | The request timeout fired before the response finished |
 | `cancelled` | 0 | Your `signal` was aborted, before or during the request |
 | `invalid` | 0 | The request could not be built, so nothing was sent |
+| `redirect` | 0 | The response was a redirect that `redirect: "error"` refused. Its target was not contacted. See [Redirects](requests.md#redirects) |
 | `decode` | the real 2xx status | The body was not JSON, or the decoder threw |
 | any other value | the real non-2xx status | The server sent it in the error body |
 
-A request is `invalid` when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too. If your signal was already aborted, a build failure is reported as `cancelled` instead.
+A request is `invalid` when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too, and so is a `redirect` other than `"follow"` or `"error"`. If your signal was already aborted, a build failure is reported as `cancelled` instead.
 
 A `decode` error message starts with `response not JSON:` or `response shape mismatch:`. On a decoder mismatch, `body` holds the parsed value the decoder refused.
 

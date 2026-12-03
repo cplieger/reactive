@@ -4,6 +4,7 @@
 // reaches every project, `extends` or not, so they are spread only into the
 // projects that had them.
 import { playwright } from "@vitest/browser-playwright";
+import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 
 function chromium() {
@@ -37,6 +38,37 @@ function engines() {
         ? { browser }
         : { browser, provider: playwright({ launchOptions: {} }) },
     ),
+  };
+}
+
+// A real redirect for the redirect tests: only a browser's network stack
+// enforces fetch's redirect mode, which a stubbed fetchFn never exercises.
+// GET or POST /__redirect/from/<id> answers 307 to /__redirect/to/<id>, and
+// /__redirect/hits/<id> reports how many requests each of the two received.
+function redirectFixture(): Plugin {
+  const hits = new Map<string, { from: number; to: number }>();
+  return {
+    name: "reactive-redirect-fixture",
+    configureServer(server) {
+      server.middlewares.use("/__redirect", (req, res) => {
+        const [, kind = "", id = ""] = (req.url ?? "").split("/");
+        const count = hits.get(id) ?? { from: 0, to: 0 };
+        hits.set(id, count);
+        res.setHeader("Cache-Control", "no-store");
+        if (kind === "from") {
+          count.from++;
+          res.statusCode = 307;
+          res.setHeader("Location", `/__redirect/to/${id}`);
+          res.end();
+          return;
+        }
+        if (kind === "to") {
+          count.to++;
+        }
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(count));
+      });
+    },
   };
 }
 
@@ -83,6 +115,7 @@ export default defineConfig({
         },
       },
       {
+        plugins: [redirectFixture()],
         test: {
           name: "fetch",
           isolate: true,
@@ -92,6 +125,7 @@ export default defineConfig({
         },
       },
       {
+        plugins: [redirectFixture()],
         test: {
           ...strict,
           name: "actions",
