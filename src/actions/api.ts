@@ -46,34 +46,45 @@ export interface ApiConfig {
 // replace-not-merge semantics rebuild the instance rather than mutate it.
 // prepareHeaders stays here rather than on the instance: it is spec-aware
 // (`(headers, { spec })`), a shape fetch's `(headers)`-only hook can't express.
-let apiFetch: FetchInstance = createFetch();
-let apiPrepareHeaders: ApiConfig["prepareHeaders"];
+// The two are one object so a dispatch can take them as a pair.
+interface ApiLayer {
+  readonly fetch: FetchInstance;
+  readonly prepareHeaders: ApiConfig["prepareHeaders"];
+}
+
+let apiLayer: ApiLayer = { fetch: createFetch(), prepareHeaders: undefined };
+
+// The layer each dispatch took on its first attempt, keyed by the dispatch's
+// context, which defineAction passes unchanged to every attempt.
+const dispatchLayers = new WeakMap<ActionContext, ApiLayer>();
 
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
- *  once at app boot; a later call replaces the whole previous config. */
+ *  once at app boot; a later call replaces the whole previous config for
+ *  dispatches that start after it. A dispatch keeps the config it started
+ *  with across its retries. */
 export function configureApi(config: ApiConfig): void {
+  // Each setting is read once: a getter can answer differently on a second read.
+  const { baseUrl, credentials, redirect, fetchFn, prepareHeaders } = config;
   const fetchConfig: FetchConfig = {};
-  if (config.baseUrl !== undefined) {
-    fetchConfig.baseUrl = config.baseUrl;
+  if (baseUrl !== undefined) {
+    fetchConfig.baseUrl = baseUrl;
   }
-  if (config.credentials !== undefined) {
-    fetchConfig.credentials = config.credentials;
+  if (credentials !== undefined) {
+    fetchConfig.credentials = credentials;
   }
-  if (config.redirect !== undefined) {
-    fetchConfig.redirect = config.redirect;
+  if (redirect !== undefined) {
+    fetchConfig.redirect = redirect;
   }
-  if (config.fetchFn !== undefined) {
-    fetchConfig.fetchFn = config.fetchFn;
+  if (fetchFn !== undefined) {
+    fetchConfig.fetchFn = fetchFn;
   }
   // Fetch instances are immutable; replace-not-merge needs a fresh one.
-  apiFetch = createFetch(fetchConfig);
-  apiPrepareHeaders = config.prepareHeaders;
+  apiLayer = { fetch: createFetch(fetchConfig), prepareHeaders };
 }
 
 /** Reset API config. @internal Test-only. */
 export function _resetApiConfigForTest(): void {
-  apiFetch = createFetch();
-  apiPrepareHeaders = undefined;
+  apiLayer = { fetch: createFetch(), prepareHeaders: undefined };
 }
 
 /** Context passed to the {@link ApiActionDefinition.decode} hook. */
@@ -147,13 +158,24 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   return defineAction<TArgs, TResult, TOp>({
     ...rest,
     run: async (args, signal, ctx) => {
+      // Taken before the first request callback, so a configureApi call
+      // during prepareHeaders or a retry backoff cannot change how this
+      // dispatch's request is sent.
+      let layer = ctx === undefined ? undefined : dispatchLayers.get(ctx);
+      if (layer === undefined) {
+        layer = apiLayer;
+        if (ctx !== undefined) {
+          dispatchLayers.set(ctx, layer);
+        }
+      }
       const spec = request(args);
-      return executeRequest<TResult>(spec, signal, ctx, decode, decodeError);
+      return executeRequest<TResult>(layer, spec, signal, ctx, decode, decodeError);
     },
   });
 }
 
 async function executeRequest<T>(
+  layer: ApiLayer,
   spec: RequestSpec,
   signal: AbortSignal,
   ctx?: ActionContext,
@@ -179,8 +201,8 @@ async function executeRequest<T>(
   // A returned Headers wins (RTK convention); a throw here propagates before
   // fetch is ever called.
   let effectiveHeaders = headers;
-  if (apiPrepareHeaders !== undefined) {
-    const prepared = await apiPrepareHeaders(headers, { spec });
+  if (layer.prepareHeaders !== undefined) {
+    const prepared = await layer.prepareHeaders(headers, { spec });
     if (prepared !== undefined) {
       effectiveHeaders = prepared;
     }
@@ -200,7 +222,7 @@ async function executeRequest<T>(
     }
   }
 
-  const result = await apiFetch.requestRaw<T>(spec.method, spec.path, opts);
+  const result = await layer.fetch.requestRaw<T>(spec.method, spec.path, opts);
   if (result.ok) {
     if (decode !== undefined) {
       // A decode throw routes the dispatch to the error branch — the seam

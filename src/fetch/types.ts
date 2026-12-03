@@ -11,10 +11,12 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type Decoder<T> = (value: unknown) => T;
 
 /** What a request does on a 301, 302, 303, 307 or 308. Unset is `"follow"`.
- *  `"error"` refuses the redirect without contacting its target, so a write
- *  is never re-sent there; it fails with status 0 and code `"redirect"`. It
- *  reaches `fetch` as `RequestInit.redirect` `"manual"`, the mode in which a
- *  browser stops at the 3xx. */
+ *  `"error"` refuses the redirect without contacting its target; it fails
+ *  with status 0 and code `"redirect"`. It reaches `fetch` as
+ *  `RequestInit.redirect` `"manual"`, so the guarantee holds only where the
+ *  transport and any service worker honour that mode: an XMLHttpRequest
+ *  polyfill such as whatwg-fetch does not, and a service worker may rebuild
+ *  the request. */
 export type RedirectMode = "follow" | "error";
 
 /** Configuration for a fetch instance. Captured immutably by
@@ -33,7 +35,9 @@ export interface FetchConfig {
   /** The redirect mode of every request a request's own `redirect` does not
    *  set. See {@link RedirectMode}. */
   redirect?: RedirectMode;
-  /** Custom fetch implementation. Useful for SSR (isomorphic fetch) or tests. */
+  /** Custom fetch implementation. Useful for SSR (isomorphic fetch) or tests.
+   *  Returns the `Response` it got, or its `clone()`: a built object loses
+   *  the `"opaqueredirect"` type a refused redirect is recognised by. */
   fetchFn?: typeof fetch;
   /** Inject headers on every request. Mutate the provided instance and/or
    *  return a replacement (a returned `Headers` wins wholesale, otherwise the

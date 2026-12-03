@@ -223,7 +223,8 @@ export interface DispatchOptions<TArgs = unknown, TResult = unknown> {
 }
 
 /** HTTP request descriptor used by apiAction(). GET is included for
- *  read actions that want notification/cancellation semantics. */
+ *  read actions that want notification/cancellation semantics. The redirect
+ *  mode comes from configureApi; a `redirect` field here is ignored. */
 export type RequestSpec =
   | {
       readonly method: "GET";

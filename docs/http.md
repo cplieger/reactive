@@ -4,7 +4,7 @@ This page covers `apiAction` and `transportAction`, for developers who connect a
 
 ## Configuring the HTTP layer
 
-`configureApi` sets up the HTTP layer every `apiAction` uses. Call it once at startup. A later call replaces the whole configuration instead of merging into it. Without it, `apiAction` uses the global `fetch` with the paths as written.
+`configureApi` sets up the HTTP layer every `apiAction` uses. Call it once at startup. A later call replaces the whole configuration instead of merging into it, for dispatches that start after it: a dispatch keeps the fetch layer and `prepareHeaders` it started with across its retries. Without it, `apiAction` uses the global `fetch` with the paths as written.
 
 ```typescript
 import { configureApi } from "@cplieger/reactive/actions";
@@ -24,7 +24,7 @@ The options follow [RTK Query's `fetchBaseQuery`](https://redux.js.org/toolkit/r
 - `baseUrl` goes before every `RequestSpec.path`.
 - `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received.
 - `credentials` is the `RequestInit.credentials` mode, for example `"include"` to send cookies.
-- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry.
+- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored.
 - `fetchFn` replaces `fetch`, for server-side rendering or tests.
 
 Each request has a 30-second limit, `API_TIMEOUT_MS` from `@cplieger/reactive/fetch`.

@@ -9,7 +9,7 @@ This page lists what every request returns, for a developer writing the code tha
 | Field | On | Meaning |
 | --- | --- | --- |
 | `ok` | both | `true` on a 2xx response, unless its body is not JSON or fails the decoder. `false` otherwise |
-| `status` | both | The HTTP status, or 0 when no response arrived |
+| `status` | both | The HTTP status, or 0 on a failure whose result carries no HTTP status: `network`, `timeout`, `cancelled`, `invalid` and `redirect` |
 | `data` | `ApiOk` | The parsed or decoded body, or a `Blob` under `as: "blob"`. `undefined` for a 204 or an empty body read as JSON |
 | `headers` | `ApiOk` | The response `Headers`, always present |
 | `error` | `ApiErr` | A readable message |
@@ -26,7 +26,7 @@ This page lists what every request returns, for a developer writing the code tha
 | `timeout` | 0 | The request timeout fired before the response finished |
 | `cancelled` | 0 | Your `signal` was aborted, before or during the request |
 | `invalid` | 0 | The request could not be built, so nothing was sent |
-| `redirect` | 0 | The response was a redirect that `redirect: "error"` refused. Its target was not contacted. See [Redirects](requests.md#redirects) |
+| `redirect` | 0 | The response was a redirect that `redirect: "error"` refused. Its target was not contacted, where the transport and any service worker honour the `"manual"` redirect mode. See [Redirects](requests.md#redirects) |
 | `decode` | the real 2xx status | The body was not JSON, or the decoder threw |
 | any other value | the real non-2xx status | The server sent it in the error body |
 

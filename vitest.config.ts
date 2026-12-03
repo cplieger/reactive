@@ -3,6 +3,9 @@
 // never set the strict options, and a root-level `expect.requireAssertions`
 // reaches every project, `extends` or not, so they are spread only into the
 // projects that had them.
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { playwright } from "@vitest/browser-playwright";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
@@ -45,7 +48,12 @@ function engines() {
 // enforces fetch's redirect mode, which a stubbed fetchFn never exercises.
 // GET or POST /__redirect/from/<id> answers 307 to /__redirect/to/<id>, and
 // /__redirect/hits/<id> reports how many requests each of the two received,
-// with the method and body of the last one the target received.
+// with the method and the first BODY_CAP bytes of the body of the last one
+// the target received, then forgets the id. /__redirect/origin names a second
+// server, another origin, whose /__redirect/from/<id> admits any preflight and
+// answers the 307 without Access-Control-Allow-Origin, so the browser rejects
+// it before redirect handling. /__redirect/fail/<id> answers 409 with a JSON
+// error body. <id> is a UUID; anything else is a 404.
 interface Hits {
   from: number;
   to: number;
@@ -53,40 +61,87 @@ interface Hits {
   body?: string;
 }
 
+const BODY_CAP = 4096;
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 function redirectFixture(): Plugin {
   const hits = new Map<string, Hits>();
+  const countOf = (id: string): Hits => {
+    const count = hits.get(id) ?? { from: 0, to: 0 };
+    hits.set(id, count);
+    return count;
+  };
+  const answer = (cross: boolean) => (req: IncomingMessage, res: ServerResponse) => {
+    const [, kind = "", id = ""] = (req.url ?? "").split("/");
+    res.setHeader("Cache-Control", "no-store");
+    const local = kind === "to" || kind === "hits" || kind === "fail";
+    if (!ID.test(id) || !(kind === "from" || (!cross && local))) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    if (cross && req.method === "OPTIONS") {
+      res.statusCode = 204;
+      res.setHeader("Access-Control-Allow-Origin", req.headers.origin ?? "*");
+      res.setHeader("Access-Control-Allow-Methods", "POST");
+      res.setHeader("Access-Control-Allow-Headers", "content-type");
+      res.end();
+      return;
+    }
+    if (kind === "fail") {
+      res.statusCode = 409;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: "taken", code: "conflict" }));
+      return;
+    }
+    if (kind === "hits") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(hits.get(id) ?? { from: 0, to: 0 }));
+      hits.delete(id);
+      return;
+    }
+    const count = countOf(id);
+    if (kind === "from") {
+      count.from++;
+      res.statusCode = 307;
+      res.setHeader("Location", `/__redirect/to/${id}`);
+      res.end();
+      return;
+    }
+    count.to++;
+    count.method = req.method ?? "";
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => {
+      body = (body + chunk).slice(0, BODY_CAP);
+    });
+    req.on("end", () => {
+      count.body = body;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(count));
+    });
+  };
   return {
     name: "reactive-redirect-fixture",
     configureServer(server) {
-      server.middlewares.use("/__redirect", (req, res) => {
-        const [, kind = "", id = ""] = (req.url ?? "").split("/");
-        const count = hits.get(id) ?? { from: 0, to: 0 };
-        hits.set(id, count);
-        res.setHeader("Cache-Control", "no-store");
-        if (kind === "from") {
-          count.from++;
-          res.statusCode = 307;
-          res.setHeader("Location", `/__redirect/to/${id}`);
-          res.end();
+      const other = createServer((req, res) => {
+        const url = req.url ?? "";
+        if (url.startsWith("/__redirect/")) {
+          req.url = url.slice("/__redirect".length);
+          answer(true)(req, res);
           return;
         }
-        res.setHeader("Content-Type", "application/json");
-        if (kind !== "to") {
-          res.end(JSON.stringify(count));
-          return;
-        }
-        count.to++;
-        count.method = req.method ?? "";
-        let body = "";
-        req.setEncoding("utf8");
-        req.on("data", (chunk: string) => {
-          body += chunk;
-        });
-        req.on("end", () => {
-          count.body = body;
-          res.end(JSON.stringify(count));
-        });
+        res.statusCode = 404;
+        res.end();
       });
+      other.listen(0, "127.0.0.1");
+      server.httpServer?.on("close", () => other.close());
+      server.middlewares.use("/__redirect/origin", (_req, res) => {
+        const address = other.address() as AddressInfo;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ origin: `http://127.0.0.1:${address.port}` }));
+      });
+      server.middlewares.use("/__redirect", answer(false));
     },
   };
 }
