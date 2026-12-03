@@ -24,7 +24,7 @@ The options follow [RTK Query's `fetchBaseQuery`](https://redux.js.org/toolkit/r
 - `baseUrl` goes before every `RequestSpec.path`.
 - `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received.
 - `credentials` is the `RequestInit.credentials` mode, for example `"include"` to send cookies.
-- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored.
+- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored. Any other value makes `configureApi` throw a `TypeError` and keep the previous configuration.
 - `fetchFn` replaces `fetch`, for server-side rendering or tests.
 
 Each request has a 30-second limit, `API_TIMEOUT_MS` from `@cplieger/reactive/fetch`.

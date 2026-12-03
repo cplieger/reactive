@@ -61,7 +61,8 @@ const dispatchLayers = new WeakMap<ActionContext, ApiLayer>();
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
  *  once at app boot; a later call replaces the whole previous config for
  *  dispatches that start after it. A dispatch keeps the config it started
- *  with across its retries. */
+ *  with across its retries. Throws a `TypeError` on a `redirect` other than
+ *  `"follow"` or `"error"`, keeping the previous config. */
 export function configureApi(config: ApiConfig): void {
   // Each setting is read once: a getter can answer differently on a second read.
   const { baseUrl, credentials, redirect, fetchFn, prepareHeaders } = config;

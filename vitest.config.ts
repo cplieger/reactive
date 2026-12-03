@@ -44,16 +44,14 @@ function engines() {
   };
 }
 
-// A real redirect for the redirect tests: only a browser's network stack
-// enforces fetch's redirect mode, which a stubbed fetchFn never exercises.
-// GET or POST /__redirect/from/<id> answers 307 to /__redirect/to/<id>, and
-// /__redirect/hits/<id> reports how many requests each of the two received,
-// with the method and the first BODY_CAP bytes of the body of the last one
-// the target received, then forgets the id. /__redirect/origin names a second
-// server, another origin, whose /__redirect/from/<id> admits any preflight and
-// answers the 307 without Access-Control-Allow-Origin, so the browser rejects
-// it before redirect handling. /__redirect/fail/<id> answers 409 with a JSON
-// error body. <id> is a UUID; anything else is a 404.
+// Only a browser's network stack enforces fetch's redirect mode, so the tests
+// need a real redirect. /__redirect/from/<id> answers 307 to
+// /__redirect/to/<id>; /__redirect/hits/<id> reports the from and to counts and
+// the target's last method and first BODY_CAP body characters, then forgets
+// the id. /__redirect/origin names a second origin whose from/<id> admits any
+// preflight but answers the 307 without Access-Control-Allow-Origin, so the
+// browser rejects it before redirect handling. /__redirect/fail/<id> answers
+// 409 with a JSON error body. <id> is a UUID; anything else is a 404.
 interface Hits {
   from: number;
   to: number;

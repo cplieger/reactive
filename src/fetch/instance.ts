@@ -16,10 +16,9 @@ export interface FetchInstance extends FetchVerbs {
  * Create an isolated fetch instance. `config` is shallow-copied and frozen, so
  * two instances never share settings and a changed backend is a new instance;
  * read late-bound state, such as a token, inside `prepareHeaders`. Its own
- * enumerable settings are copied, and `maxResponseBytes` and `redirect` are
- * read once, inherited or not.
- * Throws a `TypeError` on a `maxResponseBytes` that is `NaN` or negative, or
- * a `redirect` other than `"follow"` or `"error"`.
+ * enumerable settings are copied; `maxResponseBytes` and `redirect` are read
+ * once, inherited or not. Throws a `TypeError` on a `maxResponseBytes` that is
+ * `NaN` or negative, or a `redirect` other than `"follow"` or `"error"`.
  */
 export function createFetch(config: FetchConfig = {}): FetchInstance {
   // Each validated setting is read once and stored as read: a spread copies
