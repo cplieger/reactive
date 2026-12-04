@@ -265,6 +265,66 @@ describe("apiAction under a polluted Object.prototype", () => {
   });
 });
 
+// Each case pollutes Object.prototype across configureApi and the dispatch.
+describe("apiAction settings under a polluted Object.prototype", () => {
+  async function polluted<R>(fields: Record<string, unknown>, fn: () => Promise<R>): Promise<R> {
+    for (const [field, value] of Object.entries(fields)) {
+      Object.defineProperty(Object.prototype, field, { value, writable: true, configurable: true });
+    }
+    try {
+      return await fn();
+    } finally {
+      for (const field of Object.keys(fields)) {
+        Reflect.deleteProperty(Object.prototype, field);
+      }
+    }
+  }
+
+  function send(id: string, method: "POST" | "DELETE", body?: unknown) {
+    return apiAction<void, unknown>({
+      name: `test.redirect.settings.${id}`,
+      error: false,
+      // An omitted body is absent, never an own undefined.
+      request: () => {
+        const path = `/__redirect/to/${id}`;
+        return body === undefined ? { method, path } : { method, path, body };
+      },
+    }).dispatch().outcome;
+  }
+
+  it("takes no configureApi setting the config omits", async () => {
+    const id = newId();
+    const fetchFn = vi.fn<typeof fetch>();
+    const prepareHeaders = vi.fn<NonNullable<ApiConfig["prepareHeaders"]>>();
+    const outcome = await polluted(
+      { baseUrl: "https://polluted.invalid", credentials: "include", fetchFn, prepareHeaders },
+      async () => {
+        configureApi({ redirect: "error" });
+        return send(id, "POST", { password: "x" });
+      },
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(prepareHeaders).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ status: "success" });
+    expect(await (await fetch(`/__redirect/hits/${id}`)).json()).toMatchObject({ from: 0, to: 1 });
+  });
+
+  it("sends no body or raw body the request omits", async () => {
+    const del = newId();
+    const post = newId();
+    await polluted({ body: "smuggled" }, () => send(del, "DELETE"));
+    await polluted({ rawBody: "smuggled" }, () => send(post, "POST", { password: "x" }));
+    const hits = async (id: string) => (await fetch(`/__redirect/hits/${id}`)).json();
+    expect(await hits(del)).toEqual({ from: 0, to: 1, method: "DELETE", body: "" });
+    expect(await hits(post)).toEqual({
+      from: 0,
+      to: 1,
+      method: "POST",
+      body: '{"password":"x"}',
+    });
+  });
+});
+
 describe("apiAction keeps the configuration dispatch() was called under", () => {
   async function expectRefused(id: string, outcome: Promise<unknown>) {
     expect(await outcome).toMatchObject({

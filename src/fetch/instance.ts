@@ -1,3 +1,4 @@
+import { callerField } from "./field.js";
 import { isRedirectMode, makeRequest, makeRequestRaw, redirectModeError } from "./request.js";
 import type { RequestCore, RequestRawCore } from "./request.js";
 import { makeVerbs } from "./verbs.js";
@@ -15,16 +16,17 @@ export interface FetchInstance extends FetchVerbs {
 
 /**
  * Create an isolated fetch instance. `config`'s own enumerable settings are
- * copied onto a frozen object with no prototype, so `Object.prototype`
- * supplies none and a changed backend is a new instance; read a token inside
- * `prepareHeaders`. `maxResponseBytes` and `redirect` are read once, inherited
- * or not; a `NaN` or negative cap, or a `redirect` other than `"follow"` or
- * `"error"`, throws a `TypeError`.
+ * copied onto a frozen prototype-free object, so a changed backend is a new
+ * instance; read a token inside `prepareHeaders`. `maxResponseBytes` and
+ * `redirect` are read once, inherited or not, unless `Object.prototype`
+ * supplies them; a `NaN` or negative cap, or a `redirect` other than
+ * `"follow"` or `"error"`, throws a `TypeError`.
  */
 export function createFetch(config: FetchConfig = {}): FetchInstance {
-  // Each validated setting is read once and stored as read: a spread copies
-  // only own properties, and a getter can answer differently on a second read.
-  const { maxResponseBytes: max, redirect, ...rest } = config;
+  // Each validated setting is read once and stored as read: a getter can
+  // answer differently on a second read.
+  const max = callerField(config, "maxResponseBytes");
+  const redirect = callerField(config, "redirect");
   if (max !== undefined && !(max >= 0)) {
     throw new TypeError(
       `createFetch: maxResponseBytes must be a byte count of 0 or more (or Infinity for no cap), not ${String(max)}`,
@@ -34,12 +36,17 @@ export function createFetch(config: FetchConfig = {}): FetchInstance {
   if (mode !== undefined && !isRedirectMode(mode)) {
     throw new TypeError(`createFetch: ${redirectModeError(mode)}`);
   }
-  const cfg = Object.assign(Object.create(null) as FetchConfig, rest);
+  const cfg = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(config)) {
+    if (key !== "maxResponseBytes" && key !== "redirect") {
+      cfg[key] = (config as Record<string, unknown>)[key];
+    }
+  }
   if (max !== undefined) {
-    cfg.maxResponseBytes = max;
+    cfg["maxResponseBytes"] = max;
   }
   if (redirect !== undefined) {
-    cfg.redirect = redirect;
+    cfg["redirect"] = redirect;
   }
   Object.freeze(cfg);
   const rawCore = makeRequestRaw(cfg);

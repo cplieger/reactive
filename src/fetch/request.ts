@@ -1,3 +1,4 @@
+import { callerField } from "./field.js";
 import type { FetchConfig } from "./types.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
 import type {
@@ -326,42 +327,42 @@ function notify(
   }
 }
 
+// Every caller option perform reads; signal is read apart, before the rest.
+const OPTION_KEYS = [
+  "body",
+  "rawBody",
+  "headers",
+  "timeoutMs",
+  "redirect",
+  "as",
+  "decoder",
+  "ignoreBody",
+] as const;
+
 /**
- * The caller's options with a helper's fields added; `null` from JavaScript
- * counts as absent. `signal` is the caller's signal as already read. It and the
- * redirect mode are carried across inherited or not: a spread copies only own
- * properties, and a dropped `"error"` lets a write follow a redirect to its
- * target. The merged object has no prototype, so `Object.prototype` cannot
- * supply a field it lacks.
+ * A prototype-free copy of the caller's options with a helper's fields added;
+ * `null` from JavaScript counts as absent. `signal` is the caller's signal as
+ * already read. Each option is read once through {@link callerField}, so a
+ * class getter still answers and `Object.prototype` supplies none.
  */
 function withHelper<T>(
   opts: AnyRequestOptions<T> | null | undefined,
   helper: HelperFields<T> | undefined,
   signal: AbortSignal | undefined,
-): AnyRequestOptions<T> | undefined {
-  if (helper === undefined) {
-    return opts ?? undefined;
-  }
-  const merged = Object.create(null) as AnyRequestOptions<T>;
-  if (opts == null) {
-    return Object.assign(merged, helper);
-  }
-  const redirect = opts.redirect;
-  const source = opts as Record<string, unknown>;
-  const target = merged as Record<string, unknown>;
-  for (const key of Object.keys(source)) {
-    if (key !== "signal" && key !== "redirect") {
-      target[key] = source[key];
+): AnyRequestOptions<T> {
+  const merged = Object.create(null) as Record<string, unknown>;
+  if (opts != null) {
+    for (const key of OPTION_KEYS) {
+      const value = callerField(opts, key);
+      if (value !== undefined) {
+        merged[key] = value;
+      }
     }
   }
-  Object.assign(merged, helper);
   if (signal !== undefined) {
-    merged.signal = signal;
+    merged["signal"] = signal;
   }
-  if (redirect !== undefined) {
-    merged.redirect = redirect;
-  }
-  return merged;
+  return Object.assign(merged, helper);
 }
 
 /**
@@ -389,26 +390,26 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
     let url: string;
     try {
       // Read first: an aborted caller is "cancelled" even if a later getter throws.
-      callerSignal = given?.signal;
+      callerSignal = given == null ? undefined : callerField(given, "signal");
       opts = withHelper(given, helper, callerSignal);
       const headers = new Headers();
-      if (opts?.rawBody !== undefined && opts.body != null) {
+      if (opts.rawBody !== undefined && opts.body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");
       }
       // The option types refuse this pairing; a JavaScript caller can still pass it.
-      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } | undefined = opts;
-      if (loose?.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
+      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } = opts;
+      if (loose.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
         throw new TypeError('as: "blob" excludes decoder and ignoreBody');
       }
       // createFetch already refused a bad cfg.redirect.
-      const own: unknown = opts?.redirect;
+      const own: unknown = opts.redirect;
       if (own !== undefined && !isRedirectMode(own)) {
         throw new TypeError(redirectModeError(own));
       }
       redirect = own ?? cfg.redirect;
-      if (method !== "GET" && opts?.rawBody !== undefined) {
+      if (method !== "GET" && opts.rawBody !== undefined) {
         init.body = opts.rawBody;
-      } else if (method !== "GET" && opts?.body != null) {
+      } else if (method !== "GET" && opts.body != null) {
         const encoded = JSON.stringify(opts.body) as string | undefined;
         if (encoded === undefined) {
           throw new TypeError("request body is not JSON-encodable");
@@ -416,7 +417,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         headers.set("Content-Type", JSON_CT);
         init.body = encoded;
       }
-      mergeHeaders(headers, opts?.headers);
+      mergeHeaders(headers, opts.headers);
 
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
@@ -434,7 +435,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         init.redirect = redirect === "error" ? "manual" : redirect;
       }
 
-      const composed = requestSignal(callerSignal, opts?.timeoutMs ?? API_TIMEOUT_MS);
+      const composed = requestSignal(callerSignal, opts.timeoutMs ?? API_TIMEOUT_MS);
       init.signal = composed.signal;
       winner = composed.winner;
       url = joinUrl(cfg.baseUrl, path);
@@ -466,7 +467,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return await parseErrorResponse(res, cfg.maxResponseBytes);
       }
       const status = statusOf(res);
-      if (opts?.as === "blob") {
+      if (opts.as === "blob") {
         const blob = await readBoundedBlob(res, cfg.maxResponseBytes);
         return { ok: true, status, data: blob as T, headers: res.headers };
       }
@@ -474,7 +475,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
 
-      if (opts?.ignoreBody === true) {
+      if (opts.ignoreBody === true) {
         releaseQuietly(() => res.body?.cancel());
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
@@ -491,7 +492,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return makeErr(status, `response not JSON: ${errMsg(e)}`, "decode", undefined, res.headers);
       }
 
-      if (opts?.decoder !== undefined) {
+      if (opts.decoder !== undefined) {
         try {
           return { ok: true, status, data: opts.decoder(parsed), headers: res.headers };
         } catch (e) {

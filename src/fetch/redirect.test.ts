@@ -411,6 +411,55 @@ describe("a polluted Object.prototype", () => {
     }
   });
 
+  it("cannot override an instance's redirect mode on a call given an options literal", async () => {
+    const api = createFetch({ redirect: "error" });
+    const plain = route();
+    const core = route();
+    const raw = route();
+    const results = await withPolluted("redirect", "follow", async () => [
+      await api.apiPost(plain.from, body, { headers: { "X-Test": "1" } }),
+      await api.request("POST", core.from, { body }),
+      await api.apiPostRaw(raw.from, body, { signal: new AbortController().signal }),
+    ]);
+    expect(results).toEqual([null, null, REFUSED]);
+    for (const r of [plain, core, raw]) {
+      expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    }
+  });
+
+  it("supplies no body to a call given an options literal", async () => {
+    const api = createFetch();
+    const del = route();
+    const delRaw = route();
+    const post = route();
+    const results = await withPolluted("body", "smuggled", async () => [
+      await api.apiDelete<Hits>(del.to, { headers: { "X-Test": "1" } }),
+      await api.apiDeleteRaw<Hits>(delRaw.to, { headers: { "X-Test": "1" } }),
+    ]);
+    const posted = await withPolluted("rawBody", "smuggled", () =>
+      api.apiPostRaw<Hits>(post.to, body, { headers: { "X-Test": "1" } }),
+    );
+    const deleted = { from: 0, to: 1, method: "DELETE", body: "" };
+    expect(results).toEqual([deleted, expect.objectContaining({ ok: true, data: deleted })]);
+    expect(posted).toMatchObject({
+      ok: true,
+      data: { from: 0, to: 1, method: "POST", body: '{"password":"x"}' },
+    });
+  });
+
+  it("supplies neither createFetch setting it validates", async () => {
+    const r = route();
+    const capped = route();
+    const followed = await withPolluted("redirect", "error", () =>
+      createFetch({}).requestRaw<Hits>("POST", r.from, { body }),
+    );
+    const read = await withPolluted("maxResponseBytes", 1, () =>
+      createFetch({}).requestRaw<Hits>("GET", capped.to),
+    );
+    expect(followed).toMatchObject({ ok: true, status: 200, data: FOLLOWED });
+    expect(read).toMatchObject({ ok: true, status: 200, data: { from: 0, to: 1, method: "GET" } });
+  });
+
   it("supplies no instance setting", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     const r = route();

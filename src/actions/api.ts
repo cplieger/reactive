@@ -2,6 +2,7 @@
 // instances-only), fully isolated from any instance a consuming app builds,
 // and maps fetch's ApiResult envelope onto ActionError.
 
+import { callerField } from "../fetch/field.js";
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
@@ -72,8 +73,11 @@ function layerFor(ctx: ActionContext | undefined): ApiLayer {
  *  the previous config. */
 export function configureApi(config: ApiConfig): void {
   // Each setting is read once: a getter can answer differently on a second read.
-  const { baseUrl, credentials, redirect, fetchFn, prepareHeaders } = config;
-  // No prototype: Object.prototype must not supply a setting config omits.
+  const baseUrl = callerField(config, "baseUrl");
+  const credentials = callerField(config, "credentials");
+  const redirect = callerField(config, "redirect");
+  const fetchFn = callerField(config, "fetchFn");
+  const prepareHeaders = callerField(config, "prepareHeaders");
   const fetchConfig = Object.create(null) as FetchConfig;
   if (baseUrl !== undefined) {
     fetchConfig.baseUrl = baseUrl;
@@ -195,16 +199,19 @@ async function executeRequest<T>(
     dctx: { readonly spec: RequestSpec },
   ) => ApiErrorDecision<T> | undefined,
 ): Promise<T> {
+  const body = spec.method === "GET" ? undefined : callerField(spec, "body");
+  const rawBody = spec.method === "GET" ? undefined : callerField(spec, "rawBody");
+  const specHeaders = callerField(spec, "headers");
   // Content-Type is set before prepareHeaders so the hook can see/override it.
   const headers = new Headers();
-  if (spec.method !== "GET" && spec.body !== undefined) {
+  if (body !== undefined) {
     headers.set("Content-Type", JSON_CT);
   }
   if (ctx?.idempotencyKey !== undefined) {
     headers.set(IDEMPOTENCY_HEADER, ctx.idempotencyKey);
   }
-  if (spec.headers !== undefined) {
-    for (const [k, v] of Object.entries(spec.headers)) {
+  if (specHeaders !== undefined) {
+    for (const [k, v] of Object.entries(specHeaders)) {
       headers.set(k, v);
     }
   }
@@ -226,13 +233,11 @@ async function executeRequest<T>(
   opts.signal = signal;
   opts.timeoutMs = API_TIMEOUT_MS;
   opts.headers = effectiveHeaders;
-  if (spec.method !== "GET") {
-    if (spec.rawBody !== undefined) {
-      // Sent as-is: no JSON encoding, no automatic Content-Type.
-      opts.rawBody = spec.rawBody;
-    } else if (spec.body !== undefined) {
-      opts.body = spec.body;
-    }
+  if (rawBody !== undefined) {
+    // Sent as-is: no JSON encoding, no automatic Content-Type.
+    opts.rawBody = rawBody;
+  } else if (body !== undefined) {
+    opts.body = body;
   }
 
   const result = await layer.fetch.requestRaw<T>(spec.method, spec.path, opts);
