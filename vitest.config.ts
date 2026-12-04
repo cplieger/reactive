@@ -3,7 +3,7 @@
 // never set the strict options, and a root-level `expect.requireAssertions`
 // reaches every project, `extends` or not, so they are spread only into the
 // projects that had them.
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { playwright } from "@vitest/browser-playwright";
@@ -50,7 +50,8 @@ function engines() {
 // forgets the id. /__redirect/origin names a second origin serving from, to
 // and follow/<id> (a CORS-allowed 307); every response there allows CORS
 // except from's 307, so the browser rejects it before redirect handling.
-// <id> is a UUID, anything else a 404; at most MAX_IDS ids are kept.
+// origins lists its from and follow hits. <id> is a UUID, anything else a 404;
+// MAX_IDS and MAX_ORIGINS cap what is kept.
 interface Received {
   method: string;
   body: string;
@@ -61,11 +62,12 @@ interface Hits {
   to: number;
   method?: string;
   body?: string;
-  origin?: Received;
+  origins?: Received[];
 }
 
 const BODY_CAP = 4096;
 const MAX_IDS = 256;
+const MAX_ORIGINS = 16;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KINDS = { local: ["from", "to", "hits", "fail"], cross: ["from", "follow", "to"] };
 
@@ -80,7 +82,9 @@ function receive(req: IncomingMessage, done: (received: Received) => void): void
 
 function redirectFixture(): Plugin {
   const hits = new Map<string, Hits>();
-  let other: Server | undefined;
+  // One plugin object can serve several dev servers, so each server's
+  // environments map to the auxiliary server that server started.
+  const teardown = new WeakMap<object, () => Promise<void>>();
   const countOf = (id: string): Hits => {
     const known = hits.get(id);
     if (known) {
@@ -146,7 +150,10 @@ function redirectFixture(): Plugin {
       return;
     }
     receive(req, (received) => {
-      count.origin = received;
+      count.origins ??= [];
+      if (count.origins.length < MAX_ORIGINS) {
+        count.origins.push(received);
+      }
       redirect();
     });
   };
@@ -163,7 +170,15 @@ function redirectFixture(): Plugin {
         res.statusCode = 404;
         res.end();
       });
-      other = aux;
+      let closed: Promise<void> | undefined;
+      const close = () =>
+        (closed ??= new Promise<void>((resolve) => {
+          aux.closeAllConnections();
+          aux.close(() => resolve());
+        }));
+      for (const environment of Object.values(server.environments)) {
+        teardown.set(environment, close);
+      }
       const origin = new Promise<string>((resolve, reject) => {
         aux.once("error", reject);
         aux.listen(0, "127.0.0.1", () => {
@@ -186,15 +201,10 @@ function redirectFixture(): Plugin {
       });
       server.middlewares.use("/__redirect", answer(false));
     },
-    // Vite runs closeBundle when the server closes, middleware mode included.
+    // Vite runs closeBundle in each environment when its server closes,
+    // middleware mode included.
     async closeBundle() {
-      const aux = other;
-      other = undefined;
-      if (!aux) {
-        return;
-      }
-      aux.closeAllConnections();
-      await new Promise<void>((resolve) => aux.close(() => resolve()));
+      await teardown.get(this.environment)?.();
     },
   };
 }

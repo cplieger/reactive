@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createFetch } from "./instance.js";
+import type { FetchInstance } from "./instance.js";
 import type { FetchConfig, RedirectMode, RequestOptions } from "./types.js";
 
 // vitest.config.ts's redirect fixture: /__redirect/from/<id> answers 307 to
@@ -224,8 +225,6 @@ function counted(mode: RedirectMode): { opts: RequestOptions; reads: () => numbe
   return { opts: Object.create(proto) as RequestOptions, reads: () => reads };
 }
 
-type Write = (path: string, opts: RequestOptions) => Promise<unknown>;
-
 describe("redirect mode reads and helper options", () => {
   const body = { password: "x" };
   const same = (v: unknown): unknown => v;
@@ -239,26 +238,34 @@ describe("redirect mode reads and helper options", () => {
     expect(c.reads()).toBe(1);
   });
 
-  it("reads an inherited per-request redirect mode once at every write boundary", async () => {
-    const api = createFetch();
-    const cases: [string, Write, unknown][] = [
-      ["requestRaw", (p, o) => api.requestRaw("POST", p, Object.assign(o, { body })), REFUSED],
-      ["apiPostRaw", (p, o) => api.apiPostRaw(p, body, o), REFUSED],
-      ["apiPutRaw", (p, o) => api.apiPutRaw(p, body, o), REFUSED],
-      ["apiPatchRaw", (p, o) => api.apiPatchRaw(p, body, o), REFUSED],
-      ["apiPost", (p, o) => api.apiPost(p, body, o), null],
-      ["apiPut", (p, o) => api.apiPut(p, body, o), null],
-      ["apiPatch", (p, o) => api.apiPatch(p, body, o), null],
-      ["apiPostTyped", (p, o) => api.apiPostTyped(p, body, same, o), null],
-    ];
-    for (const [name, write, refused] of cases) {
+  const writes: [
+    string,
+    (api: FetchInstance, p: string, o: RequestOptions) => Promise<unknown>,
+    unknown,
+  ][] = [
+    ["request", (api, p, o) => api.request("POST", p, Object.assign(o, { body })), null],
+    ["requestRaw", (api, p, o) => api.requestRaw("POST", p, Object.assign(o, { body })), REFUSED],
+    ["apiPostRaw", (api, p, o) => api.apiPostRaw(p, body, o), REFUSED],
+    ["apiPutRaw", (api, p, o) => api.apiPutRaw(p, body, o), REFUSED],
+    ["apiPatchRaw", (api, p, o) => api.apiPatchRaw(p, body, o), REFUSED],
+    ["apiDeleteRaw", (api, p, o) => api.apiDeleteRaw(p, Object.assign(o, { body })), REFUSED],
+    ["apiPost", (api, p, o) => api.apiPost(p, body, o), null],
+    ["apiPut", (api, p, o) => api.apiPut(p, body, o), null],
+    ["apiPatch", (api, p, o) => api.apiPatch(p, body, o), null],
+    ["apiDelete", (api, p, o) => api.apiDelete(p, Object.assign(o, { body })), null],
+    ["apiPostTyped", (api, p, o) => api.apiPostTyped(p, body, same, o), null],
+  ];
+
+  it.each(writes)(
+    "reads an inherited per-request redirect mode once through %s",
+    async (_name, write, refused) => {
       const c = counted("error");
       const r = route();
-      expect(await write(r.from, c.opts), name).toEqual(refused);
-      expect(await r.hits(), name).toEqual({ from: 1, to: 0 });
-      expect(c.reads(), name).toBe(1);
-    }
-  });
+      expect(await write(createFetch(), r.from, c.opts)).toEqual(refused);
+      expect(await r.hits()).toEqual({ from: 1, to: 0 });
+      expect(c.reads()).toBe(1);
+    },
+  );
 
   it("returns invalid, notifies once and sends nothing when reading redirect throws", async () => {
     const fetchFn = vi.fn<typeof fetch>();
@@ -279,6 +286,61 @@ describe("redirect mode reads and helper options", () => {
     ];
     for (const [i, [name, call, expected]] of cases.entries()) {
       expect(await call(), name).toEqual(expected);
+      expect(onError, name).toHaveBeenCalledTimes(i + 1);
+      expect(onError.mock.calls[i]?.[0], name).toEqual(invalid);
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("returns cancelled for an aborted signal when reading redirect throws", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const onError = vi.fn();
+    const api = createFetch({ fetchFn, onError });
+    const aborted = (): RequestOptions => {
+      const opts = Object.create({
+        get redirect(): RedirectMode {
+          throw new Error("unreadable");
+        },
+      }) as RequestOptions;
+      opts.signal = AbortSignal.abort();
+      return opts;
+    };
+    const cancelled = { ok: false, status: 0, code: "cancelled", error: "request cancelled" };
+    const cases: [string, () => Promise<unknown>][] = [
+      ["requestRaw", () => api.requestRaw("POST", "/x", aborted())],
+      ["apiPostRaw", () => api.apiPostRaw("/x", body, aborted())],
+    ];
+    for (const [i, [name, call]] of cases.entries()) {
+      expect(await call(), name).toEqual(cancelled);
+      expect(onError, name).toHaveBeenCalledTimes(i + 1);
+      expect(onError.mock.calls[i]?.[0], name).toEqual(cancelled);
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("returns invalid when the error reading redirect throws has an unreadable message", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const onError = vi.fn();
+    const api = createFetch({ fetchFn, onError });
+    const unreadable = (): RequestOptions =>
+      Object.create({
+        get redirect(): RedirectMode {
+          const e = new Error();
+          Object.defineProperty(e, "message", {
+            get(): string {
+              throw new Error("no message");
+            },
+          });
+          throw e;
+        },
+      }) as RequestOptions;
+    const invalid = { ok: false, status: 0, code: "invalid", error: "unknown error" };
+    const cases: [string, () => Promise<unknown>][] = [
+      ["requestRaw", () => api.requestRaw("POST", "/x", unreadable())],
+      ["apiPostRaw", () => api.apiPostRaw("/x", body, unreadable())],
+    ];
+    for (const [i, [name, call]] of cases.entries()) {
+      expect(await call(), name).toEqual(invalid);
       expect(onError, name).toHaveBeenCalledTimes(i + 1);
       expect(onError.mock.calls[i]?.[0], name).toEqual(invalid);
     }
@@ -317,5 +379,66 @@ describe("redirect mode reads and helper options", () => {
       expect(await call(), name).toMatchObject({ ok: true, status: 200, data });
     }
     expect(fetchFn.mock.calls[2]?.[1]?.body).toBe(JSON.stringify(body));
+  });
+});
+
+/** Run `fn` while `Object.prototype` supplies a writable `field`. */
+async function withPolluted<R>(field: string, value: unknown, fn: () => Promise<R>): Promise<R> {
+  Object.defineProperty(Object.prototype, field, { value, writable: true, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Reflect.deleteProperty(Object.prototype, field);
+  }
+}
+
+describe("a polluted Object.prototype", () => {
+  const body = { password: "x" };
+
+  it("cannot override an instance's redirect mode on a write given no options", async () => {
+    const api = createFetch({ redirect: "error" });
+    const raw = route();
+    const plain = route();
+    const typed = route();
+    const results = await withPolluted("redirect", "follow", async () => [
+      await api.apiPostRaw(raw.from, body),
+      await api.apiPost(plain.from, body),
+      await api.apiPostTyped(typed.from, body, (v: unknown) => v),
+    ]);
+    expect(results).toEqual([REFUSED, null, null]);
+    for (const r of [raw, plain, typed]) {
+      expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    }
+  });
+
+  it("supplies no instance setting", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const r = route();
+    const res = await withPolluted("fetchFn", fetchFn, () => createFetch().requestRaw("GET", r.to));
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ ok: true, status: 200 });
+  });
+
+  it("supplies no RequestInit field", async () => {
+    const r = route();
+    const res = await withPolluted("body", "smuggled", () =>
+      createFetch().requestRaw<Hits>("GET", r.to),
+    );
+    expect(res).toMatchObject({ ok: true, status: 200, data: { from: 0, to: 1, method: "GET" } });
+  });
+
+  it("still lets a class getter on the caller's options choose the mode", async () => {
+    const mode: RedirectMode = "error";
+    class Refusing {
+      get redirect(): RedirectMode {
+        return mode;
+      }
+    }
+    const r = route();
+    const res = await withPolluted("redirect", "follow", () =>
+      createFetch().apiPostRaw(r.from, body, new Refusing() as RequestOptions),
+    );
+    expect(res).toEqual(REFUSED);
+    expect(await r.hits()).toEqual({ from: 1, to: 0 });
   });
 });

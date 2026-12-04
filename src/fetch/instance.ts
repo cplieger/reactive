@@ -14,12 +14,12 @@ export interface FetchInstance extends FetchVerbs {
 }
 
 /**
- * Create an isolated fetch instance. `config` is shallow-copied and frozen, so
- * two instances never share settings and a changed backend is a new instance;
- * read late-bound state, such as a token, inside `prepareHeaders`. Its own
- * enumerable settings are copied; `maxResponseBytes` and `redirect` are read
- * once, inherited or not. Throws a `TypeError` on a `maxResponseBytes` that is
- * `NaN` or negative, or a `redirect` other than `"follow"` or `"error"`.
+ * Create an isolated fetch instance. `config`'s own enumerable settings are
+ * copied onto a frozen object with no prototype, so `Object.prototype`
+ * supplies none and a changed backend is a new instance; read a token inside
+ * `prepareHeaders`. `maxResponseBytes` and `redirect` are read once, inherited
+ * or not; a `NaN` or negative cap, or a `redirect` other than `"follow"` or
+ * `"error"`, throws a `TypeError`.
  */
 export function createFetch(config: FetchConfig = {}): FetchInstance {
   // Each validated setting is read once and stored as read: a spread copies
@@ -34,11 +34,14 @@ export function createFetch(config: FetchConfig = {}): FetchInstance {
   if (mode !== undefined && !isRedirectMode(mode)) {
     throw new TypeError(`createFetch: ${redirectModeError(mode)}`);
   }
-  const cfg: FetchConfig = Object.freeze({
-    ...rest,
-    ...(max !== undefined && { maxResponseBytes: max }),
-    ...(redirect !== undefined && { redirect }),
-  });
+  const cfg = Object.assign(Object.create(null) as FetchConfig, rest);
+  if (max !== undefined) {
+    cfg.maxResponseBytes = max;
+  }
+  if (redirect !== undefined) {
+    cfg.redirect = redirect;
+  }
+  Object.freeze(cfg);
   const rawCore = makeRequestRaw(cfg);
   const core = makeRequest(rawCore);
   // The public pair takes no helper fields, so a fourth argument is ignored.

@@ -143,21 +143,41 @@ describe("apiAction and a refused redirect", () => {
     expect(hits).toEqual({ from: 1, to: 0 });
   });
 
-  it("keeps each backend's prepareHeaders across a retry backoff, and a fresh dispatch takes the new one", async () => {
+  it("keeps each backend's adapter, base URL, prepareHeaders and mode across a retry backoff, and a fresh dispatch takes B's", async () => {
     const id = newId();
-    const fresh = newId();
-    const sent: (string | null)[] = [];
-    let calls = 0;
-    const fetchFn: typeof fetch = (input, init) => {
-      calls++;
-      sent.push(new Headers(init?.headers).get("X-Backend"));
-      return calls === 1 ? Promise.reject(new TypeError("offline")) : fetch(input, init);
+    interface Sent {
+      adapter: string;
+      url: string;
+      backend: string | null;
+      redirect: RequestRedirect | undefined;
+    }
+    const sent: Sent[] = [];
+    const record = (adapter: string, input: RequestInfo | URL, init?: RequestInit) => {
+      const backend = new Headers(init?.headers).get("X-Backend");
+      sent.push({ adapter, url: String(input), backend, redirect: init?.redirect });
     };
+    let callsA = 0;
+    const fetchA: typeof fetch = (input, init) => {
+      record("A", input, init);
+      callsA++;
+      return callsA === 1 ? Promise.reject(new TypeError("offline")) : fetch(input, init);
+    };
+    const fetchB: typeof fetch = (input, init) => {
+      record("B", input, init);
+      return Promise.resolve(new Response(null, { status: 204 }));
+    };
+    const baseA = location.origin;
+    const baseB = "https://backend-b.invalid";
     const backend = (name: string) => (headers: Headers) => {
       headers.set("X-Backend", name);
       return undefined;
     };
-    configureApi({ redirect: "error", fetchFn, prepareHeaders: backend("A") });
+    configureApi({
+      baseUrl: baseA,
+      redirect: "error",
+      fetchFn: fetchA,
+      prepareHeaders: backend("A"),
+    });
     const action = apiAction<string, unknown>({
       name: "test.redirect.reconfigured-backoff",
       retryable: retryNetwork,
@@ -165,7 +185,12 @@ describe("apiAction and a refused redirect", () => {
       retry: {
         count: 1,
         delay: () => {
-          configureApi({ redirect: "follow", fetchFn, prepareHeaders: backend("B") });
+          configureApi({
+            baseUrl: baseB,
+            redirect: "follow",
+            fetchFn: fetchB,
+            prepareHeaders: backend("B"),
+          });
           return 1;
         },
       },
@@ -177,16 +202,21 @@ describe("apiAction and a refused redirect", () => {
       }),
     });
     const outcome = await action.dispatch(id).outcome;
-    expect(sent).toEqual(["A", "A"]);
     expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "redirect" } });
     expect(await (await fetch(`/__redirect/hits/${id}`)).json()).toEqual({ from: 1, to: 0 });
 
-    expect(await action.dispatch(fresh).outcome).toMatchObject({ status: "success" });
-    expect(sent).toEqual(["A", "A", "B"]);
-    expect(await (await fetch(`/__redirect/hits/${fresh}`)).json()).toMatchObject({
-      from: 1,
-      to: 1,
-    });
+    expect(await action.dispatch("fresh").outcome).toMatchObject({ status: "success" });
+    const attemptA = {
+      adapter: "A",
+      url: `${baseA}/__redirect/from/${id}`,
+      backend: "A",
+      redirect: "manual",
+    };
+    expect(sent).toEqual([
+      attemptA,
+      attemptA,
+      { adapter: "B", url: `${baseB}/__redirect/from/fresh`, backend: "B", redirect: "follow" },
+    ]);
   });
 
   it("calls prepareHeaders with no receiver", async () => {
@@ -210,6 +240,31 @@ describe("apiAction and a refused redirect", () => {
 // Each case configures "error", reconfigures "follow" after dispatch() returns
 // or from a callback the dispatch runs before its first attempt, and expects
 // the write refused at the origin with nothing sent to the target.
+describe("apiAction under a polluted Object.prototype", () => {
+  it("keeps configureApi's redirect mode on a request the action gives no options", async () => {
+    const id = newId();
+    configureApi({ redirect: "error" });
+    const action = apiAction<void, unknown>({
+      name: "test.redirect.polluted",
+      error: false,
+      request: () => ({ method: "POST", path: `/__redirect/from/${id}`, body: { password: "x" } }),
+    });
+    Object.defineProperty(Object.prototype, "redirect", {
+      value: "follow",
+      writable: true,
+      configurable: true,
+    });
+    let outcome: unknown;
+    try {
+      outcome = await action.dispatch().outcome;
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "redirect");
+    }
+    expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "redirect" } });
+    expect(await (await fetch(`/__redirect/hits/${id}`)).json()).toEqual({ from: 1, to: 0 });
+  });
+});
+
 describe("apiAction keeps the configuration dispatch() was called under", () => {
   async function expectRefused(id: string, outcome: Promise<unknown>) {
     expect(await outcome).toMatchObject({
@@ -266,7 +321,8 @@ describe("apiAction keeps the configuration dispatch() was called under", () => 
 
 // The fixture's second server, another origin, so the request is preflighted.
 // Its from/<id> hides the 307 from the browser; its follow/<id> answers the
-// same 307 to the same target with CORS allowed.
+// same 307 to the same target with CORS allowed. origins lists what every
+// from or follow hit received.
 async function otherOrigin(): Promise<string> {
   return ((await (await fetch("/__redirect/origin")).json()) as { origin: string }).origin;
 }
@@ -300,7 +356,28 @@ describe("apiAction and a redirect it cannot observe", () => {
     });
     expect(await action.dispatch().outcome).toMatchObject({ status: "success" });
     const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
-    expect(hits).toEqual({ from: 1, to: 1, ...WRITE, origin: WRITE });
+    expect(hits).toEqual({ from: 1, to: 1, ...WRITE, origins: [WRITE] });
+  });
+
+  it('refuses the readable cross-origin 307 under "error" and retryNetwork, sending the write once', async () => {
+    const id = newId();
+    configureApi({ baseUrl: await otherOrigin(), redirect: "error" });
+    const action = apiAction<void, unknown>({
+      name: "test.redirect.cross-origin.refused",
+      retryable: retryNetwork,
+      retry: { count: 2, delay: 1 },
+      networkMode: "always",
+      error: false,
+      request: () => ({
+        method: "POST",
+        path: `/__redirect/follow/${id}`,
+        body: { password: "x" },
+      }),
+    });
+    const outcome = await action.dispatch().outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "redirect" } });
+    const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
+    expect(hits).toEqual({ from: 1, to: 0, origins: [WRITE] });
   });
 
   it("repeats the write under retryNetwork when CORS hides the 307", async () => {
@@ -308,7 +385,7 @@ describe("apiAction and a redirect it cannot observe", () => {
     const outcome = await (await crossOrigin(id, true)).dispatch().outcome;
     expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "network" } });
     const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
-    expect(hits).toEqual({ from: 3, to: 0, origin: WRITE });
+    expect(hits).toEqual({ from: 3, to: 0, origins: [WRITE, WRITE, WRITE] });
   });
 
   it("sends the write once when the action sets no retry", async () => {
@@ -316,6 +393,6 @@ describe("apiAction and a redirect it cannot observe", () => {
     const outcome = await (await crossOrigin(id, false)).dispatch().outcome;
     expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "network" } });
     const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
-    expect(hits).toEqual({ from: 1, to: 0, origin: WRITE });
+    expect(hits).toEqual({ from: 1, to: 0, origins: [WRITE] });
   });
 });

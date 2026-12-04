@@ -54,8 +54,12 @@ export function redirectModeError(v: unknown): string {
 /** Extract a human-readable message from an unknown thrown value without
  *  risking a `[object Object]` stringification. */
 function errMsg(e: unknown): string {
-  if (e instanceof Error || e instanceof DOMException) {
-    return e.message;
+  try {
+    if (e instanceof Error || e instanceof DOMException) {
+      return e.message;
+    }
+  } catch {
+    // A thrown value's message accessor can throw too; the envelope still forms.
   }
   if (typeof e === "string") {
     return e;
@@ -324,26 +328,40 @@ function notify(
 
 /**
  * The caller's options with a helper's fields added; `null` from JavaScript
- * counts as absent. The redirect mode is read once and carried across,
- * inherited or not: a spread copies only own properties, and a dropped
- * `"error"` lets a write follow a redirect to its target.
+ * counts as absent. `signal` is the caller's signal as already read. It and the
+ * redirect mode are carried across inherited or not: a spread copies only own
+ * properties, and a dropped `"error"` lets a write follow a redirect to its
+ * target. The merged object has no prototype, so `Object.prototype` cannot
+ * supply a field it lacks.
  */
 function withHelper<T>(
   opts: AnyRequestOptions<T> | null | undefined,
   helper: HelperFields<T> | undefined,
+  signal: AbortSignal | undefined,
 ): AnyRequestOptions<T> | undefined {
   if (helper === undefined) {
     return opts ?? undefined;
   }
+  const merged = Object.create(null) as AnyRequestOptions<T>;
   if (opts == null) {
-    return helper;
+    return Object.assign(merged, helper);
   }
-  const { redirect, ...rest } = opts;
-  return {
-    ...rest,
-    ...helper,
-    ...(redirect !== undefined && { redirect }),
-  } as AnyRequestOptions<T>;
+  const redirect = opts.redirect;
+  const source = opts as Record<string, unknown>;
+  const target = merged as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
+    if (key !== "signal" && key !== "redirect") {
+      target[key] = source[key];
+    }
+  }
+  Object.assign(merged, helper);
+  if (signal !== undefined) {
+    merged.signal = signal;
+  }
+  if (redirect !== undefined) {
+    merged.redirect = redirect;
+  }
+  return merged;
 }
 
 /**
@@ -364,12 +382,15 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
 
     // --- Build phase ------------------------------------------------------
     // A throw here is a client-side "invalid" request (or "cancelled" if the
-    // caller already aborted) — never hit the network.
-    const init: RequestInit = { method };
+    // caller already aborted) — never hit the network. init has no prototype,
+    // so fetch reads from Object.prototype no field init lacks.
+    const init = Object.create(null) as RequestInit;
+    init.method = method;
     let url: string;
     try {
-      opts = withHelper(given, helper);
-      callerSignal = opts?.signal;
+      // Read first: an aborted caller is "cancelled" even if a later getter throws.
+      callerSignal = given?.signal;
+      opts = withHelper(given, helper, callerSignal);
       const headers = new Headers();
       if (opts?.rawBody !== undefined && opts.body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");

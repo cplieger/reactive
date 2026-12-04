@@ -73,7 +73,8 @@ function layerFor(ctx: ActionContext | undefined): ApiLayer {
 export function configureApi(config: ApiConfig): void {
   // Each setting is read once: a getter can answer differently on a second read.
   const { baseUrl, credentials, redirect, fetchFn, prepareHeaders } = config;
-  const fetchConfig: FetchConfig = {};
+  // No prototype: Object.prototype must not supply a setting config omits.
+  const fetchConfig = Object.create(null) as FetchConfig;
   if (baseUrl !== undefined) {
     fetchConfig.baseUrl = baseUrl;
   }
@@ -219,11 +220,12 @@ async function executeRequest<T>(
     }
   }
 
-  const opts: RequestOptions<T> = {
-    signal,
-    timeoutMs: API_TIMEOUT_MS,
-    headers: effectiveHeaders,
-  };
+  // No prototype, so Object.prototype cannot supply a redirect mode that
+  // overrides the layer's, or any other option this object omits.
+  const opts = Object.create(null) as RequestOptions<T>;
+  opts.signal = signal;
+  opts.timeoutMs = API_TIMEOUT_MS;
+  opts.headers = effectiveHeaders;
   if (spec.method !== "GET") {
     if (spec.rawBody !== undefined) {
       // Sent as-is: no JSON encoding, no automatic Content-Type.
