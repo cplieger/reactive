@@ -1,4 +1,4 @@
-/** A route table with typed path parameters and query codecs, each route with one canonical address. @module */
+/** A route table with typed path parameters and query codecs, each route with one canonical address, and the router that follows the address. @module */
 
 export { codec } from "./codec.js";
 export type { Codec } from "./codec.js";
@@ -12,3 +12,5 @@ export type {
   RouteOf,
   Routes,
 } from "./routes.js";
+export { startRouter } from "./router.js";
+export type { Cause, Located, Router, RouterOptions } from "./router.js";
