@@ -1,4 +1,4 @@
-// One project per module group (signal and dom, fetch, actions), so each suite
+// One project per module group (signal and dom, fetch, actions, router), so each suite
 // keeps the settings it was written under. The signal, dom and fetch suites
 // never set the strict options, and a root-level `expect.requireAssertions`
 // reaches every project, `extends` or not, so they are spread only into the
@@ -96,6 +96,16 @@ export default defineConfig({
           ...strict,
           name: "actions",
           include: ["src/actions/**/*.test.ts"],
+          isolate: true,
+          exclude: [...EXCLUDE, "src/**/*.node.test.ts"],
+          browser: engines(),
+        },
+      },
+      {
+        test: {
+          ...strict,
+          name: "router",
+          include: ["src/router/**/*.test.ts"],
           isolate: true,
           exclude: [...EXCLUDE, "src/**/*.node.test.ts"],
           browser: engines(),

@@ -1,0 +1,323 @@
+import type { Codec } from "./codec.js";
+
+/** A codec of any value type, as a table holds it. */
+interface AnyCodec {
+  parse(v: string): unknown;
+  format(v: never): string;
+}
+
+type CodecValue<C> = C extends Codec<infer T> ? T : never;
+
+/** A query key's codec and, when it has one, the value an absent or refused key reads as. */
+export interface QueryField<T, F extends boolean = boolean> {
+  readonly codec: Codec<T>;
+  readonly fallback: F extends true ? T : null;
+  readonly hasFallback: F;
+}
+
+/** Declares a query key: it reads `fallback` when absent or refused, else null, and `href` leaves the fallback out. */
+export function query<T>(c: Codec<T>): QueryField<T, false>;
+export function query<T>(c: Codec<T>, fallback: T): QueryField<T, true>;
+export function query<T>(c: Codec<T>, ...rest: [] | [T]): QueryField<T> {
+  return rest.length === 0
+    ? { codec: c, fallback: null, hasFallback: false }
+    : { codec: c, fallback: rest[0], hasFallback: true };
+}
+
+/**
+ * One route: `path` is literal segments and `:name` parameters, the last of
+ * which may be optional (`:name?`), each decoded by its `params` codec.
+ * `document` marks a route the browser loads in full. `invalid: "drop"` reads
+ * a refused optional parameter as null and names it in `dropped`; by default
+ * the path is not-found.
+ */
+export interface RouteDef {
+  readonly path: string;
+  readonly params?: Readonly<Record<string, AnyCodec>>;
+  readonly query?: Readonly<Record<string, QueryField<unknown>>>;
+  readonly document?: true;
+  readonly invalid?: "drop" | "not-found";
+}
+
+export type RouteDefs = Readonly<Record<string, RouteDef>>;
+
+type Segments<P> = P extends `/${infer S}/${infer Rest}`
+  ? S | Segments<`/${Rest}`>
+  : P extends `/${infer S}`
+    ? S
+    : never;
+type ParamKey<S> = S extends `:${infer N}?` ? N : S extends `:${infer N}` ? N : never;
+type OptionalKey<S> = S extends `:${infer N}?` ? N : never;
+
+type ParamsOf<D extends RouteDef> = {
+  readonly [K in ParamKey<Segments<D["path"]>>]:
+    | (D extends { readonly params: infer P }
+        ? K extends keyof P
+          ? CodecValue<P[K]>
+          : never
+        : never)
+    | (K extends OptionalKey<Segments<D["path"]>> ? null : never);
+};
+
+type QueryOf<D extends RouteDef> = D extends { readonly query: infer Q }
+  ? {
+      readonly [K in keyof Q]: Q[K] extends QueryField<infer T, infer F>
+        ? F extends true
+          ? T
+          : T | null
+        : never;
+    }
+  : Readonly<Record<string, never>>;
+
+/** The address no route answers, holding its pathname. */
+export interface NotFound {
+  readonly name: "not-found";
+  readonly path: string;
+}
+
+/** Every route value a table `D` answers, and not-found. */
+export type RouteOf<D extends RouteDefs> =
+  | {
+      [K in keyof D & string]: {
+        readonly name: K;
+        readonly params: ParamsOf<D[K]>;
+        readonly query: QueryOf<D[K]>;
+      };
+    }[keyof D & string]
+  | NotFound;
+
+/** A route read from an address, and the values of it the table did not take, as `key=value`, `key` or `param value`. */
+export interface Parsed<R> {
+  readonly route: R;
+  readonly dropped: readonly string[];
+}
+
+export interface Routes<R> {
+  /** Reads an address; never throws, and a path no route answers, or one with a malformed escape, is not-found. */
+  parse(pathname: string, search: string): Parsed<R>;
+  /** The canonical address: parse(href(r)).route deep-equals r. Throws TypeError for a name the table does not hold. */
+  href(route: R): string;
+  /** Whether the table marks the route as a full document load. */
+  isDocument(route: R): boolean;
+}
+
+type Segment =
+  | { readonly kind: "literal"; readonly text: string }
+  | {
+      readonly kind: "param";
+      readonly name: string;
+      readonly optional: boolean;
+      readonly codec: AnyCodec;
+    };
+
+interface Compiled {
+  readonly name: string;
+  readonly segments: readonly Segment[];
+  readonly required: number;
+  readonly query: readonly (readonly [string, QueryField<unknown>])[];
+  readonly drop: boolean;
+  readonly document: boolean;
+}
+
+/** A route value as the runtime sees it: a table route, or not-found. */
+interface Loose {
+  readonly name: string;
+}
+interface Found extends Loose {
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly query: Readonly<Record<string, unknown>>;
+}
+
+function compile(name: string, def: RouteDef): Compiled {
+  const fail = (why: string): never => {
+    throw new TypeError(`route ${name}: ${why}`);
+  };
+  if (name === "not-found") {
+    fail("not-found is the name of the address no route answers");
+  }
+  if (!def.path.startsWith("/")) {
+    fail(`path ${def.path} does not start with /`);
+  }
+  const codecs = new Map(Object.entries(def.params ?? {}));
+  const parts = def.path.split("/").filter((s) => s !== "");
+  const seen = new Set<string>();
+  const segments = parts.map((part, i): Segment => {
+    if (!part.startsWith(":")) {
+      return { kind: "literal", text: part };
+    }
+    const optional = part.endsWith("?");
+    const key = part.slice(1, optional ? -1 : undefined);
+    const c = codecs.get(key);
+    if (key === "" || seen.has(key) || c === undefined) {
+      return fail(`parameter "${key}" is empty, repeated or has no codec`);
+    }
+    if (optional && i !== parts.length - 1) {
+      fail(`optional parameter ${key} is not the last segment`);
+    }
+    seen.add(key);
+    return { kind: "param", name: key, optional, codec: c };
+  });
+  for (const key of codecs.keys()) {
+    if (!seen.has(key)) {
+      fail(`codec ${key} names no parameter of ${def.path}`);
+    }
+  }
+  return {
+    name,
+    segments,
+    required: segments.filter((s) => s.kind === "literal" || !s.optional).length,
+    query: Object.entries<QueryField<unknown>>(def.query ?? {}),
+    drop: def.invalid === "drop",
+    document: def.document === true,
+  };
+}
+
+/** Splits a pathname into decoded segments, or null when an escape is malformed. */
+function segmentsOf(pathname: string): string[] | null {
+  try {
+    return pathname
+      .split("/")
+      .filter((s) => s !== "")
+      .map((s) => decodeURIComponent(s));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the query keys a route knows; every other key, a repeated key and a
+ * value its codec refuses land in dropped, as "key=value" or "key".
+ */
+function readQuery(
+  search: string,
+  fields: Compiled["query"],
+  dropped: string[],
+): Record<string, unknown> {
+  const known = new Map(fields);
+  const read = new Map<string, unknown>();
+  for (const [key, value] of new URLSearchParams(search)) {
+    const field = known.get(key);
+    if (field === undefined) {
+      dropped.push(value === "" ? key : `${key}=${value}`);
+      continue;
+    }
+    const v = read.has(key) ? undefined : field.codec.parse(value);
+    if (v === undefined) {
+      dropped.push(`${key}=${value}`);
+      continue;
+    }
+    read.set(key, v);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of fields) {
+    out[key] = read.has(key) ? read.get(key) : field.fallback;
+  }
+  return out;
+}
+
+interface Match {
+  readonly params: Record<string, unknown>;
+  readonly dropped: readonly string[];
+}
+
+function match(r: Compiled, segments: readonly string[]): Match | null {
+  if (segments.length < r.required || segments.length > r.segments.length) {
+    return null;
+  }
+  const params: Record<string, unknown> = {};
+  const dropped: string[] = [];
+  for (const [i, s] of r.segments.entries()) {
+    const value = segments[i];
+    if (s.kind === "literal") {
+      if (value !== s.text) {
+        return null;
+      }
+      continue;
+    }
+    if (value === undefined) {
+      params[s.name] = null;
+      continue;
+    }
+    const v = s.codec.parse(value);
+    if (v !== undefined) {
+      params[s.name] = v;
+    } else if (s.optional && r.drop) {
+      params[s.name] = null;
+      dropped.push(`${s.name} ${value}`);
+    } else {
+      return null;
+    }
+  }
+  return { params, dropped };
+}
+
+/** Builds a route table; throws TypeError for a pattern it cannot read or a parameter without exactly one codec. */
+export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf<D>> {
+  const table = Object.entries(defs).map(([name, def]) => compile(name, def));
+  const byName = new Map(table.map((r) => [r.name, r]));
+
+  const parse = (pathname: string, search: string): Parsed<Found | NotFound> => {
+    const notFound: Parsed<NotFound> = {
+      route: { name: "not-found", path: pathname },
+      dropped: [],
+    };
+    const segments = segmentsOf(pathname);
+    if (segments === null) {
+      return notFound;
+    }
+    const matches = table.flatMap((r) => {
+      const m = match(r, segments);
+      return m === null ? [] : [{ r, m }];
+    });
+    // A route that takes every segment wins over an earlier one that drops a parameter.
+    const hit = matches.find(({ m }) => m.dropped.length === 0) ?? matches[0];
+    if (hit === undefined) {
+      return notFound;
+    }
+    const dropped: string[] = [];
+    const q = readQuery(search, hit.r.query, dropped);
+    dropped.push(...hit.m.dropped);
+    return { route: { name: hit.r.name, params: hit.m.params, query: q }, dropped };
+  };
+
+  const href = (loose: Loose): string => {
+    if (loose.name === "not-found") {
+      return (loose as NotFound).path;
+    }
+    const r = byName.get(loose.name);
+    if (r === undefined) {
+      throw new TypeError(`no route is named ${loose.name}`);
+    }
+    const route = loose as Found;
+    const parts: string[] = [];
+    for (const s of r.segments) {
+      if (s.kind === "literal") {
+        parts.push(encodeURIComponent(s.text));
+        continue;
+      }
+      const v = route.params[s.name];
+      if (v === null || v === undefined) {
+        break;
+      }
+      parts.push(encodeURIComponent(s.codec.format(v as never)));
+    }
+    const q = new URLSearchParams();
+    for (const [key, field] of r.query) {
+      const v = route.query[key];
+      if (v === null || v === undefined) {
+        continue;
+      }
+      const s = field.codec.format(v);
+      if (!field.hasFallback || s !== field.codec.format(field.fallback)) {
+        q.append(key, s);
+      }
+    }
+    const path = `/${parts.join("/")}`;
+    const qs = q.toString();
+    return qs === "" ? path : `${path}?${qs}`;
+  };
+
+  const isDocument = (route: Loose): boolean => byName.get(route.name)?.document === true;
+
+  return { parse, href, isDocument } as unknown as Routes<RouteOf<D>>;
+}

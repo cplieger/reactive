@@ -10,7 +10,7 @@ const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
 
 // Every exported subpath. None touches the DOM or installs a listener at
 // import, so an effect-only import of any of them bundles to nothing.
-const PURE = ["", "/signal", "/dom", "/fetch", "/actions", "/actions/testing"];
+const PURE = ["", "/signal", "/dom", "/fetch", "/actions", "/actions/testing", "/router"];
 
 type Bundle = (entry: string) => Promise<string>;
 
