@@ -109,8 +109,8 @@ const given = (keys: readonly string[]): readonly string[] => Object.freeze([...
 
 /** Every lifecycle callback (mount, update, onRemove) reconcile has made, in order. */
 const calls: string[] = [];
-/** The element mount last returned for each key. */
-const mounted = new Map<string, Element>();
+/** What mount returned in the current pass, by key. */
+const mounts = new Map<string, Element[]>();
 
 const spec: ReconcileSpec<string> = {
   key: (k) => k,
@@ -120,7 +120,7 @@ const spec: ReconcileSpec<string> = {
     const button = document.createElement("button");
     button.textContent = k;
     li.append(button);
-    mounted.set(k, li);
+    mounts.set(k, [...(mounts.get(k) ?? []), li]);
     return li;
   },
   update: (_el, k) => {
@@ -131,67 +131,102 @@ const spec: ReconcileSpec<string> = {
   },
 };
 
-/** The list on screen: `list` is the only child of `host`, which is in the body,
+/** The list on screen: `list` is the only child of `host`, which is in `body`,
  *  and `foot` is the element without a key after the rows, if any. */
 interface Shown {
+  readonly body: HTMLElement;
   readonly host: HTMLDivElement;
   readonly list: HTMLUListElement;
   readonly foot: Element | null;
 }
 
-const keysOf = (list: HTMLElement): (string | null)[] =>
-  [...list.children].map((el) => el.getAttribute(KEY_ATTR));
-
-/** Asserts the list is still on screen and holds, in order, the element mount
- *  returned for each of `keys` showing its key, then the foot. */
-const expectRows = ({ host, list, foot }: Shown, keys: readonly string[]): void => {
-  expect(
-    host.parentNode === document.body && list.parentNode === host && host.childElementCount === 1,
-    "the list is the only child of its host, in the body",
-  ).toBe(true);
-  expect(keysOf(list)).toEqual([...keys, ...(foot === null ? [] : [null])]);
-  expect(foot === null || list.lastElementChild === foot).toBe(true);
-  const wrong = keys.filter(
-    (k, i) =>
-      list.children[i] !== mounted.get(k) ||
-      list.children[i]?.querySelector("button")?.textContent !== k,
-  );
-  expect(wrong).toEqual([]);
+/** Records every change to the document, so a node that leaves and comes back
+ *  still shows. */
+const watch = (): MutationObserver => {
+  const seen = new MutationObserver(() => undefined);
+  seen.observe(document, { childList: true, attributes: true, characterData: true, subtree: true });
+  return seen;
 };
 
-/** Asserts each row of `now` that `was` held is the element `rows` had at its
- *  position in `was`. */
-const expectKept = (
-  list: HTMLElement,
+const isRow = (n: Node): boolean =>
+  n.nodeType === Node.ELEMENT_NODE && (n as Element).hasAttribute(KEY_ATTR);
+
+const label = (n: Node | undefined): string =>
+  n === undefined ? "nothing" : `${n.nodeName} ${n.textContent ?? ""}`;
+
+/** Asserts the body is the one the case began with and holds the host, whose
+ *  only child node is the list, whose child nodes are a row per key, then the
+ *  foot. A key `was` held is the element `rows` had at its position in `was`;
+ *  any other is the one element mount returned for it this pass. */
+const expectRows = (
+  { body, host, list, foot }: Shown,
+  keys: readonly string[],
   was: readonly string[],
   rows: readonly Element[],
-  now: readonly string[],
 ): void => {
-  const replaced = now.filter(
-    (k, i) => was.includes(k) && list.children[i] !== rows[was.indexOf(k)],
+  expect(
+    document.body === body && host.parentNode === body && host.childNodes.length === 1,
+    "the host is in the body the case began with",
+  ).toBe(true);
+  expect(host.firstChild === list, "the list is the host's only child node").toBe(true);
+  const fresh = keys.filter((k) => !was.includes(k));
+  expect([...mounts].map(([k, els]) => `${k} x${String(els.length)}`).sort()).toEqual(
+    fresh.map((k) => `${k} x1`).sort(),
   );
-  expect(replaced).toEqual([]);
+  const want: (Node | undefined)[] = keys.map((k) =>
+    was.includes(k) ? rows[was.indexOf(k)] : mounts.get(k)?.[0],
+  );
+  if (foot !== null) {
+    want.push(foot);
+  }
+  const nodes = [...list.childNodes];
+  const wrong = [...Array(Math.max(nodes.length, want.length)).keys()].filter(
+    (i) => nodes[i] !== want[i],
+  );
+  expect(wrong.map((i) => `${String(i)}: ${label(nodes[i])}, not ${label(want[i])}`)).toEqual([]);
+};
+
+/** Runs one pass from `was`, whose rows are `rows`, to `keys`, asserts the only
+ *  changes were rows placed in or taken from the list and that it shows `keys`,
+ *  and returns the pass's records. */
+const pass = (
+  shown: Shown,
+  was: readonly string[],
+  rows: readonly Element[],
+  keys: readonly string[],
+): MutationRecord[] => {
+  mounts.clear();
+  const seen = watch();
+  reconcile(shown.list, given(keys), spec);
+  const records = seen.takeRecords();
+  seen.disconnect();
+  const stray = records.filter(
+    (r) =>
+      r.type !== "childList" ||
+      r.target !== shown.list ||
+      ![...r.addedNodes, ...r.removedNodes].every(isRow),
+  );
+  expect(stray.map((r) => `${r.type} on ${label(r.target)}`)).toEqual([]);
+  expectRows(shown, keys, was, rows);
+  return records;
 };
 
 /** Runs the passes before the last: `from`, then the foot, then `via`. */
 const build = (c: Case): Shown => {
+  const body = document.body;
   const host = document.createElement("div");
   const list = document.createElement("ul");
   host.append(list);
-  document.body.append(host);
-  reconcile(list, given(c.from), spec);
-  expectRows({ host, list, foot: null }, c.from);
-  let foot: Element | null = null;
+  body.append(host);
+  let shown: Shown = { body, host, list, foot: null };
+  pass(shown, [], [], c.from);
   if (c.foot === true) {
-    foot = document.createElement("li");
+    const foot = document.createElement("li");
     list.append(foot);
+    shown = { ...shown, foot };
   }
-  const shown = { host, list, foot };
   if (c.via !== undefined) {
-    const rows = [...list.children];
-    reconcile(list, given(c.via), spec);
-    expectRows(shown, c.via);
-    expectKept(list, c.from, rows, c.via);
+    pass(shown, c.from, [...list.children], c.via);
   }
   return shown;
 };
@@ -202,15 +237,9 @@ const rejects = (c: Case): void => {
   const { list } = shown;
   const was = c.via ?? c.from;
   const rows = [...list.children];
-  // The body, so the host leaving shows even when it comes back.
-  const seen = new MutationObserver(() => undefined);
-  seen.observe(document.body, {
-    childList: true,
-    attributes: true,
-    characterData: true,
-    subtree: true,
-  });
+  mounts.clear();
   calls.length = 0;
+  const seen = watch();
 
   expect(() => {
     reconcile(list, given(c.to), spec);
@@ -219,15 +248,11 @@ const rejects = (c: Case): void => {
   seen.disconnect();
 
   expect(calls).toEqual([]);
-  expectRows(shown, was);
-  expect(rows.filter((el, i) => list.children[i] !== el)).toEqual([]);
+  expectRows(shown, was, was, rows);
 
   // reconcile keeps where an emptied list ended between passes, so the
   // next valid pass shows whether the rejection changed it.
-  const next = [...new Set(c.to)];
-  reconcile(list, given(next), spec);
-  expectRows(shown, next);
-  expectKept(list, was, rows, next);
+  pass(shown, was, rows, [...new Set(c.to)]);
 };
 
 /** Runs `c`, whose last pass succeeds. */
@@ -241,19 +266,8 @@ const keeps = (c: Case): void => {
   expect(c.focus === undefined || button !== null, `a button in row ${c.focus ?? ""}`).toBe(true);
   button?.focus();
   expect(document.activeElement).toBe(button ?? document.body);
-  const seen = new MutationObserver(() => undefined);
-  seen.observe(document.body, { childList: true, subtree: true });
 
-  reconcile(list, given(c.to), spec);
-  const records = seen.takeRecords();
-  seen.disconnect();
-
-  // Only the list's children may change: a record on the body or the host is
-  // the host or the list leaving, even when it comes back.
-  expect(records.filter((r) => r.target !== list).map((r) => r.target.nodeName)).toEqual([]);
-  const removed = records.flatMap((r) => [...r.removedNodes]);
-  expectRows(shown, c.to);
-  expectKept(list, was, rows, c.to);
+  const removed = pass(shown, was, rows, c.to).flatMap((r) => [...r.removedNodes]);
   const retained = new Set(c.to.filter((k) => was.includes(k)).map((k) => rows[was.indexOf(k)]));
   expect(removed.filter((n) => retained.has(n as Element))).toHaveLength(c.moves ?? 0);
   expect(held !== undefined && removed.includes(held)).toBe(false);
@@ -263,7 +277,6 @@ const keeps = (c: Case): void => {
 
 afterEach(() => {
   document.body.replaceChildren();
-  mounted.clear();
 });
 
 describe("reconcile: the shared reorder cases", () => {
@@ -286,6 +299,11 @@ describe("reconcile: the shared reorder cases", () => {
   // The shared cases' passes between empty the list, so none keeps a row through one.
   it("a row kept through a shorter pass between is the same element", () => {
     keeps({ name: "", from: ["a", "b"], via: ["b"], to: ["b"] });
+  });
+
+  // Nor does one bring back a key a pass between removed.
+  it("a row removed by a pass between is mounted again when it comes back", () => {
+    keeps({ name: "", from: ["a"], via: [], to: ["a"] });
   });
 
   // After the cases, so a fail-fast run still runs every valid case first.
