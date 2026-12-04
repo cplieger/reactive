@@ -1,4 +1,6 @@
-import { defineAction } from "./define.js";
+import { boundTo, callerField } from "../field.js";
+
+import { createAction } from "./define.js";
 import { ActionError } from "./error.js";
 import type { Action, ActionContext, ActionDefinition } from "./types.js";
 
@@ -51,21 +53,26 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
   ActionDefinition<TArgs, void, TOp>,
   "run"
 > {
-  /** Build the command for this dispatch. Re-evaluated per-dispatch. */
+  /** Build the command for this dispatch; called with the definition as `this`. */
   command: (args: TArgs) => TransportCommand;
 }
 
 /** Build an Action from a transport command descriptor. The generated
  *  `run()` calls the configured send function and throws {@link ActionError}
- *  on `!ok`, so the dispatcher's error branch fires consistently. */
+ *  on `!ok`, so the dispatcher's error branch fires consistently. `command`
+ *  is read once, here, and every hook is called with `def` as `this`. Throws
+ *  a TypeError when `def` has no `command` function. */
 export function transportAction<TArgs, TOp = unknown>(
   def: TransportActionDefinition<TArgs, TOp>,
 ): Action<TArgs, void> {
-  const { command, ...rest } = def;
+  const command = boundTo(callerField(def, "command"), def);
+  if (typeof command !== "function") {
+    throw new TypeError(`[actions] transportAction "${def.name}" needs a command function`);
+  }
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
-  return defineAction<TArgs, void, TOp>({
-    ...(rest as Omit<ActionDefinition<TArgs, void, TOp>, "run">),
-    run: async (args: TArgs, signal: AbortSignal, ctx?: ActionContext) => {
+  return createAction<TArgs, void, TOp>(
+    def,
+    async (args: TArgs, signal: AbortSignal, ctx?: ActionContext) => {
       if (_send === undefined) {
         throw new ActionError("Transport not configured. Call configureTransport() at boot.", {
           code: "transport_not_configured",
@@ -92,13 +99,12 @@ export function transportAction<TArgs, TOp = unknown>(
         if (r.code === "network") {
           throw new ActionError(r.error ?? "network error", { status: r.status, code: "network" });
         }
-        const errOpts: { status: number; code?: string } = { status: r.status };
-        if (r.code !== undefined) {
-          errOpts.code = r.code;
-        }
-        throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, errOpts);
+        throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, {
+          status: r.status,
+          ...(r.code !== undefined && { code: r.code }),
+        });
       }
       return undefined;
     },
-  });
+  );
 }

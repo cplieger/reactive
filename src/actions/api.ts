@@ -2,11 +2,11 @@
 // instances-only), fully isolated from any instance a consuming app builds,
 // and maps fetch's ApiResult envelope onto ActionError.
 
-import { callerField } from "../field.js";
+import { boundTo, callerField, callerFields } from "../field.js";
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
-import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
+import type { ApiErr, RedirectMode, RequestOptions } from "../fetch/types.js";
 
 import { createAction, IDEMPOTENCY_HEADER } from "./define.js";
 import { ActionError } from "./error.js";
@@ -65,34 +65,39 @@ function layerFor(ctx: ActionContext | undefined): ApiLayer {
   return (ctx === undefined ? undefined : dispatchLayers.get(ctx)) ?? apiLayer;
 }
 
+const CONFIG_LIST = [
+  "baseUrl",
+  "credentials",
+  "redirect",
+  "fetchFn",
+  "prepareHeaders",
+] as const satisfies readonly (keyof ApiConfig)[];
+
+// Every ApiConfig key; its type is never, failing tsc, if one is missing.
+const CONFIG_KEYS: [Exclude<keyof ApiConfig, (typeof CONFIG_LIST)[number]>] extends [never]
+  ? typeof CONFIG_LIST
+  : never = CONFIG_LIST;
+
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
  *  once at app boot; a later call replaces the whole previous config for
  *  dispatches made after it. A dispatch keeps the config in force when
- *  `dispatch()` was called, across its queue, callbacks and retries. Throws
- *  a `TypeError` on a `redirect` other than `"follow"` or `"error"`, keeping
- *  the previous config. */
+ *  `dispatch()` was called, across its queue, callbacks and retries. Each
+ *  setting is read once, here, as `createFetch` reads its config, and
+ *  `prepareHeaders` is called with `config` as `this`. Throws a `TypeError`,
+ *  keeping the previous config, when `config` is not an object or its
+ *  `redirect` is other than `"follow"` or `"error"`; `{}` is the empty config. */
 export function configureApi(config: ApiConfig): void {
-  // Each setting is read once: a getter can answer differently on a second read.
-  const baseUrl = callerField(config, "baseUrl");
-  const credentials = callerField(config, "credentials");
-  const redirect = callerField(config, "redirect");
-  const fetchFn = callerField(config, "fetchFn");
-  const prepareHeaders = callerField(config, "prepareHeaders");
-  const fetchConfig = Object.create(null) as FetchConfig;
-  if (baseUrl !== undefined) {
-    fetchConfig.baseUrl = baseUrl;
+  // Checked by hand: callerFields reads null as {}, which would install the
+  // default layer and drop a redirect mode the previous config set.
+  if (typeof config !== "object" || (config as ApiConfig | null) === null) {
+    throw new TypeError("configureApi takes a config object");
   }
-  if (credentials !== undefined) {
-    fetchConfig.credentials = credentials;
-  }
-  if (redirect !== undefined) {
-    fetchConfig.redirect = redirect;
-  }
-  if (fetchFn !== undefined) {
-    fetchConfig.fetchFn = fetchFn;
-  }
+  const { prepareHeaders, ...fetchConfig } = callerFields(config, CONFIG_KEYS);
   // Fetch instances are immutable; replace-not-merge needs a fresh one.
-  apiLayer = { fetch: createFetch(fetchConfig), prepareHeaders };
+  apiLayer = {
+    fetch: createFetch(fetchConfig),
+    prepareHeaders: boundTo(prepareHeaders, config),
+  };
 }
 
 /** Reset API config. @internal Test-only. */
@@ -136,6 +141,7 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
   ActionDefinition<TArgs, TResult, TOp>,
   "run"
 > {
+  /** Builds each dispatch's request; called with the definition as `this`. */
   request: (args: TArgs) => RequestSpec;
 
   /** Decode / validate a 2xx response body. Receives the raw decoded body
@@ -160,24 +166,26 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
 }
 
 /**
- * Build an Action from an HTTP request descriptor.
- * Wraps `defineAction` with a generated `run()` that dispatches the
- * {@link RequestSpec} through the {@link ApiConfig} layer configured with
- * {@link configureApi} (backed by an isolated `@cplieger/reactive/fetch` instance).
+ * Build an Action that sends `def.request`'s {@link RequestSpec} through the
+ * layer {@link configureApi} set (an isolated `@cplieger/reactive/fetch`
+ * instance). `request`, `decode` and `decodeError` are read once, here, and
+ * every hook is called with `def` as `this`. Throws a TypeError when `def`
+ * has no `request` function.
  */
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
-  const { request, decode: _decode, decodeError: _decodeError, ...rest } = def;
-  const decode = callerField(def, "decode");
-  const decodeError = callerField(def, "decodeError");
+  const request = boundTo(callerField(def, "request"), def);
+  if (typeof request !== "function") {
+    throw new TypeError(`[actions] apiAction "${def.name}" needs a request function`);
+  }
+  const decode = boundTo(callerField(def, "decode"), def);
+  const decodeError = boundTo(callerField(def, "decodeError"), def);
   return createAction<TArgs, TResult, TOp>(
-    {
-      ...rest,
-      run: async (args, signal, ctx) => {
-        const spec = request(args);
-        return executeRequest<TResult>(layerFor(ctx), spec, signal, ctx, decode, decodeError);
-      },
+    def,
+    async (args, signal, ctx) => {
+      const spec = request(args);
+      return executeRequest<TResult>(layerFor(ctx), spec, signal, ctx, decode, decodeError);
     },
     // Taken when dispatch() is called, before any callback or scope queue, so
     // a configureApi call after it cannot change how this dispatch is sent.
@@ -203,6 +211,12 @@ async function executeRequest<T>(
 ): Promise<T> {
   const body = spec.method === "GET" ? undefined : callerField(spec, "body");
   const rawBody = spec.method === "GET" ? undefined : callerField(spec, "rawBody");
+  if (body !== undefined && rawBody !== undefined) {
+    throw new ActionError("body and rawBody are mutually exclusive", { code: "invalid" });
+  }
+  // Encoded here and sent as a raw body, so the fetch layer adds no
+  // Content-Type after prepareHeaders and the hook's headers are final.
+  const encoded = body == null ? undefined : encodeJson(body);
   const specHeaders = callerField(spec, "headers");
   // Content-Type is set before prepareHeaders so the hook can see/override it.
   const headers = new Headers();
@@ -220,7 +234,6 @@ async function executeRequest<T>(
   // A returned Headers wins (RTK convention); a throw here propagates before
   // fetch is ever called.
   let effectiveHeaders = headers;
-  // Called as a plain function: the hook's `this` is undefined, never the layer.
   const { prepareHeaders } = layer;
   if (prepareHeaders !== undefined) {
     const prepared = await prepareHeaders(headers, { spec });
@@ -235,11 +248,9 @@ async function executeRequest<T>(
   opts.signal = signal;
   opts.timeoutMs = API_TIMEOUT_MS;
   opts.headers = effectiveHeaders;
-  if (rawBody !== undefined) {
-    // Sent as-is: no JSON encoding, no automatic Content-Type.
-    opts.rawBody = rawBody;
-  } else if (body !== undefined) {
-    opts.body = body;
+  const sent = rawBody ?? encoded;
+  if (sent !== undefined) {
+    opts.rawBody = sent;
   }
 
   const result = await layer.fetch.requestRaw<T>(spec.method, spec.path, opts);
@@ -310,9 +321,20 @@ function actionErrorFromApiErr(err: ApiErr): ActionError {
     }
     return new ActionError(error, { status: 0, code: "network" });
   }
-  const opts: { status: number; code?: string } = { status };
-  if (code !== undefined) {
-    opts.code = code;
+  // A spread defines `code` as an own field, where an assignment could meet a
+  // polluted Object.prototype setter.
+  return new ActionError(error, { status, ...(code !== undefined && { code }) });
+}
+
+/** `body` as JSON, or an `invalid` ActionError when it has no JSON form. */
+function encodeJson(body: unknown): string {
+  try {
+    const encoded = JSON.stringify(body) as string | undefined;
+    if (encoded !== undefined) {
+      return encoded;
+    }
+  } catch (e) {
+    throw new ActionError("request body is not JSON-encodable", { code: "invalid", cause: e });
   }
-  return new ActionError(error, opts);
+  throw new ActionError("request body is not JSON-encodable", { code: "invalid" });
 }

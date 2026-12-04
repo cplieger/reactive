@@ -6,14 +6,28 @@ import type { FetchConfig, RedirectMode, RequestOptions } from "./types.js";
 
 // vitest.config.ts's redirect fixture: /__redirect/from/<id> answers 307 to
 // /__redirect/to/<id>, which echoes its hit counts and the method and body it
-// received; /__redirect/hits/<id> reports the counts and forgets the id.
+// received; /__redirect/hits/<id> reports the counts and what each from hit
+// was sent, then forgets the id.
 // afterEach reads every id a test allocated, so none is left behind when the
 // test reads its result from the echo or fails before its own read.
+interface Sent {
+  method: string;
+  body: string;
+}
+
 interface Hits {
   from: number;
   to: number;
   method?: string;
   body?: string;
+  sent?: Sent[];
+}
+
+const PASSWORD = '{"password":"x"}';
+
+/** The hits of a write refused at its origin, which received `method` and the password body. */
+function refusedAt(method = "POST"): Hits {
+  return { from: 1, to: 0, sent: [{ method, body: PASSWORD }] };
 }
 
 const FOLLOWED = { from: 1, to: 1, method: "POST", body: '{"password":"x"}' };
@@ -45,7 +59,7 @@ describe("request redirect mode", () => {
       redirect: "error",
     });
     expect(res).toEqual(REFUSED);
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
   });
 
   it("applies the instance's redirect mode to every request", async () => {
@@ -54,7 +68,7 @@ describe("request redirect mode", () => {
       body: { password: "x" },
     });
     expect(res).toEqual(REFUSED);
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
   });
 
   it("lets a per-request redirect mode override the instance's", async () => {
@@ -73,7 +87,7 @@ describe("request redirect mode", () => {
       redirect: "error",
     });
     expect(res).toEqual(REFUSED);
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
   });
 
   it('returns a direct 200 under redirect: "error" with its decoded body', async () => {
@@ -147,7 +161,7 @@ describe("request redirect mode", () => {
       redirect: "error",
     });
     expect(res).toEqual(REFUSED);
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
   });
 
   it("refuses a mode other than follow or error from JavaScript, before sending", async () => {
@@ -174,7 +188,7 @@ describe("request redirect mode", () => {
       body: { password: "x" },
     });
     expect(fromClass).toEqual(REFUSED);
-    expect(await inherited.hits()).toEqual({ from: 1, to: 0 });
+    expect(await inherited.hits()).toEqual(refusedAt());
 
     let reads = 0;
     const changing = {
@@ -185,21 +199,25 @@ describe("request redirect mode", () => {
     const r = route();
     const res = await createFetch(changing).requestRaw("POST", r.from, { body: { password: "x" } });
     expect(res).toEqual(REFUSED);
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
   });
 
   it("keeps an inherited or changing per-request redirect mode through the verb helpers", async () => {
     const inheriting = (): RequestOptions => Object.create({ redirect: "error" }) as RequestOptions;
     const api = createFetch();
-    const writes = [api.apiPostRaw, api.apiPutRaw, api.apiPatchRaw];
-    for (const write of writes) {
+    const writes = [
+      ["POST", api.apiPostRaw],
+      ["PUT", api.apiPutRaw],
+      ["PATCH", api.apiPatchRaw],
+    ] as const;
+    for (const [method, write] of writes) {
       const r = route();
       expect(await write(r.from, { password: "x" }, inheriting())).toEqual(REFUSED);
-      expect(await r.hits()).toEqual({ from: 1, to: 0 });
+      expect(await r.hits()).toEqual(refusedAt(method));
     }
     const r = route();
     expect(await api.apiPost(r.from, { password: "x" }, inheriting())).toBeNull();
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
 
     let reads = 0;
     const changing = {
@@ -209,7 +227,7 @@ describe("request redirect mode", () => {
     };
     const c = route();
     expect(await api.apiPostRaw(c.from, { password: "x" }, changing)).toEqual(REFUSED);
-    expect(await c.hits()).toEqual({ from: 1, to: 0 });
+    expect(await c.hits()).toEqual(refusedAt());
   });
 });
 
@@ -234,35 +252,46 @@ describe("redirect mode reads and helper options", () => {
     const r = route();
     const api = createFetch(c.opts as FetchConfig);
     expect(await api.requestRaw("POST", r.from, { body })).toEqual(REFUSED);
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
     expect(c.reads()).toBe(1);
   });
 
   const writes: [
     string,
+    string,
     (api: FetchInstance, p: string, o: RequestOptions) => Promise<unknown>,
     unknown,
   ][] = [
-    ["request", (api, p, o) => api.request("POST", p, Object.assign(o, { body })), null],
-    ["requestRaw", (api, p, o) => api.requestRaw("POST", p, Object.assign(o, { body })), REFUSED],
-    ["apiPostRaw", (api, p, o) => api.apiPostRaw(p, body, o), REFUSED],
-    ["apiPutRaw", (api, p, o) => api.apiPutRaw(p, body, o), REFUSED],
-    ["apiPatchRaw", (api, p, o) => api.apiPatchRaw(p, body, o), REFUSED],
-    ["apiDeleteRaw", (api, p, o) => api.apiDeleteRaw(p, Object.assign(o, { body })), REFUSED],
-    ["apiPost", (api, p, o) => api.apiPost(p, body, o), null],
-    ["apiPut", (api, p, o) => api.apiPut(p, body, o), null],
-    ["apiPatch", (api, p, o) => api.apiPatch(p, body, o), null],
-    ["apiDelete", (api, p, o) => api.apiDelete(p, Object.assign(o, { body })), null],
-    ["apiPostTyped", (api, p, o) => api.apiPostTyped(p, body, same, o), null],
+    ["request", "POST", (api, p, o) => api.request("POST", p, Object.assign(o, { body })), null],
+    [
+      "requestRaw",
+      "POST",
+      (api, p, o) => api.requestRaw("POST", p, Object.assign(o, { body })),
+      REFUSED,
+    ],
+    ["apiPostRaw", "POST", (api, p, o) => api.apiPostRaw(p, body, o), REFUSED],
+    ["apiPutRaw", "PUT", (api, p, o) => api.apiPutRaw(p, body, o), REFUSED],
+    ["apiPatchRaw", "PATCH", (api, p, o) => api.apiPatchRaw(p, body, o), REFUSED],
+    [
+      "apiDeleteRaw",
+      "DELETE",
+      (api, p, o) => api.apiDeleteRaw(p, Object.assign(o, { body })),
+      REFUSED,
+    ],
+    ["apiPost", "POST", (api, p, o) => api.apiPost(p, body, o), null],
+    ["apiPut", "PUT", (api, p, o) => api.apiPut(p, body, o), null],
+    ["apiPatch", "PATCH", (api, p, o) => api.apiPatch(p, body, o), null],
+    ["apiDelete", "DELETE", (api, p, o) => api.apiDelete(p, Object.assign(o, { body })), null],
+    ["apiPostTyped", "POST", (api, p, o) => api.apiPostTyped(p, body, same, o), null],
   ];
 
   it.each(writes)(
-    "reads an inherited per-request redirect mode once through %s",
-    async (_name, write, refused) => {
+    "reads an inherited per-request redirect mode once through %s, sending %s and its body",
+    async (_name, method, write, refused) => {
       const c = counted("error");
       const r = route();
       expect(await write(createFetch(), r.from, c.opts)).toEqual(refused);
-      expect(await r.hits()).toEqual({ from: 1, to: 0 });
+      expect(await r.hits()).toEqual(refusedAt(method));
       expect(c.reads()).toBe(1);
     },
   );
@@ -278,11 +307,15 @@ describe("redirect mode reads and helper options", () => {
         },
       }) as RequestOptions;
     const invalid = { ok: false, status: 0, code: "invalid", error: "unreadable" };
+    const withBody = (): RequestOptions => Object.assign(throwing(), { body });
     const cases: [string, () => Promise<unknown>, unknown][] = [
+      ["request", () => api.request("POST", "/x", withBody()), null],
       ["requestRaw", () => api.requestRaw("POST", "/x", throwing()), invalid],
       ["apiPostRaw", () => api.apiPostRaw("/x", body, throwing()), invalid],
       ["apiPost", () => api.apiPost("/x", body, throwing()), null],
       ["apiPostTyped", () => api.apiPostTyped("/x", body, same, throwing()), null],
+      ["apiDelete", () => api.apiDelete("/x", withBody()), null],
+      ["apiDeleteRaw", () => api.apiDeleteRaw("/x", withBody()), invalid],
     ];
     for (const [i, [name, call, expected]] of cases.entries()) {
       expect(await call(), name).toEqual(expected);
@@ -407,7 +440,7 @@ describe("a polluted Object.prototype", () => {
     ]);
     expect(results).toEqual([REFUSED, null, null]);
     for (const r of [raw, plain, typed]) {
-      expect(await r.hits()).toEqual({ from: 1, to: 0 });
+      expect(await r.hits()).toEqual(refusedAt());
     }
   });
 
@@ -423,7 +456,7 @@ describe("a polluted Object.prototype", () => {
     ]);
     expect(results).toEqual([null, null, REFUSED]);
     for (const r of [plain, core, raw]) {
-      expect(await r.hits()).toEqual({ from: 1, to: 0 });
+      expect(await r.hits()).toEqual(refusedAt());
     }
   });
 
@@ -488,6 +521,6 @@ describe("a polluted Object.prototype", () => {
       createFetch().apiPostRaw(r.from, body, new Refusing() as RequestOptions),
     );
     expect(res).toEqual(REFUSED);
-    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(await r.hits()).toEqual(refusedAt());
   });
 });

@@ -227,26 +227,34 @@ export interface DispatchOptions<TArgs = unknown, TResult = unknown> {
 
 /** HTTP request descriptor used by apiAction(). GET is included for
  *  read actions that want notification/cancellation semantics. The redirect
- *  mode comes from configureApi; a `redirect` field here is ignored. */
+ *  mode comes from configureApi; a `redirect` field here is ignored. A write
+ *  carries `body` or `rawBody`, never both: a JavaScript caller passing both
+ *  fails the dispatch with code `"invalid"` before anything is sent. */
 export type RequestSpec =
   | {
       readonly method: "GET";
       readonly path: string;
       readonly headers?: Readonly<Record<string, string>>;
     }
-  | {
-      readonly method: "POST" | "PUT" | "PATCH" | "DELETE";
-      readonly path: string;
-      /** JSON-encoded request body. Mutually exclusive with `rawBody`. */
+  | (WriteRequest & {
+      /** JSON-encoded request body. */
       readonly body?: unknown;
+      readonly rawBody?: undefined;
+    })
+  | (WriteRequest & {
+      readonly body?: undefined;
       /** Pre-encoded request body, sent as-is with NO JSON encoding and NO
        *  automatic Content-Type — set the type via `headers` (e.g. a YAML
        *  document with `Content-Type: text/yaml`). The request() function is
-       *  the encoder seam: compute the encoded payload there per dispatch.
-       *  Mutually exclusive with `body`. */
+       *  the encoder seam: compute the encoded payload there per dispatch. */
       readonly rawBody?: BodyInit;
-      readonly headers?: Readonly<Record<string, string>>;
-    };
+    });
+
+interface WriteRequest {
+  readonly method: "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly path: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}
 
 /** Subscriber callback for the registry. Fires once per state
  *  transition (pending -> success/error/cancelled). */

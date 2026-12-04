@@ -1,4 +1,4 @@
-import { callerField } from "../field.js";
+import { boundTo, callerFields } from "../field.js";
 import { isRedirectMode, makeRequest, makeRequestRaw, redirectModeError } from "./request.js";
 import type { RequestCore, RequestRawCore } from "./request.js";
 import { makeVerbs } from "./verbs.js";
@@ -14,39 +14,51 @@ export interface FetchInstance extends FetchVerbs {
   request: RequestFn;
 }
 
-/**
- * Create an isolated fetch instance. `config`'s own enumerable settings are
- * copied onto a frozen prototype-free object, so a changed backend is a new
- * instance; read a token inside `prepareHeaders`. `maxResponseBytes` and
- * `redirect` are read once, inherited or not, unless `Object.prototype`
- * supplies them; a `NaN` or negative cap, or a `redirect` other than
- * `"follow"` or `"error"`, throws a `TypeError`.
- */
+const CONFIG_LIST = [
+  "baseUrl",
+  "credentials",
+  "redirect",
+  "fetchFn",
+  "prepareHeaders",
+  "maxResponseBytes",
+  "onError",
+] as const satisfies readonly (keyof FetchConfig)[];
+
+// Every FetchConfig key; its type is never, failing tsc, if one is missing.
+const CONFIG_KEYS: [Exclude<keyof FetchConfig, (typeof CONFIG_LIST)[number]>] extends [never]
+  ? typeof CONFIG_LIST
+  : never = CONFIG_LIST;
+
+/** Create an isolated fetch instance. Each `FetchConfig` setting, own or
+ *  class-supplied, is read once here onto a frozen prototype-free object, so a
+ *  changed backend is a new instance; read a token inside `prepareHeaders`.
+ *  `Object.prototype` supplies none; `prepareHeaders` and `onError` run with
+ *  `config` as `this`. A non-object `config`, a `NaN` or negative
+ *  `maxResponseBytes`, or a `redirect` other than `"follow"` or `"error"`
+ *  throws a `TypeError`. */
 export function createFetch(config: FetchConfig = {}): FetchInstance {
-  // Each validated setting is read once and stored as read: a getter can
-  // answer differently on a second read.
-  const max = callerField(config, "maxResponseBytes");
-  const redirect = callerField(config, "redirect");
+  const given: unknown = config;
+  if (typeof given !== "object" || given === null) {
+    throw new TypeError(`createFetch: config must be an object, not ${String(given)}`);
+  }
+  const cfg = callerFields(config, CONFIG_KEYS);
+  const max = cfg.maxResponseBytes;
   if (max !== undefined && !(max >= 0)) {
     throw new TypeError(
       `createFetch: maxResponseBytes must be a byte count of 0 or more (or Infinity for no cap), not ${String(max)}`,
     );
   }
-  const mode: unknown = redirect;
+  const mode: unknown = cfg.redirect;
   if (mode !== undefined && !isRedirectMode(mode)) {
     throw new TypeError(`createFetch: ${redirectModeError(mode)}`);
   }
-  const cfg = Object.create(null) as Record<string, unknown>;
-  for (const key of Object.keys(config)) {
-    if (key !== "maxResponseBytes" && key !== "redirect") {
-      cfg[key] = (config as Record<string, unknown>)[key];
-    }
+  const prepareHeaders = boundTo(cfg.prepareHeaders, config);
+  if (prepareHeaders !== undefined) {
+    cfg.prepareHeaders = prepareHeaders;
   }
-  if (max !== undefined) {
-    cfg["maxResponseBytes"] = max;
-  }
-  if (redirect !== undefined) {
-    cfg["redirect"] = redirect;
+  const onError = boundTo(cfg.onError, config);
+  if (onError !== undefined) {
+    cfg.onError = onError;
   }
   Object.freeze(cfg);
   const rawCore = makeRequestRaw(cfg);

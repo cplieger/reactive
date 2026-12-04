@@ -1,4 +1,4 @@
-import { callerField } from "../field.js";
+import { callerFields } from "../field.js";
 import { createRoot } from "../signal/signal.js";
 
 import type { Action } from "./types.js";
@@ -36,8 +36,8 @@ interface DebounceOptions {
  *  window. Trailing edge by default (each call restarts the timer, last args
  *  win); `leading: true` fires the first call at once and holds the rest for
  *  one trailing fire. There is no `maxWait`: call `flush()` for a guaranteed
- *  fire. `cancel()` drops scheduled args only, never a dispatch already
- *  started. Disposing the owner it was created under cancels it for good. */
+ *  fire. `wait` and `leading` are read once, here. `cancel()` drops scheduled
+ *  args only, never a dispatch already started. Disposing the owner it was created under cancels it for good. */
 export function debouncedDispatch<TArgs, TResult>(
   action: Action<TArgs, TResult>,
   opts: DebounceOptions,
@@ -47,7 +47,9 @@ export function debouncedDispatch<TArgs, TResult>(
   let pending = false;
   let lastFiredAt = 0;
   let ended = false;
-  const leading = callerField(opts, "leading") === true;
+  const settings = callerFields(opts, ["wait", "leading"]);
+  const wait = settings.wait ?? 0;
+  const leading = settings.leading === true;
 
   const fn = ((args: TArgs): void => {
     if (ended) {
@@ -55,11 +57,11 @@ export function debouncedDispatch<TArgs, TResult>(
     }
     if (leading) {
       const now = Date.now();
-      if (now - lastFiredAt < opts.wait) {
+      if (now - lastFiredAt < wait) {
         lastArgs = args;
         pending = true;
         if (timer === undefined) {
-          const remaining = Math.max(0, opts.wait - (now - lastFiredAt));
+          const remaining = Math.max(0, wait - (now - lastFiredAt));
           timer = setTimeout(fireTrailing, remaining);
         }
         return;
@@ -77,7 +79,7 @@ export function debouncedDispatch<TArgs, TResult>(
       if (timer !== undefined) {
         clearTimeout(timer);
       }
-      timer = setTimeout(fireTrailing, opts.wait);
+      timer = setTimeout(fireTrailing, wait);
       return;
     }
     lastArgs = args;
@@ -93,7 +95,7 @@ export function debouncedDispatch<TArgs, TResult>(
       if (a !== NO_ARGS) {
         void action.dispatch(a);
       }
-    }, opts.wait);
+    }, wait);
   }) as DebouncedDispatch<TArgs>;
 
   function fireTrailing(): void {
@@ -103,7 +105,7 @@ export function debouncedDispatch<TArgs, TResult>(
     if (a !== NO_ARGS) {
       lastFiredAt = Date.now();
       pending = false;
-      timer = setTimeout(fireTrailing, opts.wait);
+      timer = setTimeout(fireTrailing, wait);
       void action.dispatch(a);
     } else {
       pending = false;

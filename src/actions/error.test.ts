@@ -307,19 +307,20 @@ describe("toActionError — AggregateError", () => {
 });
 
 describe("toActionError — snapshot shape", () => {
+  // The snapshot is a record on no prototype.
+  const bare = (fields: object): object => Object.assign(Object.create(null) as object, fields);
+
   it("snapshots an ActionError without inventing a cause key", () => {
     const err = new ActionError("conflict", { status: 409, code: "conflict" });
-    expect(toActionError(err)).toStrictEqual({
-      message: "conflict",
-      status: 409,
-      code: "conflict",
-    });
+    expect(toActionError(err)).toStrictEqual(
+      bare({ message: "conflict", status: 409, code: "conflict" }),
+    );
   });
 
   it("carries the cause through when the ActionError has one", () => {
     const inner = new Error("root");
     const err = new ActionError("wrapped", { cause: inner });
-    expect(toActionError(err)).toStrictEqual({ message: "wrapped", cause: inner });
+    expect(toActionError(err)).toStrictEqual(bare({ message: "wrapped", cause: inner }));
   });
 
   it("propagates a string code from a plain Error (e.g. a Node system error)", () => {

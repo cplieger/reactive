@@ -4,7 +4,7 @@ This page covers how to set up an instance and shape each request, for a develop
 
 ## Instance settings
 
-`createFetch(config?)` copies the settings and freezes them, so nothing changes them later. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
+`createFetch(config?)` reads each setting once and freezes the copy, so nothing changes them later. [Settings objects](security-model.md#settings-objects) says how a setting is read. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ To change a setting, create a new instance, for example `createFetch({ ...oldCon
 
 ## Headers per request
 
-`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
+`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent. `prepareHeaders` and `onError` are called with the object passed to `createFetch` as `this`, and a request's `decoder` with that request's options.
 
 The request timeout starts after the hook returns, so it does not bound the hook. A hook that can hang, such as a token refresh over the network, needs its own time limit.
 

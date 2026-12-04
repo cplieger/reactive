@@ -1,4 +1,4 @@
-import { callerField } from "../field.js";
+import { boundTo, callerField, callerFields } from "../field.js";
 import type { FetchConfig } from "./types.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
 import type {
@@ -75,9 +75,10 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
 
-/** Build an ApiErr, omitting optional fields when absent
- *  (exactOptionalPropertyTypes). `headers`/`body` are passed only where a real
- *  HTTP response exists, per the ApiErr contract. */
+/** Build an ApiErr on no prototype, omitting optional fields when absent
+ *  (exactOptionalPropertyTypes), so a polluted `Object.prototype` can neither
+ *  drop a field's write nor supply an absent one. `headers`/`body` are passed
+ *  only where a real HTTP response exists, per the ApiErr contract. */
 function makeErr(
   status: number,
   error: string,
@@ -86,7 +87,7 @@ function makeErr(
   headers?: Headers,
   body?: unknown,
 ): ApiErr {
-  const err: {
+  const err = Object.create(null) as {
     ok: false;
     status: number;
     error: string;
@@ -94,11 +95,10 @@ function makeErr(
     requestId?: string;
     headers?: Headers;
     body?: unknown;
-  } = {
-    ok: false,
-    status,
-    error,
   };
+  err.ok = false;
+  err.status = status;
+  err.error = error;
   if (code !== undefined) {
     err.code = code;
   }
@@ -347,25 +347,30 @@ const OPTION_KEYS: [Exclude<OptionKey, (typeof OPTION_LIST)[number]>] extends [n
   ? typeof OPTION_LIST
   : never = OPTION_LIST;
 
+/** The options a GET sends no body from, so it never reads them. */
+const BODY_KEYS: readonly OptionKey[] = ["body", "rawBody"];
+
 /**
- * A prototype-free copy of the caller's options with a helper's fields added;
- * `null` from JavaScript counts as absent. `signal` is the caller's signal as
- * already read. Each option is read once through {@link callerField}, so a
- * class getter still answers and `Object.prototype` supplies none.
+ * The caller's options as one prototype-free snapshot, with a helper's fields
+ * added; `null` from JavaScript counts as absent. `signal` is the caller's
+ * signal as already read. Each option is read once through
+ * {@link callerFields}, a GET's body fields not at all, and an options
+ * `decoder` is called with `opts` as `this`.
  */
 function withHelper<T>(
+  method: HttpMethod,
   opts: AnyRequestOptions<T> | null | undefined,
   helper: HelperFields<T> | undefined,
   signal: AbortSignal | undefined,
 ): AnyRequestOptions<T> {
-  const merged = Object.create(null) as Record<string, unknown>;
-  if (opts != null) {
-    for (const key of OPTION_KEYS) {
-      const value = callerField(opts, key);
-      if (value !== undefined) {
-        merged[key] = value;
-      }
-    }
+  const keys = method === "GET" ? OPTION_KEYS.filter((k) => !BODY_KEYS.includes(k)) : OPTION_KEYS;
+  const merged: Record<string, unknown> = callerFields(
+    opts as Record<OptionKey, unknown> | null | undefined,
+    keys,
+  );
+  const decoder = merged["decoder"];
+  if (opts != null && typeof decoder === "function") {
+    merged["decoder"] = boundTo(decoder as Decoder<T>, opts);
   }
   if (signal !== undefined) {
     merged["signal"] = signal;
@@ -399,7 +404,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
     try {
       // Read first: an aborted caller is "cancelled" even if a later getter throws.
       callerSignal = given == null ? undefined : callerField(given, "signal");
-      opts = withHelper(given, helper, callerSignal);
+      opts = withHelper(method, given, helper, callerSignal);
       const headers = new Headers();
       if (opts.rawBody !== undefined && opts.body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");

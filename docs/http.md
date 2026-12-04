@@ -22,7 +22,7 @@ configureApi({
 The options follow [RTK Query's `fetchBaseQuery`](https://redux.js.org/toolkit/rtk-query/api/fetchBaseQuery):
 
 - `baseUrl` goes before every `RequestSpec.path`.
-- `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received. It is called as a plain function, with `this` undefined. A dispatch calls the hook in force when `dispatch()` was called on every attempt, so a token it reads must be bound to the backend or session this configuration targets: when an app switches backends, give the new `configureApi` call a hook with its own token provider, never a shared `getToken()` the switch updates, or a retry in backoff sends the new token to the old backend.
+- `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received. It is called with the object passed to `configureApi` as `this`. A JSON body's `Content-Type` is set before the hook runs, so the headers it leaves or returns are the ones sent. A dispatch calls the hook in force when `dispatch()` was called on every attempt, so a token it reads must be bound to the backend or session this configuration targets: when an app switches backends, give the new `configureApi` call a hook with its own token provider, never a shared `getToken()` the switch updates, or a retry in backoff sends the new token to the old backend.
 - `credentials` is the `RequestInit.credentials` mode, for example `"include"` to send cookies.
 - `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored. Any other value makes `configureApi` throw a `TypeError` and keep the previous configuration.
 - `fetchFn` replaces `fetch`, for server-side rendering or tests.
@@ -66,7 +66,7 @@ const saveConfig = apiAction<string, unknown>({
 });
 ```
 
-`body` and `rawBody` are mutually exclusive. A `GET` request carries neither.
+`body` and `rawBody` are mutually exclusive: a spec with both fails the dispatch with the code `invalid` before `prepareHeaders` runs, and nothing is sent. A `GET` request carries neither.
 
 ## Decoding responses
 

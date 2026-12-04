@@ -1,5 +1,5 @@
 import { notifyError, notifySuccess } from "./notifier.js";
-import { toActionError } from "./error.js";
+import { toActionError, withCode } from "./error.js";
 import { record } from "./registry.js";
 import { sleep, waitForOnline, attachAttempts, readAttempts } from "./retry.js";
 import { _registerAction } from "./cleanup.js";
@@ -102,21 +102,23 @@ type InstanceFields = Omit<ActionInstanceFields, "name"> & { readonly error?: Ac
 export function defineAction<TArgs, TResult, TOp = unknown>(
   def: ActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
-  return createAction(def);
+  return createAction(def, (args, signal, ctx) => def.run(args, signal, ctx));
 }
 
 /** Binds a dispatch's context to state taken when `dispatch()` was called. */
 export type DispatchBinder = (ctx: ActionContext) => void;
 
 /**
- * `defineAction` with a hook for the action builders in this package:
- * `onDispatch` runs synchronously at the top of every `dispatch()`, before
- * any definition callback, and the binder it returns receives that
- * dispatch's context before the first attempt. A dispatch that joins another
- * or is cancelled first never calls its binder.
+ * `defineAction` with two seams for the action builders in this package:
+ * `run` performs each attempt, so a builder's own definition stays every
+ * hook's `this`. `onDispatch` runs synchronously at the top of every
+ * `dispatch()`, before any definition callback, and the binder it returns
+ * receives that dispatch's context before the first attempt. A dispatch that
+ * joins another or is cancelled first never calls its binder.
  */
 export function createAction<TArgs, TResult, TOp = unknown>(
-  def: ActionDefinition<TArgs, TResult, TOp>,
+  def: Omit<ActionDefinition<TArgs, TResult, TOp>, "run">,
+  run: ActionDefinition<TArgs, TResult, TOp>["run"],
   onDispatch?: () => DispatchBinder,
 ): Action<TArgs, TResult> {
   if (
@@ -578,7 +580,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       } catch (e) {
         const raw = toActionError(e);
         const err: ActionErrorLike =
-          raw.code !== undefined ? raw : { ...raw, code: "optimistic_failed" };
+          raw.code !== undefined ? raw : withCode(raw, "optimistic_failed");
         if (dedupeEntry !== null) {
           dedupeEntry.error = err;
         }
@@ -732,7 +734,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       }
       try {
         attempt++;
-        const result = await def.run(args, signal, ctx);
+        const result = await run(args, signal, ctx);
         return { result, attempts: attempt };
       } catch (e) {
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async

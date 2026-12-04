@@ -1,6 +1,6 @@
 # Base URLs and untrusted responses
 
-This page covers what the library guards against when a path or a response comes from someone else. It is for a developer who builds paths from user input or calls a server they do not control.
+This page covers what the library guards against when a path or a response comes from someone else, and how it reads the settings objects you pass it. It is for a developer who builds paths from user input or calls a server they do not control.
 
 ## Paths and base URLs
 
@@ -28,3 +28,14 @@ A 2xx body over the cap gives `code: "network"` with `status` 0. An error body o
 `ApiErr.error`, `ApiErr.code` and `ApiErr.body` come from the server on a non-2xx response. Validate `body` before you read a field, and render any text from it with `textContent`, never `innerHTML`.
 
 A server can send a `code` that matches one of the library's own, such as `timeout`. The library's codes carry `status` 0, except `decode`, which carries the 2xx status. A server's code always carries its non-2xx status. So check `status` before you act on `code`.
+
+## Settings objects
+
+The library trusts the code that calls it and the page's own JavaScript realm. Each public entry point, such as `createFetch`, a request helper, `configureApi`, `apiAction`, `transportAction` or `debouncedDispatch`, reads each setting it knows once, when it is called, and never reads your object again:
+
+- A setting can be an own property or come from a class. A getter on a class prototype runs once, with your object as `this`.
+- A setting found only on `Object.prototype` is ignored, so a polluted `Object.prototype` cannot change a request's `redirect`, its `baseUrl` or its headers. A property the entry point does not know, symbols included, is never read.
+- Your hooks keep their receiver: `prepareHeaders`, `onError`, a `decoder`, and an action definition's `request`, `decode`, `decodeError`, `run` and lifecycle functions are called with the object that supplied them as `this`.
+- The error records the library builds, such as an `ApiErr`, have no prototype, so an inherited `code` cannot replace the one it set.
+
+The library does not defend against an object built to deceive it. An object from another realm, such as a same-origin iframe, inherits from that realm's `Object.prototype`, which the library cannot tell from a class, and a `Headers` object from another realm is not read as `Headers`. A `Proxy`, a getter that deletes or changes other settings, or a getter that returns a different value each time it is read can make a request behave differently from what the object appears to say. Build settings in the page's own realm from plain objects or classes.

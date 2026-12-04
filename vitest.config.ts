@@ -50,8 +50,9 @@ function engines() {
 // forgets the id. /__redirect/origin names a second origin serving from, to
 // and follow/<id> (a CORS-allowed 307); every response there allows CORS
 // except from's 307, so the browser rejects it before redirect handling.
-// origins lists its from and follow hits. <id> is a UUID, anything else a 404;
-// MAX_IDS and MAX_ORIGINS cap what is kept.
+// sent lists the method and body of every from and follow hit on either
+// origin. <id> is a UUID, anything else a 404; MAX_IDS and MAX_SENT cap what
+// is kept.
 interface Received {
   method: string;
   body: string;
@@ -62,12 +63,12 @@ interface Hits {
   to: number;
   method?: string;
   body?: string;
-  origins?: Received[];
+  sent?: Received[];
 }
 
 const BODY_CAP = 4096;
 const MAX_IDS = 256;
-const MAX_ORIGINS = 16;
+const MAX_SENT = 16;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KINDS = { local: ["from", "to", "hits", "fail"], cross: ["from", "follow", "to"] };
 
@@ -145,14 +146,10 @@ function redirectFixture(): Plugin {
       res.setHeader("Location", `/__redirect/to/${id}`);
       res.end();
     };
-    if (!cross) {
-      redirect();
-      return;
-    }
     receive(req, (received) => {
-      count.origins ??= [];
-      if (count.origins.length < MAX_ORIGINS) {
-        count.origins.push(received);
+      count.sent ??= [];
+      if (count.sent.length < MAX_SENT) {
+        count.sent.push(received);
       }
       redirect();
     });
