@@ -4,23 +4,34 @@ import type {
   AnyRequestOptions,
   ApiErr,
   ApiResult,
+  Decoder,
   FailedRequest,
   HttpMethod,
   RedirectMode,
 } from "./types.js";
 
-/** The single implementation behind every `RequestRawFn` overload. */
+/** The fields a verb helper adds to its caller's options. */
+interface HelperFields<T> {
+  body?: unknown;
+  decoder?: Decoder<T>;
+}
+
+/** The single implementation behind every `RequestRawFn` overload and verb
+ *  helper. */
 export type RequestRawCore = <T>(
   method: HttpMethod,
   path: string,
-  opts?: AnyRequestOptions<T>,
+  opts?: AnyRequestOptions<T> | null,
+  helper?: HelperFields<T>,
 ) => Promise<ApiResult<T>>;
 
-/** The single implementation behind every `RequestFn` overload. */
+/** The single implementation behind every `RequestFn` overload and verb
+ *  helper. */
 export type RequestCore = <T>(
   method: HttpMethod,
   path: string,
-  opts?: AnyRequestOptions<T>,
+  opts?: AnyRequestOptions<T> | null,
+  helper?: HelperFields<T>,
 ) => Promise<T | null>;
 
 const JSON_CT = "application/json";
@@ -312,6 +323,30 @@ function notify(
 }
 
 /**
+ * The caller's options with a helper's fields added; `null` from JavaScript
+ * counts as absent. The redirect mode is read once and carried across,
+ * inherited or not: a spread copies only own properties, and a dropped
+ * `"error"` lets a write follow a redirect to its target.
+ */
+function withHelper<T>(
+  opts: AnyRequestOptions<T> | null | undefined,
+  helper: HelperFields<T> | undefined,
+): AnyRequestOptions<T> | undefined {
+  if (helper === undefined) {
+    return opts ?? undefined;
+  }
+  if (opts == null) {
+    return helper;
+  }
+  const { redirect, ...rest } = opts;
+  return {
+    ...rest,
+    ...helper,
+    ...(redirect !== undefined && { redirect }),
+  } as AnyRequestOptions<T>;
+}
+
+/**
  * Build the non-throwing request core bound to an immutable config, captured
  * once at instance construction ({@link createFetch}).
  */
@@ -319,8 +354,10 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
   const perform = async function perform<T>(
     method: HttpMethod,
     path: string,
-    opts?: AnyRequestOptions<T>,
+    given: AnyRequestOptions<T> | null | undefined,
+    helper: HelperFields<T> | undefined,
   ): Promise<ApiResult<T>> {
+    let opts: AnyRequestOptions<T> | undefined;
     let callerSignal: AbortSignal | undefined;
     let winner: () => AbortSource | undefined;
     let redirect: RedirectMode | undefined;
@@ -331,6 +368,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
     const init: RequestInit = { method };
     let url: string;
     try {
+      opts = withHelper(given, helper);
       callerSignal = opts?.signal;
       const headers = new Headers();
       if (opts?.rawBody !== undefined && opts.body != null) {
@@ -456,9 +494,10 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
   return async function requestRaw<T>(
     method: HttpMethod,
     path: string,
-    opts?: AnyRequestOptions<T>,
+    opts?: AnyRequestOptions<T> | null,
+    helper?: HelperFields<T>,
   ): Promise<ApiResult<T>> {
-    const result = await perform(method, path, opts);
+    const result = await perform(method, path, opts, helper);
     if (!result.ok && cfg.onError !== undefined) {
       notify(cfg.onError, result, { method, path });
     }
@@ -474,9 +513,10 @@ export function makeRequest(raw: RequestRawCore): RequestCore {
   return async function request<T>(
     method: HttpMethod,
     path: string,
-    opts?: AnyRequestOptions<T>,
+    opts?: AnyRequestOptions<T> | null,
+    helper?: HelperFields<T>,
   ): Promise<T | null> {
-    const result = await raw<T>(method, path, opts);
+    const result = await raw<T>(method, path, opts, helper);
     return result.ok && result.data !== undefined ? result.data : null;
   };
 }

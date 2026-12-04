@@ -28,7 +28,7 @@ export function registerCleanup(fn: () => void): () => void {
   return () => cleanupHooks.delete(fn);
 }
 
-function cancelAllPending(): void {
+function cancelTracked(): void {
   for (const action of trackedActions) {
     try {
       action.cancel();
@@ -36,6 +36,10 @@ function cancelAllPending(): void {
       console.error(`[actions] cancel for ${action.name} threw`, e);
     }
   }
+}
+
+function cancelAllPending(): void {
+  cancelTracked();
   for (const fn of [...cleanupHooks]) {
     try {
       fn();
@@ -53,6 +57,12 @@ function installBeforeunloadOnce(): void {
   if (typeof window !== "undefined") {
     window.addEventListener("beforeunload", cancelAllPending);
   }
+}
+
+/** Test-only: cancel every tracked action's dispatches, without running the
+ *  cleanup hooks, so none outlives the test that made it. */
+export function _cancelTrackedForTest(): void {
+  cancelTracked();
 }
 
 /** Test-only: clear both registries + uninstall the listener. */

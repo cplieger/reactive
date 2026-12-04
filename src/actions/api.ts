@@ -7,7 +7,7 @@ import type { FetchInstance } from "../fetch/instance.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
-import { defineAction, IDEMPOTENCY_HEADER } from "./define.js";
+import { createAction, IDEMPOTENCY_HEADER } from "./define.js";
 import { ActionError } from "./error.js";
 import type {
   Action,
@@ -54,14 +54,20 @@ interface ApiLayer {
 
 let apiLayer: ApiLayer = { fetch: createFetch(), prepareHeaders: undefined };
 
-// The layer each dispatch took on its first attempt, keyed by the dispatch's
-// context, which defineAction passes unchanged to every attempt.
-const dispatchLayers = new WeakMap<ActionContext, ApiLayer>();
+// The layer apiLayer held when each dispatch() was called, keyed by the
+// dispatch's context, which createAction passes unchanged to every attempt.
+let dispatchLayers = new WeakMap<ActionContext, ApiLayer>();
+
+// createAction binds every dispatch's context before its first attempt, so
+// the fallback serves only a run called outside a dispatch.
+function layerFor(ctx: ActionContext | undefined): ApiLayer {
+  return (ctx === undefined ? undefined : dispatchLayers.get(ctx)) ?? apiLayer;
+}
 
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
  *  once at app boot; a later call replaces the whole previous config for
- *  dispatches that start after it. A dispatch keeps the config it started
- *  with across its retries. Throws a `TypeError` on a `redirect` other than
+ *  dispatches made after it. A dispatch keeps the config in force when
+ *  `dispatch()` was called, across its queue, callbacks and retries. Throws a `TypeError` on a `redirect` other than
  *  `"follow"` or `"error"`, keeping the previous config. */
 export function configureApi(config: ApiConfig): void {
   // Each setting is read once: a getter can answer differently on a second read.
@@ -86,6 +92,7 @@ export function configureApi(config: ApiConfig): void {
 /** Reset API config. @internal Test-only. */
 export function _resetApiConfigForTest(): void {
   apiLayer = { fetch: createFetch(), prepareHeaders: undefined };
+  dispatchLayers = new WeakMap();
 }
 
 /** Context passed to the {@link ApiActionDefinition.decode} hook. */
@@ -156,23 +163,23 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
   const { request, decode, decodeError, ...rest } = def;
-  return defineAction<TArgs, TResult, TOp>({
-    ...rest,
-    run: async (args, signal, ctx) => {
-      // Taken before the first request callback, so a configureApi call
-      // during prepareHeaders or a retry backoff cannot change how this
-      // dispatch's request is sent.
-      let layer = ctx === undefined ? undefined : dispatchLayers.get(ctx);
-      if (layer === undefined) {
-        layer = apiLayer;
-        if (ctx !== undefined) {
-          dispatchLayers.set(ctx, layer);
-        }
-      }
-      const spec = request(args);
-      return executeRequest<TResult>(layer, spec, signal, ctx, decode, decodeError);
+  return createAction<TArgs, TResult, TOp>(
+    {
+      ...rest,
+      run: async (args, signal, ctx) => {
+        const spec = request(args);
+        return executeRequest<TResult>(layerFor(ctx), spec, signal, ctx, decode, decodeError);
+      },
     },
-  });
+    // Taken when dispatch() is called, before any callback or scope queue, so
+    // a configureApi call after it cannot change how this dispatch is sent.
+    () => {
+      const layer = apiLayer;
+      return (ctx) => {
+        dispatchLayers.set(ctx, layer);
+      };
+    },
+  );
 }
 
 async function executeRequest<T>(
@@ -202,8 +209,10 @@ async function executeRequest<T>(
   // A returned Headers wins (RTK convention); a throw here propagates before
   // fetch is ever called.
   let effectiveHeaders = headers;
-  if (layer.prepareHeaders !== undefined) {
-    const prepared = await layer.prepareHeaders(headers, { spec });
+  // Called as a plain function: the hook's `this` is undefined, never the layer.
+  const { prepareHeaders } = layer;
+  if (prepareHeaders !== undefined) {
+    const prepared = await prepareHeaders(headers, { spec });
     if (prepared !== undefined) {
       effectiveHeaders = prepared;
     }

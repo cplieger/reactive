@@ -1,11 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createFetch } from "./instance.js";
 import type { FetchConfig, RedirectMode, RequestOptions } from "./types.js";
 
 // vitest.config.ts's redirect fixture: /__redirect/from/<id> answers 307 to
 // /__redirect/to/<id>, which echoes its hit counts and the method and body it
-// received.
+// received; /__redirect/hits/<id> reports the counts and forgets the id.
+// afterEach reads every id a test allocated, so none is left behind when the
+// test reads its result from the echo or fails before its own read.
 interface Hits {
   from: number;
   to: number;
@@ -15,8 +17,15 @@ interface Hits {
 
 const FOLLOWED = { from: 1, to: 1, method: "POST", body: '{"password":"x"}' };
 
+const allocated: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(allocated.splice(0).map((id) => fetch(`/__redirect/hits/${id}`)));
+});
+
 function route(): { from: string; to: string; fail: string; hits: () => Promise<Hits> } {
   const id = crypto.randomUUID();
+  allocated.push(id);
   return {
     from: `/__redirect/from/${id}`,
     to: `/__redirect/to/${id}`,
@@ -200,5 +209,113 @@ describe("request redirect mode", () => {
     const c = route();
     expect(await api.apiPostRaw(c.from, { password: "x" }, changing)).toEqual(REFUSED);
     expect(await c.hits()).toEqual({ from: 1, to: 0 });
+  });
+});
+
+/** Options whose inherited `redirect` getter counts its reads. */
+function counted(mode: RedirectMode): { opts: RequestOptions; reads: () => number } {
+  let reads = 0;
+  const proto = {
+    get redirect(): RedirectMode {
+      reads++;
+      return mode;
+    },
+  };
+  return { opts: Object.create(proto) as RequestOptions, reads: () => reads };
+}
+
+type Write = (path: string, opts: RequestOptions) => Promise<unknown>;
+
+describe("redirect mode reads and helper options", () => {
+  const body = { password: "x" };
+  const same = (v: unknown): unknown => v;
+
+  it("reads an inherited instance redirect mode once", async () => {
+    const c = counted("error");
+    const r = route();
+    const api = createFetch(c.opts as FetchConfig);
+    expect(await api.requestRaw("POST", r.from, { body })).toEqual(REFUSED);
+    expect(await r.hits()).toEqual({ from: 1, to: 0 });
+    expect(c.reads()).toBe(1);
+  });
+
+  it("reads an inherited per-request redirect mode once at every write boundary", async () => {
+    const api = createFetch();
+    const cases: [string, Write, unknown][] = [
+      ["requestRaw", (p, o) => api.requestRaw("POST", p, Object.assign(o, { body })), REFUSED],
+      ["apiPostRaw", (p, o) => api.apiPostRaw(p, body, o), REFUSED],
+      ["apiPutRaw", (p, o) => api.apiPutRaw(p, body, o), REFUSED],
+      ["apiPatchRaw", (p, o) => api.apiPatchRaw(p, body, o), REFUSED],
+      ["apiPost", (p, o) => api.apiPost(p, body, o), null],
+      ["apiPut", (p, o) => api.apiPut(p, body, o), null],
+      ["apiPatch", (p, o) => api.apiPatch(p, body, o), null],
+      ["apiPostTyped", (p, o) => api.apiPostTyped(p, body, same, o), null],
+    ];
+    for (const [name, write, refused] of cases) {
+      const c = counted("error");
+      const r = route();
+      expect(await write(r.from, c.opts), name).toEqual(refused);
+      expect(await r.hits(), name).toEqual({ from: 1, to: 0 });
+      expect(c.reads(), name).toBe(1);
+    }
+  });
+
+  it("returns invalid, notifies once and sends nothing when reading redirect throws", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const onError = vi.fn();
+    const api = createFetch({ fetchFn, onError });
+    const throwing = (): RequestOptions =>
+      Object.create({
+        get redirect(): RedirectMode {
+          throw new Error("unreadable");
+        },
+      }) as RequestOptions;
+    const invalid = { ok: false, status: 0, code: "invalid", error: "unreadable" };
+    const cases: [string, () => Promise<unknown>, unknown][] = [
+      ["requestRaw", () => api.requestRaw("POST", "/x", throwing()), invalid],
+      ["apiPostRaw", () => api.apiPostRaw("/x", body, throwing()), invalid],
+      ["apiPost", () => api.apiPost("/x", body, throwing()), null],
+      ["apiPostTyped", () => api.apiPostTyped("/x", body, same, throwing()), null],
+    ];
+    for (const [i, [name, call, expected]] of cases.entries()) {
+      expect(await call(), name).toEqual(expected);
+      expect(onError, name).toHaveBeenCalledTimes(i + 1);
+      expect(onError.mock.calls[i]?.[0], name).toEqual(invalid);
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("treats null options from JavaScript as absent in every helper", async () => {
+    const fetchFn = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response('{"n":1}', { headers: { "Content-Type": "application/json" } })),
+    );
+    const api = createFetch({ fetchFn });
+    const none = null as unknown as RequestOptions;
+    const data = { n: 1 };
+    const plain: [string, () => Promise<unknown>][] = [
+      ["apiGet", () => api.apiGet("/x", none)],
+      ["apiDelete", () => api.apiDelete("/x", none)],
+      ["apiPost", () => api.apiPost("/x", body, none)],
+      ["apiPut", () => api.apiPut("/x", body, none)],
+      ["apiPatch", () => api.apiPatch("/x", body, none)],
+      ["apiGetTyped", () => api.apiGetTyped("/x", same, none)],
+      ["apiPostTyped", () => api.apiPostTyped("/x", body, same, none)],
+      ["request", () => api.request("POST", "/x", none)],
+    ];
+    for (const [name, call] of plain) {
+      expect(await call(), name).toEqual(data);
+    }
+    const raw: [string, () => Promise<unknown>][] = [
+      ["apiGetRaw", () => api.apiGetRaw("/x", none)],
+      ["apiDeleteRaw", () => api.apiDeleteRaw("/x", none)],
+      ["apiPostRaw", () => api.apiPostRaw("/x", body, none)],
+      ["apiPutRaw", () => api.apiPutRaw("/x", body, none)],
+      ["apiPatchRaw", () => api.apiPatchRaw("/x", body, none)],
+      ["requestRaw", () => api.requestRaw("POST", "/x", none)],
+    ];
+    for (const [name, call] of raw) {
+      expect(await call(), name).toMatchObject({ ok: true, status: 200, data });
+    }
+    expect(fetchFn.mock.calls[2]?.[1]?.body).toBe(JSON.stringify(body));
   });
 });

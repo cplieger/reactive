@@ -100,6 +100,40 @@ describe("resetActionFramework", () => {
     globalFetch.mockRestore();
   });
 
+  it("cancels a dispatch in retry backoff, so neither test's fetchFn sends its retry", async () => {
+    const before = vi.fn(() => Promise.reject(new TypeError("offline")));
+    const after = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
+    configureApi({ fetchFn: before as unknown as typeof fetch });
+    let backoff!: () => void;
+    const inBackoff = new Promise<void>((resolve) => {
+      backoff = resolve;
+    });
+    const a = apiAction<void, unknown>({
+      name: "reset.backoff",
+      networkMode: "always",
+      retryable: () => true,
+      retry: {
+        count: 1,
+        delay: () => {
+          backoff();
+          return 20;
+        },
+      },
+      error: false,
+      request: () => ({ method: "POST", path: "/items", body: {} }),
+    });
+    const { outcome } = a.dispatch(undefined);
+    await inBackoff;
+
+    resetActionFramework();
+    configureApi({ fetchFn: after as unknown as typeof fetch });
+
+    expect(await outcome).toEqual({ status: "cancelled" });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(before).toHaveBeenCalledTimes(1);
+    expect(after).not.toHaveBeenCalled();
+  });
+
   it("clears registered cleanup hooks", () => {
     const hook = vi.fn();
     registerCleanup(hook);

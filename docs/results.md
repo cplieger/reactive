@@ -30,7 +30,7 @@ This page lists what every request returns, for a developer writing the code tha
 | `decode` | the real 2xx status | The body was not JSON, or the decoder threw |
 | any other value | the real non-2xx status | The server sent it in the error body |
 
-A request is `invalid` when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too, and so is a `redirect` other than `"follow"` or `"error"`. If your signal was already aborted, a build failure is reported as `cancelled` instead.
+A request is `invalid` when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too, and so is a `redirect` other than `"follow"` or `"error"`, or an options object whose `redirect` throws when read. If your signal was already aborted, a build failure is reported as `cancelled` instead.
 
 A `decode` error message starts with `response not JSON:` or `response shape mismatch:`. On a decoder mismatch, `body` holds the parsed value the decoder refused.
 

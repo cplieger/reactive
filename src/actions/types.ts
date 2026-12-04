@@ -131,10 +131,13 @@ export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
    *  (success, error, or cancellation). Mirrors TanStack Query's onSettled. */
   onSettled?: (args: TArgs) => void;
 
-  /** Classify whether an error qualifies for retry. */
+  /** Classify whether an error qualifies for retry. Without it the action
+   *  never retries and its error notification has no retry button. */
   retryable?: (err: ActionErrorLike) => boolean;
 
-  /** Auto-retry transient failures before surfacing the error notification. */
+  /** Auto-retry transient failures before surfacing the error notification.
+   *  Without it the action makes one automatic attempt per dispatch; an
+   *  at-most-once server effect needs server-side deduplication. */
   retry?: RetryConfig;
 
   /** Auto-retry behavior when offline. Default `"online"`. */

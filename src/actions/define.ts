@@ -101,6 +101,23 @@ type InstanceFields = Omit<ActionInstanceFields, "name"> & { readonly error?: Ac
 export function defineAction<TArgs, TResult, TOp = unknown>(
   def: ActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
+  return createAction(def);
+}
+
+/** Binds a dispatch's context to state taken when `dispatch()` was called. */
+export type DispatchBinder = (ctx: ActionContext) => void;
+
+/**
+ * `defineAction` with a hook for the action builders in this package:
+ * `onDispatch` runs synchronously at the top of every `dispatch()`, before
+ * any definition callback, and the binder it returns receives that
+ * dispatch's context before the first attempt. A dispatch that joins another
+ * or is cancelled first never calls its binder.
+ */
+export function createAction<TArgs, TResult, TOp = unknown>(
+  def: ActionDefinition<TArgs, TResult, TOp>,
+  onDispatch?: () => DispatchBinder,
+): Action<TArgs, TResult> {
   if (def.sensitive === true && (def.retry !== undefined || def.retryable !== undefined)) {
     throw new TypeError(
       `[actions] "${def.name}" is sensitive, so it takes neither retry nor retryable: a retry button would hold its args`,
@@ -308,6 +325,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
     args: TArgs,
     opts: DispatchOptions<TArgs, TResult> = NO_OPTS,
   ): DispatchHandle<TResult> {
+    const bind = onDispatch?.();
     // Kept OUT of the legacy promise chain so existing resolution timing is untouched.
     let resolveOutcome!: (o: ActionOutcome<TResult>) => void;
     const outcomePromise = new Promise<ActionOutcome<TResult>>((r) => {
@@ -358,11 +376,21 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
 
     let result: Promise<TResult | null>;
     if (scopeKey === null) {
-      result = runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome);
+      result = runOnce(
+        args,
+        opts,
+        ac,
+        id,
+        dedupeEntry,
+        dedupeKey,
+        dispatchedAt,
+        resolveOutcome,
+        bind,
+      );
     } else {
       const prev = scopeChains.get(scopeKey) ?? Promise.resolve();
       const next = prev.then(() =>
-        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome),
+        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome, bind),
       );
       let tailResolve!: () => void;
       const tail = new Promise<void>((r) => {
@@ -476,6 +504,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
     dedupeKey: string | null,
     dispatchedAt: number,
     resolveOutcome: (o: ActionOutcome<TResult>) => void,
+    bind: DispatchBinder | undefined,
   ): Promise<TResult | null> {
     started.add(id);
     if (!inFlight.has(id) && ac.signal.aborted) {
@@ -524,6 +553,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
           : null;
     const ctx: ActionContext =
       idemKey !== null ? { instanceID: id, idempotencyKey: idemKey } : { instanceID: id };
+    bind?.(ctx);
 
     const runSignal =
       def.timeout !== undefined

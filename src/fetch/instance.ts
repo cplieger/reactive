@@ -1,4 +1,5 @@
 import { isRedirectMode, makeRequest, makeRequestRaw, redirectModeError } from "./request.js";
+import type { RequestCore, RequestRawCore } from "./request.js";
 import { makeVerbs } from "./verbs.js";
 import type { FetchVerbs } from "./verbs.js";
 import type { FetchConfig, RequestFn, RequestRawFn } from "./types.js";
@@ -38,11 +39,13 @@ export function createFetch(config: FetchConfig = {}): FetchInstance {
     ...(max !== undefined && { maxResponseBytes: max }),
     ...(redirect !== undefined && { redirect }),
   });
-  const requestRaw = makeRequestRaw(cfg);
-  const request = makeRequest(requestRaw);
-  const verbs = makeVerbs(request, requestRaw);
+  const rawCore = makeRequestRaw(cfg);
+  const core = makeRequest(rawCore);
+  // The public pair takes no helper fields, so a fourth argument is ignored.
+  const requestRaw: RequestRawCore = (method, path, opts) => rawCore(method, path, opts);
+  const request: RequestCore = (method, path, opts) => core(method, path, opts);
   return {
-    ...verbs,
+    ...makeVerbs(core, rawCore),
     requestRaw,
     request,
   };
