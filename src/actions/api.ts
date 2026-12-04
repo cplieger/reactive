@@ -58,8 +58,8 @@ let apiLayer: ApiLayer = { fetch: createFetch(), prepareHeaders: undefined };
 // dispatch's context, which createAction passes unchanged to every attempt.
 let dispatchLayers = new WeakMap<ActionContext, ApiLayer>();
 
-// createAction binds every dispatch's context before its first attempt, so
-// the fallback serves only a run called outside a dispatch.
+// Every dispatch is bound before run; a miss is a context that
+// _resetApiConfigForTest dropped, and the undefined arm narrows run's ctx.
 function layerFor(ctx: ActionContext | undefined): ApiLayer {
   return (ctx === undefined ? undefined : dispatchLayers.get(ctx)) ?? apiLayer;
 }
@@ -67,8 +67,9 @@ function layerFor(ctx: ActionContext | undefined): ApiLayer {
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
  *  once at app boot; a later call replaces the whole previous config for
  *  dispatches made after it. A dispatch keeps the config in force when
- *  `dispatch()` was called, across its queue, callbacks and retries. Throws a `TypeError` on a `redirect` other than
- *  `"follow"` or `"error"`, keeping the previous config. */
+ *  `dispatch()` was called, across its queue, callbacks and retries. Throws
+ *  a `TypeError` on a `redirect` other than `"follow"` or `"error"`, keeping
+ *  the previous config. */
 export function configureApi(config: ApiConfig): void {
   // Each setting is read once: a getter can answer differently on a second read.
   const { baseUrl, credentials, redirect, fetchFn, prepareHeaders } = config;
