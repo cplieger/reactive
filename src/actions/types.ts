@@ -92,10 +92,10 @@ export const RETRY_STANDARD: RetryConfig = { count: 2, delay: 300 } as const;
 
 /** Declarative description of an action, consulted on every dispatch. Only
  *  `name` and `run` are required; function-valued members are re-evaluated
- *  per dispatch. A throw from a callback, `rollback` or a notification spec
- *  is logged and leaves the outcome unchanged; a throw from `optimistic`
- *  fails the dispatch before run(), with code `"optimistic_failed"` unless
- *  the error carries its own. */
+ *  per dispatch, each called with the definition as `this`. A throw from a
+ *  callback, `rollback` or a notification spec is logged and leaves the
+ *  outcome unchanged; a throw from `optimistic` fails the dispatch before
+ *  run(), with code `"optimistic_failed"` unless the error carries its own. */
 export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
   /** Stable identifier, e.g. "chat.delete", "files.create".
    *  Used in the registry log + as a default notification prefix. */

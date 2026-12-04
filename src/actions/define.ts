@@ -176,7 +176,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const cb = callerField(def, "onSuccess");
     if (cb) {
       safeInvoke(def.name, "def.onSuccess", () => {
-        cb(result, args);
+        cb.call(def, result, args);
       });
     }
   }
@@ -184,7 +184,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const cb = callerField(def, "onError");
     if (cb) {
       safeInvoke(def.name, "def.onError", () => {
-        cb(err, args);
+        cb.call(def, err, args);
       });
     }
   }
@@ -192,7 +192,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const cb = callerField(def, "onSettled");
     if (cb) {
       safeInvoke(def.name, "def.onSettled", () => {
-        cb(args);
+        cb.call(def, args);
       });
     }
   }
@@ -487,7 +487,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     if (cfg === undefined || cfg === false) {
       return null;
     }
-    const argKey = typeof cfg === "function" ? cfg(args) : safeStringify(args);
+    const argKey = typeof cfg === "function" ? cfg.call(def, args) : safeStringify(args);
     // Without the defId prefix, two same-named definitions would join each
     // other's in-flight promise and coerce a foreign result via `as TResult`.
     return `${String(defId)}::${def.name}::${argKey}`;
@@ -805,7 +805,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       return;
     }
     try {
-      const msg = resolveNotification(callerField(def, "success"), args, result);
+      const msg = resolveNotification(callerField(def, "success"), def, args, result);
       if (msg !== null) {
         notifySuccess(msg);
       }
@@ -826,7 +826,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       if (typeof spec === "string") {
         msg = `${spec}: ${err.message}`;
       } else if (typeof spec === "function") {
-        msg = spec(args, err);
+        msg = spec.call(def, args, err);
       } else {
         msg = fallbackMsg;
       }

@@ -179,6 +179,49 @@ describe("an action definition under a polluted Object.prototype", () => {
     );
     expect(run).toHaveBeenCalledTimes(2);
   });
+
+  it("calls every function member its class supplies with the definition as this", async () => {
+    type Member = "dedupe" | "success" | "error" | "onSuccess" | "onError" | "onSettled";
+    const selves: Partial<Record<Member, unknown>> = {};
+    class Def {
+      readonly name = "test.class.this";
+      readonly run = (ok: boolean): Promise<number> => (ok ? Promise.resolve(1) : fail());
+      dedupe(ok: boolean): string {
+        selves.dedupe = this;
+        return String(ok);
+      }
+      success(): string {
+        selves.success = this;
+        return "saved";
+      }
+      error(): string {
+        selves.error = this;
+        return "failed";
+      }
+      onSuccess(): void {
+        selves.onSuccess = this;
+      }
+      onError(): void {
+        selves.onError = this;
+      }
+      onSettled(): void {
+        selves.onSettled = this;
+      }
+    }
+    const def = new Def();
+    const action = defineAction(def);
+    expect(await action.dispatch(true).outcome).toMatchObject({ status: "success" });
+    expect(await action.dispatch(false).outcome).toMatchObject({ status: "error" });
+    expect(selves).toEqual({
+      dedupe: def,
+      success: def,
+      error: def,
+      onSuccess: def,
+      onError: def,
+      onSettled: def,
+    });
+    expect(notifySuccess).toHaveBeenCalledWith("saved");
+  });
 });
 
 describe("an apiAction definition under a polluted Object.prototype", () => {

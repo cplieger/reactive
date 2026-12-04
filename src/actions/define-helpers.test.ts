@@ -141,21 +141,23 @@ describe("defaultErrorPrefix", () => {
 
 describe("resolveNotification", () => {
   it("returns null when the spec is false (suppressed)", () => {
-    expect(resolveNotification(false, "args", "payload")).toBeNull();
+    expect(resolveNotification(false, null, "args", "payload")).toBeNull();
   });
 
-  it("returns the fallback (or null) when the spec is undefined", () => {
-    expect(resolveNotification(undefined, "args", "payload")).toBeNull();
-    expect(resolveNotification(undefined, "args", "payload", "fb")).toBe("fb");
+  it("returns null when the spec is undefined", () => {
+    expect(resolveNotification(undefined, null, "args", "payload")).toBeNull();
   });
 
   it("returns a literal string spec as-is", () => {
-    expect(resolveNotification("Saved", "args", "payload")).toBe("Saved");
+    expect(resolveNotification("Saved", null, "args", "payload")).toBe("Saved");
   });
 
-  it("invokes a function spec with args and payload", () => {
-    const spec = (a: string, p: number): string => `${a}:${String(p)}`;
-    expect(resolveNotification(spec, "item", 7)).toBe("item:7");
+  it("invokes a function spec with self as this, args and payload", () => {
+    const self = { prefix: "item" };
+    function spec(this: typeof self, a: string, p: number): string {
+      return `${this.prefix}/${a}:${String(p)}`;
+    }
+    expect(resolveNotification(spec, self, "x", 7)).toBe("item/x:7");
   });
 });
 
