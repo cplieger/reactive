@@ -111,6 +111,8 @@ const given = (keys: readonly string[]): readonly string[] => Object.freeze([...
 const calls: string[] = [];
 /** What mount returned in the current pass, by key. */
 const mounts = new Map<string, Element[]>();
+/** The button mount put in each row. */
+const buttons = new WeakMap<Element, HTMLButtonElement>();
 
 const spec: ReconcileSpec<string> = {
   key: (k) => k,
@@ -120,6 +122,7 @@ const spec: ReconcileSpec<string> = {
     const button = document.createElement("button");
     button.textContent = k;
     li.append(button);
+    buttons.set(li, button);
     mounts.set(k, [...(mounts.get(k) ?? []), li]);
     return li;
   },
@@ -154,6 +157,22 @@ const isRow = (n: Node): boolean =>
 const label = (n: Node | undefined): string =>
   n === undefined ? "nothing" : `${n.nodeName} ${n.textContent ?? ""}`;
 
+/** A row's attributes, whether its only child is the button mount gave it,
+ *  and that button's text if the text is its only child. */
+const shape = (n: Node | undefined): string => {
+  if (!(n instanceof Element)) {
+    return label(n);
+  }
+  const attrs = n.getAttributeNames().map((a) => `${a}=${n.getAttribute(a) ?? ""}`);
+  const button = buttons.get(n);
+  const own = button !== undefined && n.childNodes.length === 1 && n.firstChild === button;
+  const text =
+    button?.childNodes.length === 1 && button.firstChild?.nodeType === Node.TEXT_NODE
+      ? button.textContent
+      : "no text";
+  return `${attrs.join(" ")}: ${own ? "its button" : "not its button"}, ${text}`;
+};
+
 /** Asserts the body is the one the case began with and holds the host, whose
  *  only child node is the list, whose child nodes are a row per key, then the
  *  foot. A key `was` held is the element `rows` had at its position in `was`;
@@ -184,11 +203,16 @@ const expectRows = (
     (i) => nodes[i] !== want[i],
   );
   expect(wrong.map((i) => `${String(i)}: ${label(nodes[i])}, not ${label(want[i])}`)).toEqual([]);
+  // Edits to a row before it is inserted reach no observer, so each row must
+  // still be what mount built, plus its key.
+  expect(keys.map((_k, i) => shape(nodes[i]))).toEqual(
+    keys.map((k) => `${KEY_ATTR}=${k}: its button, ${k}`),
+  );
 };
 
 /** Runs one pass from `was`, whose rows are `rows`, to `keys`, asserts the only
- *  changes were rows placed in or taken from the list and that it shows `keys`,
- *  and returns the pass's records. */
+ *  changes were those rows or this pass's mounts placed in or taken from the
+ *  list and that it shows `keys`, and returns the pass's records. */
 const pass = (
   shown: Shown,
   was: readonly string[],
@@ -200,11 +224,12 @@ const pass = (
   reconcile(shown.list, given(keys), spec);
   const records = seen.takeRecords();
   seen.disconnect();
+  const known = new Set<Node>([...rows, ...[...mounts.values()].flat()]);
   const stray = records.filter(
     (r) =>
       r.type !== "childList" ||
       r.target !== shown.list ||
-      ![...r.addedNodes, ...r.removedNodes].every(isRow),
+      ![...r.addedNodes, ...r.removedNodes].every((n) => isRow(n) && known.has(n)),
   );
   expect(stray.map((r) => `${r.type} on ${label(r.target)}`)).toEqual([]);
   expectRows(shown, keys, was, rows);
