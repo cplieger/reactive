@@ -1,3 +1,4 @@
+import { callerField } from "../field.js";
 import { createRoot, effect } from "../signal/signal.js";
 
 import { isPending, pendingCount } from "./registry.js";
@@ -24,13 +25,11 @@ export function bindLoadingState(
 ): () => void {
   const names: readonly string[] = typeof actionName === "string" ? [actionName] : actionName;
 
-  const {
-    ariaBusy = true,
-    preserveAriaBusy = false,
-    pendingClass,
-    preserveDisabled = false,
-    disabledFn,
-  } = opts;
+  const ariaBusy = callerField(opts, "ariaBusy") ?? true;
+  const preserveAriaBusy = callerField(opts, "preserveAriaBusy") ?? false;
+  const pendingClass = callerField(opts, "pendingClass");
+  const preserveDisabled = callerField(opts, "preserveDisabled") ?? false;
+  const disabledFn = callerField(opts, "disabledFn");
   const manageAriaBusy = ariaBusy && !preserveAriaBusy;
   let wasPending = false;
   let baseDisabled = el.disabled;

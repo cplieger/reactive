@@ -2,7 +2,7 @@
 // instances-only), fully isolated from any instance a consuming app builds,
 // and maps fetch's ApiResult envelope onto ActionError.
 
-import { callerField } from "../fetch/field.js";
+import { callerField } from "../field.js";
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
@@ -168,7 +168,9 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
-  const { request, decode, decodeError, ...rest } = def;
+  const { request, decode: _decode, decodeError: _decodeError, ...rest } = def;
+  const decode = callerField(def, "decode");
+  const decodeError = callerField(def, "decodeError");
   return createAction<TArgs, TResult, TOp>(
     {
       ...rest,

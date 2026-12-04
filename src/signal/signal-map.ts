@@ -5,6 +5,7 @@
 // complements `createStore`, whose typed key set is fixed at the type level.
 // Like everything else here it's a facade over `signal` — no separate engine.
 
+import { callerField } from "../field.js";
 import { signal, type Signal } from "./signal.js";
 
 /** A typed map of lazily-created signals keyed by string ID. Provides
@@ -16,7 +17,7 @@ export class SignalMap<V> {
   /** `equals` decides when a write to one of the map's signals is a change;
    *  `Object.is` when omitted. */
   constructor(options?: { readonly equals?: (a: V, b: V) => boolean }) {
-    this.equals = options?.equals;
+    this.equals = callerField(options, "equals");
   }
 
   /** The signal for `id`, or undefined if none has been created yet. */

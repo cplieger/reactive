@@ -1,4 +1,4 @@
-import { callerField } from "./field.js";
+import { callerField } from "../field.js";
 import { isRedirectMode, makeRequest, makeRequestRaw, redirectModeError } from "./request.js";
 import type { RequestCore, RequestRawCore } from "./request.js";
 import { makeVerbs } from "./verbs.js";

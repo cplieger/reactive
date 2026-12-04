@@ -1,3 +1,4 @@
+import { callerField } from "../field.js";
 import type { ActionErrorLike } from "./types.js";
 
 /**
@@ -16,14 +17,17 @@ export class ActionError extends Error implements ActionErrorLike {
   constructor(message: string, opts?: { status?: number; code?: string; cause?: unknown }) {
     super(message);
     this.name = "ActionError";
-    if (opts?.status !== undefined) {
-      this.status = opts.status;
+    const status = callerField(opts, "status");
+    if (status !== undefined) {
+      this.status = status;
     }
-    if (opts?.code !== undefined) {
-      this.code = opts.code;
+    const code = callerField(opts, "code");
+    if (code !== undefined) {
+      this.code = code;
     }
-    if (opts?.cause !== undefined) {
-      this.cause = opts.cause;
+    const cause = callerField(opts, "cause");
+    if (cause !== undefined) {
+      this.cause = cause;
     }
   }
 }

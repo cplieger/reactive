@@ -1,3 +1,4 @@
+import { callerField } from "../field.js";
 import { createRoot } from "../signal/signal.js";
 
 import { registerCleanup } from "./cleanup.js";
@@ -32,11 +33,11 @@ export function pollAction<TArgs, TResult>(
   args: TArgs,
   opts: PollOptions<TResult>,
 ): () => void {
-  const pauseWhenHidden = opts.pauseWhenHidden !== false;
-  const refreshOnFocus = opts.refreshOnFocus !== false;
+  const pauseWhenHidden = callerField(opts, "pauseWhenHidden") !== false;
+  const refreshOnFocus = callerField(opts, "refreshOnFocus") !== false;
   const baseInterval = opts.interval;
-  const backoff = opts.backoffOnError;
-  const onSuccess = opts.onSuccess;
+  const backoff = callerField(opts, "backoffOnError");
+  const onSuccess = callerField(opts, "onSuccess");
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;

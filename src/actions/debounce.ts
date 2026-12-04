@@ -1,3 +1,4 @@
+import { callerField } from "../field.js";
 import { createRoot } from "../signal/signal.js";
 
 import type { Action } from "./types.js";
@@ -46,12 +47,13 @@ export function debouncedDispatch<TArgs, TResult>(
   let pending = false;
   let lastFiredAt = 0;
   let ended = false;
+  const leading = callerField(opts, "leading") === true;
 
   const fn = ((args: TArgs): void => {
     if (ended) {
       return;
     }
-    if (opts.leading === true) {
+    if (leading) {
       const now = Date.now();
       if (now - lastFiredAt < opts.wait) {
         lastArgs = args;
@@ -120,7 +122,7 @@ export function debouncedDispatch<TArgs, TResult>(
     lastArgs = NO_ARGS;
     pending = false;
     if (a !== NO_ARGS) {
-      if (opts.leading === true) {
+      if (leading) {
         lastFiredAt = Date.now();
       }
       return action.dispatch(a);

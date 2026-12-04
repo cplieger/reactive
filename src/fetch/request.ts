@@ -1,14 +1,16 @@
-import { callerField } from "./field.js";
+import { callerField } from "../field.js";
 import type { FetchConfig } from "./types.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
 import type {
   AnyRequestOptions,
   ApiErr,
+  BlobRequestOptions,
   ApiResult,
   Decoder,
   FailedRequest,
   HttpMethod,
   RedirectMode,
+  RequestOptions,
 } from "./types.js";
 
 /** The fields a verb helper adds to its caller's options. */
@@ -327,8 +329,9 @@ function notify(
   }
 }
 
-// Every caller option perform reads; signal is read apart, before the rest.
-const OPTION_KEYS = [
+type OptionKey = Exclude<keyof RequestOptions | keyof BlobRequestOptions, "signal">;
+
+const OPTION_LIST = [
   "body",
   "rawBody",
   "headers",
@@ -337,7 +340,12 @@ const OPTION_KEYS = [
   "as",
   "decoder",
   "ignoreBody",
-] as const;
+] as const satisfies readonly OptionKey[];
+
+// Every option type key but signal (read first); its type is never, failing tsc, if one is missing.
+const OPTION_KEYS: [Exclude<OptionKey, (typeof OPTION_LIST)[number]>] extends [never]
+  ? typeof OPTION_LIST
+  : never = OPTION_LIST;
 
 /**
  * A prototype-free copy of the caller's options with a helper's fields added;
