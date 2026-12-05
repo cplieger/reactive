@@ -29,6 +29,7 @@ export type Route = Parameters<typeof routes.href>[0];
 
 - A path is literal segments and `:name` parameters. Only the last parameter may be optional (`:name?`). Each parameter needs exactly one codec in `params`, and a table it cannot read throws `TypeError`.
 - `query(codec)` reads a key as its value or `null`. `query(codec, fallback)` reads an absent or refused key as `fallback`, and `href` leaves a value equal to the fallback out of the address.
+- `queryAll(codec)` reads a repeatable key, such as `?status=new&status=grabbed`, as a list of every value the codec takes, without repeats and ordered by formatted value, and an absent key as `[]`. `href` writes one `key=value` per member and nothing for `[]`.
 - `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. The router never takes a link to it.
 - `invalid: "drop"` reads a refused optional parameter as `null`. By default a refused parameter makes the address not-found.
 
@@ -46,11 +47,11 @@ A codec's `parse` returns `undefined` for a value it refuses, and its `format` w
 | `codec.flag()` | `"1"` only, so the field reads `true` or `null` |
 | `codec.localPath()` | a path on this page's origin, such as a `next=` value. `//host`, `\\host` and `/\t/host` are refused. Needs a page's `location`: elsewhere it refuses every value |
 
-An app's own codec is any object with `parse` and `format`.
+An app's own codec is any object with `parse` and `format`, such as one that reads a comma list (`kind=pass,grab`) as a set and formats it in one order.
 
 ## Reading and writing an address
 
-`routes.parse(pathname, search)` returns `{ route, dropped }` and never throws. `dropped` lists what the table did not take: an unknown query key, a repeated key and a refused value, as `key=value` or `key`, and a dropped parameter as `name value`. A path with a malformed escape (`%`, `%zz`, cut UTF-8) is not-found.
+`routes.parse(pathname, search)` returns `{ route, dropped }` and never throws. `dropped` lists what the table did not take: an unknown query key, a repeated key (or a repeated member of a `queryAll` key) and a refused value, as `key=value` or `key`, and a dropped parameter as `name value`. A path with a malformed escape (`%`, `%zz`, cut UTF-8) is not-found.
 
 `routes.href(route)` returns the canonical address, so `parse(href(r)).route` deep-equals `r`. It throws `TypeError` for a name the table does not hold.
 
@@ -72,7 +73,7 @@ effect(() => {
 ```
 
 - `router.current` is a signal of `{ route, dropped, cause, scroll, focus, hash }`. `cause` is `"load"`, `"push"`, `"replace"` or `"pop"`.
-- On load, and on Back or Forward, a non-canonical address is replaced in place by the canonical one, so a refused query value never stays in the address bar.
+- On load, and on Back or Forward, a non-canonical address is replaced in place by the canonical one, so a refused query value never stays in the address bar. An address no route answers is left as it is.
 - `router.go(route, { replace, hash })` pushes the route, or replaces the entry with it. A move to the current address does nothing. It resolves `false` when a guard refused or the router ended.
 - The router takes a plain primary click on a same-origin link to one of its routes, including a link inside an open shadow root. It leaves to the browser a click with a modifier key or another button, a link with `download` or a `target` other than `_self`, another origin, a document route, a path no route answers and a fragment of the current page. It calls `preventDefault()` and never stops the click's propagation.
 - Aborting `signal` removes every listener, and `go` then resolves `false`.

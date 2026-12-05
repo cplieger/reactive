@@ -2,10 +2,11 @@
 
 export { codec } from "./codec.js";
 export type { Codec } from "./codec.js";
-export { defineRoutes, query } from "./routes.js";
+export { defineRoutes, query, queryAll } from "./routes.js";
 export type {
   NotFound,
   Parsed,
+  QueryAllField,
   QueryField,
   RouteDef,
   RouteDefs,

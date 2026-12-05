@@ -359,23 +359,64 @@ describe("guard on Back and Forward", () => {
     expect(idx()).toBe(first + 2);
   });
 
-  it("restores a refused Back to an entry pushed outside the router by pushing the left address", async () => {
+  it("restores a refused Back to an entry pushed outside the router, pushing nothing", async () => {
     const leave = new Asker();
     const router = start("/messages/1", leave.ask);
     history.pushState(null, "", "/messages/9");
     const going = router.go(messages(2));
     leave.answer(true);
     await going;
-    const pushedFrom = idx() as number;
+    const stayed = markEntry();
 
     await travel(-1);
+    expect(leave.asked.at(-1)).toBe("/messages/9");
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/2");
+    expect(stayed()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(2));
+  });
+
+  it("restores a refused jump of two across an entry pushed outside the router", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    history.pushState(null, "", "/messages/9");
+    const going = router.go(messages(2));
+    leave.answer(true);
+    await going;
+    const stayed = markEntry();
+
+    await travel(-2);
+    expect(leave.asked.at(-1)).toBe("/messages/1");
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/2");
+    expect(stayed()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(2));
+  });
+
+  it("restores a refused Forward to an entry pushed outside the router by pushing the left address", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const first = idx() as number;
+    history.pushState(null, "", "/messages/9");
+    await travel(-1);
+    expect(leave.asked).toEqual([]);
+
+    await travel(1);
     expect(leave.asked.at(-1)).toBe("/messages/9");
     leave.answer(false);
     await settle();
 
-    expect(address()).toBe("/messages/2");
-    expect(idx()).toBe(pushedFrom + 1);
-    expect(router.current.value.route).toEqual(messages(2));
+    expect(address()).toBe("/messages/1");
+    expect(idx()).toBe(first + 1);
+    expect(router.current.value.route).toEqual(messages(1));
   });
 
   it("asks nothing for a pop between fragments of the same page", async () => {

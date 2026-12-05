@@ -98,7 +98,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 - DOM, from `/dom` or the root: `el`, `reconcile`, `KEY_ATTR`, `bindList`, `patch` and `trackHandler`.
 - Requests, from `/fetch`: `createFetch` with its `apiGet`, `apiPost`, `apiPut`, `apiPatch` and `apiDelete` helpers, `withTimeout` and `API_TIMEOUT_MS`.
 - Actions, from `/actions`: `configure`, `configureApi`, `configureTransport`, `defineAction`, `apiAction`, `transportAction`, the errors and retry policy `ActionError`, `hasErrorString`, `classifyFetchError`, `retryNetwork` and `RETRY_STANDARD`, the idempotency names `IDEMPOTENCY_HEADER` and `IDEMPOTENCY_COMMAND_FIELD`, the helpers `debouncedDispatch`, `pollAction`, `pollUntil`, `bindLoadingState`, `withAsyncFeedback` and `registerCleanup`, and the state reads `isPending`, `pendingCount`, `subscribeToActions`, `subscribeByName` and `getActionLog`.
-- Routing, from `/router`: `defineRoutes`, `query`, `codec` with `oneOf`, `text`, `int`, `flag` and `localPath`, and `startRouter`, whose router has `current`, `go`, `guard`, `shown`, `bindDialog` and `loadScreen`.
+- Routing, from `/router`: `defineRoutes`, `query`, `queryAll`, `codec` with `oneOf`, `text`, `int`, `flag` and `localPath`, and `startRouter`, whose router has `current`, `go`, `guard`, `shown`, `bindDialog` and `loadScreen`.
 
 The full reference, generated from the doc comments, is on [JSR](https://jsr.io/@cplieger/reactive/doc).
 

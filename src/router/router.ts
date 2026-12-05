@@ -211,7 +211,8 @@ export function startRouter<R extends { readonly name: string }>(
   const canonicalise = (state: unknown): Parsed<R> => {
     const parsed = routes.parse(location.pathname, location.search);
     const canonical = routes.href(parsed.route);
-    if (canonical !== location.pathname + location.search) {
+    // An address no route answers has no canonical form, so its query stays.
+    if (parsed.route.name !== "not-found" && canonical !== location.pathname + location.search) {
       history.replaceState(state, "", canonical + location.hash);
     }
     return parsed;
@@ -277,8 +278,12 @@ export function startRouter<R extends { readonly name: string }>(
         href,
       );
     } else {
+      // Code outside the router may have pushed since: number its entry too,
+      // or a refused Back across it travels one entry short.
+      if (indexOf(history.state) === null) {
+        history.replaceState(stamped(history.state, committed + 1), "");
+      }
       remember();
-      // Read from the live entry: code outside the router may have pushed since.
       committed = (indexOf(history.state) ?? committed) + 1;
       history.pushState({ ...stamped(null, committed), from: page() }, "", href);
     }

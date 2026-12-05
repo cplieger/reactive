@@ -4,13 +4,17 @@ import { describe, expect, it } from "vitest";
 import { codec, defineRoutes } from "./index.js";
 import {
   agentName,
+  arrs,
   grelot,
+  kinds,
+  needs,
   problems,
   ranges,
   sections,
   seadex,
   shows,
   sorts,
+  statuses,
   tabs,
 } from "./test-helpers/fixtures.js";
 
@@ -60,15 +64,22 @@ const grelotRoute = fc.oneof(
   ),
 );
 
+/** A set as its codec reads it back: no repeats, in the given order. */
+const subset = <T extends string>(values: readonly T[]) =>
+  fc.subarray([...values]).map((picked) => values.filter((v) => picked.includes(v)));
+const sortedSet = <T extends string>(values: readonly T[]) =>
+  subset(values).map((s) => [...s].sort());
+
 const seadexRoute = fc.oneof(
   fc.record({
     name: fc.constant("library" as const),
     params: fc.constant({}),
     query: fc.record({
       q: text(200),
+      need: fc.option(subset(needs).filter((s) => s.length > 0)),
+      arr: fc.option(subset(arrs).filter((s) => s.length > 0)),
       sort: fc.constantFrom(...sorts),
-      page: fc.integer({ min: 1, max: 10_000 }),
-      missing: fc.option(fc.constant(true as const)),
+      cursor: fc.option(text(512)),
     }),
   }),
   fc.record({
@@ -80,9 +91,25 @@ const seadexRoute = fc.oneof(
     }),
   }),
   fc.record({
+    name: fc.constant("activity" as const),
+    params: fc.constant({}),
+    query: fc.record({
+      kind: fc.option(subset(kinds).filter((s) => s.length > 0)),
+      entry: fc.option(id),
+    }),
+  }),
+  fc.record({
     name: fc.constant("releases" as const),
     params: fc.constant({}),
-    query: fc.record({ tab: fc.constantFrom(...tabs) }),
+    query: fc.record({
+      q: text(200),
+      tracker: fc.option(fc.constantFrom("nyaa", "ab")),
+      library: fc.option(fc.constantFrom("in", "out", "unmonitored")),
+      status: sortedSet(statuses),
+      arr: fc.option(fc.constantFrom(...arrs)),
+      seadex: fc.option(fc.constantFrom("best", "alt")),
+      cursor: fc.option(text(512)),
+    }),
   }),
 );
 

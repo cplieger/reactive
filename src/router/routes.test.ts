@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { codec, defineRoutes, query } from "./index.js";
 import { grelot, seadex } from "./test-helpers/fixtures.js";
+import type { statuses } from "./test-helpers/fixtures.js";
+
+type Releases = Extract<Parameters<typeof seadex.href>[0], { name: "releases" }>;
 
 const messages = (conversation: number | null, show: "all" | "threads" | "direct" = "all") => ({
   name: "messages" as const,
@@ -149,11 +152,11 @@ describe("parse: the query", () => {
       route: { name: "entry", params: { id: 7 }, query: { tab: "files", grab: true } },
       dropped: [],
     });
-    expect(seadex.parse("/library", "?q=a+b&sort=size&page=3&missing=1")).toEqual({
+    expect(seadex.parse("/library", "?q=a+b&need=upgrade,maybe&sort=-added&cursor=c1")).toEqual({
       route: {
         name: "library",
         params: {},
-        query: { q: "a b", sort: "size", page: 3, missing: true },
+        query: { q: "a b", need: ["upgrade", "maybe"], arr: null, sort: "-added", cursor: "c1" },
       },
       dropped: [],
     });
@@ -161,6 +164,70 @@ describe("parse: the query", () => {
       route: { name: "entry", params: { id: 7 }, query: { tab: "overview", grab: null } },
       dropped: ["tab=nope"],
     });
+  });
+});
+
+const releases = (status: readonly (typeof statuses)[number][]): Releases => ({
+  name: "releases",
+  params: {},
+  query: { q: "", tracker: null, library: null, status, arr: null, seadex: null, cursor: null },
+});
+
+describe("queryAll: a repeatable key", () => {
+  it("reads every occurrence, in the order of their formatted values", () => {
+    const { route, dropped } = seadex.parse(
+      "/releases",
+      "?status=unknown&tracker=ab&status=not_grabbed",
+    );
+    expect(route).toEqual({
+      ...releases(["not_grabbed", "unknown"]),
+      query: { ...releases(["not_grabbed", "unknown"]).query, tracker: "ab" },
+    });
+    expect(dropped).toEqual([]);
+  });
+
+  it("reads an absent key as an empty list", () => {
+    expect(seadex.parse("/releases", "")).toEqual({ route: releases([]), dropped: [] });
+  });
+
+  it("drops a refused member and a repeated one, keeping the rest", () => {
+    expect(
+      seadex.parse("/releases", "?status=bogus&status=grabbed&status=&status=grabbed"),
+    ).toEqual({
+      route: releases(["grabbed"]),
+      dropped: ["status=bogus", "status=", "status=grabbed"],
+    });
+  });
+
+  it("writes one key=value per member, in canonical order, and nothing for an empty list", () => {
+    expect(seadex.href(releases(["unknown", "not_grabbed", "unknown"]))).toBe(
+      "/releases?status=not_grabbed&status=unknown",
+    );
+    expect(seadex.href(releases([]))).toBe("/releases");
+  });
+
+  it("round-trips seadex-scout's S8 status filter", () => {
+    const route = releases(["imported", "not_grabbed", "unknown"]);
+    const href = seadex.href(route);
+    const url = new URL(href, "https://app.example");
+    expect(seadex.parse(url.pathname, url.search)).toEqual({ route, dropped: [] });
+  });
+});
+
+describe("an app's comma-list codec", () => {
+  it("reads S7's kind=pass,grab as a set in declaration order, and writes it canonically", () => {
+    const { route } = seadex.parse("/activity", "?kind=grab,pass&entry=5");
+    expect(route).toEqual({
+      name: "activity",
+      params: {},
+      query: { kind: ["pass", "grab"], entry: 5 },
+    });
+    expect(seadex.href(route)).toBe("/activity?kind=pass%2Cgrab&entry=5");
+  });
+
+  it("refuses a list with an unknown or empty member", () => {
+    expect(seadex.parse("/activity", "?kind=pass,login").dropped).toEqual(["kind=pass,login"]);
+    expect(seadex.parse("/activity", "?kind=").dropped).toEqual(["kind="]);
   });
 });
 

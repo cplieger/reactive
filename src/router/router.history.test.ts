@@ -88,6 +88,17 @@ describe("startRouter on load", () => {
     expect(router.current.value.dropped).toEqual(["tab=bogus", "x=1"]);
   });
 
+  it("keeps the query of an address no route answers", () => {
+    history.pushState(null, "", "/nowhere?x=1#top");
+    const stayed = markEntry();
+
+    const router = startRouter({ routes: grelot, signal: lifetime.signal });
+
+    expect(address()).toBe("/nowhere?x=1#top");
+    expect(stayed()).toBe(true);
+    expect(router.current.value.route).toEqual({ name: "not-found", path: "/nowhere" });
+  });
+
   it("replaces an address that spells out a fallback", () => {
     history.pushState(null, "", "/messages?show=all");
     const stayed = markEntry();
@@ -236,7 +247,7 @@ describe("Back and Forward", () => {
     history.pushState(null, "", "/library/7");
     const router = startRouter({ routes: seadex, signal: lifetime.signal });
     history.pushState({ idx: 1 }, "", "/library/7?tab=bogus");
-    await router.go({ name: "releases", params: {}, query: { tab: "releases" } });
+    await router.go({ name: "activity", params: {}, query: { kind: null, entry: null } });
     const ahead = markEntry();
 
     await back();
