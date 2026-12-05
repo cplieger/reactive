@@ -3,6 +3,17 @@
 export { createFetch } from "./instance.js";
 export type { FetchInstance } from "./instance.js";
 
+export { clientRequest, configureClient } from "./client.js";
+export type {
+  AnswerShape,
+  ClientConfig,
+  ClientOpts,
+  ClientResult,
+  ConditionalSpec,
+  EndpointSpec,
+  NotModified,
+} from "./client.js";
+
 export { API_TIMEOUT_MS, withTimeout } from "./timeout.js";
 
 export type {
