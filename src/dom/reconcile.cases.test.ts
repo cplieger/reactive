@@ -111,8 +111,8 @@ const given = (keys: readonly string[]): readonly string[] => Object.freeze([...
 const calls: string[] = [];
 /** What mount returned in the current pass, by key. */
 const mounts = new Map<string, Element[]>();
-/** The button mount put in each row. */
-const buttons = new WeakMap<Element, HTMLButtonElement>();
+/** The button mount put in each row, and the text node it put in that button. */
+const made = new WeakMap<Element, { readonly button: HTMLButtonElement; readonly text: Text }>();
 
 const spec: ReconcileSpec<string> = {
   key: (k) => k,
@@ -120,9 +120,11 @@ const spec: ReconcileSpec<string> = {
     calls.push(`mount ${k}`);
     const li = document.createElement("li");
     const button = document.createElement("button");
-    button.textContent = k;
+    // Setting textContent to "" adds no text node, so a "" key would have none.
+    const text = document.createTextNode(k);
+    button.append(text);
     li.append(button);
-    buttons.set(li, button);
+    made.set(li, { button, text });
     mounts.set(k, [...(mounts.get(k) ?? []), li]);
     return li;
   },
@@ -157,20 +159,22 @@ const isRow = (n: Node): boolean =>
 const label = (n: Node | undefined): string =>
   n === undefined ? "nothing" : `${n.nodeName} ${n.textContent ?? ""}`;
 
-/** A row's attributes, whether its only child is the button mount gave it,
- *  and that button's text if the text is its only child. */
-const shape = (n: Node | undefined): string => {
+/** A row field by field: its attribute names, its key, whether its only child
+ *  is the button mount gave it and that button's only child the text node
+ *  mount gave it, and that text. Kept apart, so no key can read as another row. */
+const shape = (n: Node | undefined): unknown => {
   if (!(n instanceof Element)) {
     return label(n);
   }
-  const attrs = n.getAttributeNames().map((a) => `${a}=${n.getAttribute(a) ?? ""}`);
-  const button = buttons.get(n);
-  const own = button !== undefined && n.childNodes.length === 1 && n.firstChild === button;
-  const text =
-    button?.childNodes.length === 1 && button.firstChild?.nodeType === Node.TEXT_NODE
-      ? button.textContent
-      : "no text";
-  return `${attrs.join(" ")}: ${own ? "its button" : "not its button"}, ${text}`;
+  const own = made.get(n);
+  return {
+    attributes: n.getAttributeNames(),
+    key: n.getAttribute(KEY_ATTR),
+    button: own !== undefined && n.childNodes.length === 1 && n.firstChild === own.button,
+    text:
+      own !== undefined && own.button.childNodes.length === 1 && own.button.firstChild === own.text,
+    data: own?.text.data,
+  };
 };
 
 /** Asserts the body is the one the case began with and holds the host, whose
@@ -206,7 +210,7 @@ const expectRows = (
   // Edits to a row before it is inserted reach no observer, so each row must
   // still be what mount built, plus its key.
   expect(keys.map((_k, i) => shape(nodes[i]))).toEqual(
-    keys.map((k) => `${KEY_ATTR}=${k}: its button, ${k}`),
+    keys.map((k) => ({ attributes: [KEY_ATTR], key: k, button: true, text: true, data: k })),
   );
 };
 
@@ -330,6 +334,13 @@ describe("reconcile: the shared reorder cases", () => {
   it("a row removed by a pass between is mounted again when it comes back", () => {
     keeps({ name: "", from: ["a"], via: [], to: ["a"] });
   });
+
+  // Keys that read like the runner's own words, an attribute or nothing.
+  for (const k of ["no text", "a b=c", ""]) {
+    it(`a row keyed ${JSON.stringify(k)} holds that key and text and nothing else`, () => {
+      keeps({ name: "", from: ["x"], to: [k, "x"] });
+    });
+  }
 
   // After the cases, so a fail-fast run still runs every valid case first.
   it("has cases with unique names", () => {
