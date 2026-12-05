@@ -95,7 +95,11 @@ export interface Parsed<R> {
 export interface Routes<R> {
   /** Reads an address; never throws, and a path no route answers, or one with a malformed escape, is not-found. */
   parse(pathname: string, search: string): Parsed<R>;
-  /** The canonical address: parse(href(r)).route deep-equals r. Throws TypeError for a name the table does not hold. */
+  /**
+   * The canonical address: parse(href(r)).route deep-equals r while every path
+   * parameter formats to a segment other than "", "." and "..". Throws TypeError
+   * for a name the table does not hold.
+   */
   href(route: R): string;
   /** Whether the table marks the route as a full document load. */
   isDocument(route: R): boolean;

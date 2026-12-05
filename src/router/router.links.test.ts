@@ -113,6 +113,20 @@ describe("link capture", () => {
     expect(address()).toBe("/messages/6");
   });
 
+  it("takes an area of an image map", () => {
+    start("/messages");
+    const map = document.createElement("map");
+    map.name = "m";
+    const area = document.createElement("area");
+    area.href = "/messages/9";
+    area.shape = "default";
+    map.append(area);
+    document.body.append(map);
+
+    expect(click(area).taken).toBe(true);
+    expect(address()).toBe("/messages/9");
+  });
+
   it("finds a link inside an open shadow root", () => {
     start("/messages");
     const host = document.createElement("div");

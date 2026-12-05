@@ -21,8 +21,8 @@ class Asker {
   readonly asked: string[] = [];
   #answers: ((yes: boolean) => void)[] = [];
 
-  readonly ask = (to: URL): Promise<boolean> => {
-    this.asked.push(to.pathname + to.search + to.hash);
+  readonly ask = (to?: URL): Promise<boolean> => {
+    this.asked.push(to === undefined ? "" : to.pathname + to.search + to.hash);
     return new Promise((resolve) => this.#answers.push(resolve));
   };
 
@@ -74,7 +74,7 @@ function click(target: HTMLElement): boolean {
 const testPage = location.href;
 let lifetime: AbortController;
 
-function start(at: string, confirmLeave?: (to: URL) => Promise<boolean>): Router<GrelotRoute> {
+function start(at: string, confirmLeave?: (to?: URL) => Promise<boolean>): Router<GrelotRoute> {
   history.pushState(null, "", at);
   return startRouter({ routes: grelot, signal: lifetime.signal, confirmLeave });
 }

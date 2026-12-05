@@ -88,6 +88,26 @@ describe("shown", () => {
     expect(other.getAttribute("aria-current")).toBe("page");
   });
 
+  it("marks an image map's area to this page too", async () => {
+    const router = start("/messages/1");
+    const map = document.createElement("map");
+    const own = document.createElement("area");
+    own.setAttribute("href", "/messages/1");
+    const other = document.createElement("area");
+    other.setAttribute("href", "/messages/2");
+    map.append(own, other);
+    document.body.append(map);
+
+    router.shown({ root: screen("<h1>One</h1>"), title: "One" });
+    expect(own.getAttribute("aria-current")).toBe("page");
+    expect(other.hasAttribute("aria-current")).toBe(false);
+
+    await router.go(messages(2));
+    router.shown({ root: screen("<h1>Two</h1>"), title: "Two" });
+    expect(own.hasAttribute("aria-current")).toBe(false);
+    expect(other.getAttribute("aria-current")).toBe("page");
+  });
+
   it("leaves focus alone on load and moves it to root's h1 after a move", async () => {
     const router = start("/messages");
     const root = screen("<h1>Messages</h1>");

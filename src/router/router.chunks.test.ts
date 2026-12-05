@@ -11,7 +11,7 @@ const MARKER = "@cplieger/reactive/router:reloaded:";
 const testPage = location.href;
 let lifetime: AbortController;
 
-function start(at: string, confirmLeave?: (to: URL) => Promise<boolean>): Router<GrelotRoute> {
+function start(at: string, confirmLeave?: (to?: URL) => Promise<boolean>): Router<GrelotRoute> {
   history.pushState(null, "", at);
   return startRouter({ routes: grelot, signal: lifetime.signal, confirmLeave });
 }
@@ -34,6 +34,19 @@ function server(id: string | null) {
         new Response(`<!doctype html><html><head>${head}</head><body></body></html>`),
       ),
     );
+}
+
+/** A fetch that settles only when its signal aborts. */
+function stalled() {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(
+    (_input, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => {
+          reject(signal.reason);
+        });
+      }),
+  );
 }
 
 const failing = () => Promise.reject(new TypeError("Failed to fetch dynamically imported module"));
@@ -96,7 +109,10 @@ describe("loadScreen", () => {
       error,
       reload: null,
     });
-    expect(fetch).toHaveBeenCalledWith("/statistics?range=6h", { cache: "no-store" });
+    expect(fetch).toHaveBeenCalledWith("/statistics?range=6h", {
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it("catches a load that throws before it returns a promise", async () => {
@@ -130,6 +146,31 @@ describe("loadScreen", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
     const router = start("/statistics");
     const result = await router.loadScreen(failing);
+    expect(!result.ok && result.reload).toBeNull();
+  });
+
+  it("offers no reload when the shell fetch outlasts its 30 s timeout", async () => {
+    build("aaaa");
+    stalled();
+    const timeout = new AbortController();
+    const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+    const router = start("/statistics");
+    const loading = router.loadScreen(failing);
+    await Promise.resolve();
+    expect(timer).toHaveBeenCalledExactlyOnceWith(30_000);
+    timeout.abort(new DOMException("timed out", "TimeoutError"));
+    const result = await loading;
+    expect(!result.ok && result.reload).toBeNull();
+  });
+
+  it("offers no reload when the router ends during the shell fetch", async () => {
+    build("aaaa");
+    stalled();
+    const router = start("/statistics");
+    const loading = router.loadScreen(failing);
+    await Promise.resolve();
+    lifetime.abort();
+    const result = await loading;
     expect(!result.ok && result.reload).toBeNull();
   });
 
@@ -219,13 +260,13 @@ describe("loadScreen", () => {
     expect(history.state).toMatchObject({ scroll: window.scrollY, focus: null });
   });
 
-  it("asks the guards, then confirmLeave, with this address before it reloads", async () => {
+  it("asks the guards with this address, then confirmLeave with none, before it reloads", async () => {
     build("aaaa");
     server("bbbb");
     const go = reloads();
     const asked: string[] = [];
     const router = start("/statistics?range=6h#top", (to) => {
-      asked.push(`leave ${to.pathname}${to.search}${to.hash}`);
+      asked.push(`leave ${to === undefined ? "anywhere" : to.href}`);
       return Promise.resolve(true);
     });
     router.guard((to) => {
@@ -234,8 +275,19 @@ describe("loadScreen", () => {
     }, lifetime.signal);
     const result = await router.loadScreen(failing);
     await expect((result.ok ? null : result.reload)?.()).resolves.toBe(true);
-    expect(asked).toEqual(["guard /statistics?range=6h", "leave /statistics?range=6h#top"]);
+    expect(asked).toEqual(["guard /statistics?range=6h", "leave anywhere"]);
     expect(go).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
+  it("reloads nothing when confirmLeave stays for this address but refuses to leave the page", async () => {
+    build("aaaa");
+    server("bbbb");
+    const go = reloads();
+    // ui's leavePage skips a form whose within holds `to`, and asks every form with no `to`.
+    const router = start("/statistics", (to) => Promise.resolve(to?.pathname === "/statistics"));
+    const result = await router.loadScreen(failing);
+    await expect((result.ok ? null : result.reload)?.()).resolves.toBe(false);
+    expect(go).not.toHaveBeenCalled();
   });
 
   it("stays, keeping the offer, when a guard refuses the reload", async () => {

@@ -1,3 +1,4 @@
+import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import { signal, subscribe } from "../signal/signal.js";
 import type { ReadonlySignal } from "../signal/signal.js";
 import type { Parsed, Routes } from "./routes.js";
@@ -24,8 +25,10 @@ export type Loaded<T> =
       readonly error: unknown;
       /**
        * Reloads the page after asking like a move, resolving false when
-       * refused or the router ended; null when no newer build is deployed or
-       * this address was already reloaded once in this tab.
+       * refused or the router ended; null when the router cannot show that a
+       * newer build is deployed (no build-id meta on either side, the shell
+       * fetch failed, storage blocked) or this address was already reloaded
+       * once in this tab.
        */
       readonly reload: (() => Promise<boolean>) | null;
     };
@@ -77,8 +80,11 @@ export interface Router<R> {
 
 export interface RouterOptions<R> {
   readonly routes: Routes<R>;
-  /** Asked last before every move to another page; ui's leavePage fits. */
-  readonly confirmLeave?: ((to: URL) => Promise<boolean>) | undefined;
+  /**
+   * Asked last before every move to another page with its address, and with
+   * none before a reload, which leaves whatever the address; ui's leavePage fits.
+   */
+  readonly confirmLeave?: ((to?: URL) => Promise<boolean>) | undefined;
   /** Ends the router: its listeners go, and go resolves false. */
   readonly signal: AbortSignal;
 }
@@ -127,6 +133,7 @@ function focusable(el: Element): HTMLElement | SVGElement | null {
 }
 
 const HEADING = "h1, h2, h3, h4, h5, h6";
+const LINK = "a[href], area[href]";
 
 /** The fragment's element, or the first heading inside one that is not a heading. */
 function fragmentTarget(hash: string): Element | null {
@@ -191,13 +198,13 @@ export function startRouter<R extends { readonly name: string }>(
   const { routes, confirmLeave, signal: lifetime } = opts;
   const guards = new Set<(to: URL) => boolean | Promise<boolean>>();
   const asks = () => guards.size > 0 || confirmLeave !== undefined;
-  const allowed = async (to: URL): Promise<boolean> => {
+  const allowed = async (to: URL, reloading = false): Promise<boolean> => {
     for (const ask of [...guards]) {
       if (!(await ask(to))) {
         return false;
       }
     }
-    return confirmLeave === undefined || confirmLeave(to);
+    return confirmLeave === undefined || (reloading ? confirmLeave() : confirmLeave(to));
   };
   const page = () => location.pathname + location.search;
 
@@ -408,8 +415,11 @@ export function startRouter<R extends { readonly name: string }>(
       }
       // composedPath, not target: target is retargeted to the shadow host at the document.
       const start = event.composedPath()[0];
-      const link = start instanceof Element ? start.closest("a[href]") : null;
-      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("download")) {
+      const link = start instanceof Element ? start.closest(LINK) : null;
+      if (
+        !(link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement) ||
+        link.hasAttribute("download")
+      ) {
         return;
       }
       if (link.target !== "" && link.target !== "_self") {
@@ -448,7 +458,7 @@ export function startRouter<R extends { readonly name: string }>(
   const pageOf = (url: URL) => routes.href(routes.parse(url.pathname, url.search).route);
   const markCurrent = () => {
     const here = routes.href(current.peek().route);
-    for (const a of document.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    for (const a of document.querySelectorAll<HTMLAnchorElement | HTMLAreaElement>(LINK)) {
       const url = URL.parse(a.href);
       if (url !== null && url.origin === location.origin && pageOf(url) === here) {
         a.setAttribute("aria-current", "page");
@@ -542,7 +552,10 @@ export function startRouter<R extends { readonly name: string }>(
       return false;
     }
     try {
-      const shell = await fetch(at, { cache: "no-store" });
+      const shell = await fetch(at, {
+        cache: "no-store",
+        signal: AbortSignal.any([lifetime, AbortSignal.timeout(API_TIMEOUT_MS)]),
+      });
       const theirs = buildOf(new DOMParser().parseFromString(await shell.text(), "text/html"));
       return theirs !== null && theirs !== mine;
     } catch {
@@ -553,7 +566,7 @@ export function startRouter<R extends { readonly name: string }>(
   const reload = (): Promise<boolean> =>
     lifetime.aborted
       ? Promise.resolve(false)
-      : allowed(new URL(location.href)).then((yes) => {
+      : allowed(new URL(location.href), true).then((yes) => {
           if (!yes || lifetime.aborted || !markReloaded(page(), true)) {
             return false;
           }

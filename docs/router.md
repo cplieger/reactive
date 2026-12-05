@@ -1,6 +1,6 @@
 # Routes and the router
 
-This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere; `startRouter` needs a browser.
+This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere, except `codec.localPath`, which needs a page's `location`; `startRouter` needs a browser.
 
 In 2.6.0-dev, `loadScreen` and the codec set may still change.
 
@@ -44,7 +44,7 @@ A codec's `parse` returns `undefined` for a value it refuses, and its `format` w
 | `codec.text({ max, pattern })` | a string of at most `max` UTF-16 code units that `pattern` matches. A `g` or `y` flag is ignored |
 | `codec.int({ min, max })` | a safe integer in canonical decimal (`7`, `-3`, never `07` or `+7`), within `min` and `max` inclusive |
 | `codec.flag()` | `"1"` only, so the field reads `true` or `null` |
-| `codec.localPath()` | a path on this page's origin, such as a `next=` value. `//host`, `\\host` and `/\t/host` are refused |
+| `codec.localPath()` | a path on this page's origin, such as a `next=` value. `//host`, `\\host` and `/\t/host` are refused. Needs a page's `location`: elsewhere it refuses every value |
 
 An app's own codec is any object with `parse` and `format`.
 
@@ -116,11 +116,11 @@ The dialog is shown with `showModal()` while `open(current)` holds and closed wh
 
 `router.loadScreen(() => import("./screens/settings.js"))` resolves `{ ok: true, value }` or `{ ok: false, error, reload }`, and never throws. The current screen stays mounted while the load runs, so its draft is kept.
 
-A failed load offers `reload` only when a newer build is deployed: the router fetches its own address with `cache: "no-store"` and compares that shell's `<meta name="build-id" content="...">` with its own page's. The server's shell must carry that meta, with an id that changes whenever the bundle does. Wire-Version plays no part, because a deploy that changes only the bundle keeps it.
+A failed load offers `reload` only when a newer build is deployed: the router fetches its own address with `cache: "no-store"` and a 30-second timeout, and compares that shell's `<meta name="build-id" content="...">` with its own page's. The server's shell must carry that meta, with an id that changes whenever the bundle does. Wire-Version plays no part, because a deploy that changes only the bundle keeps it.
 
-- `reload()` asks like a move, then reloads the page after saving the reader's place. It resolves `false` when refused or the router ended.
+- `reload()` asks each guard with the current address, then `confirmLeave` with no address, because a reload leaves the page whatever the address: ui's `leavePage` then asks every form with unsaved changes. It reloads the page after saving the reader's place, and resolves `false` when refused or the router ended.
 - Each address is reloaded at most once per tab, recorded in `sessionStorage`. A load that still fails offers `reload: null`, so the app shows a recoverable error. A later success at that address clears the record.
-- With no meta on either side, a failed fetch or blocked storage, `reload` is `null`.
+- With no meta on either side, a failed or timed-out fetch, the router's end or blocked storage, `reload` is `null`.
 
 ## Redirects and event streams
 
@@ -130,4 +130,4 @@ A wire row that redirects or opens an event stream names a URL to open, not a sc
 
 - A path prefix for an app served below `/`.
 - Restoring a page from the back-forward cache.
-- A check that a path parameter's value is not `.` or `..`. The browser folds such a segment out of the path, so `href` does not read back. Give those parameters a codec that refuses them, such as `codec.text` with a `pattern`.
+- A check that a path parameter's value is not empty, `.` or `..`. The router drops an empty segment and the browser folds `.` and `..` out of the path, so `href` does not read back. Give those parameters a codec that refuses them, such as `codec.text` with a `pattern`.
