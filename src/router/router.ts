@@ -32,6 +32,14 @@ export interface Router<R> {
    * with reportError for a link or Back.
    */
   guard(ask: (to: URL) => boolean | Promise<boolean>, lifetime: AbortSignal): void;
+  /**
+   * Called by the app once it has rendered current: sets the title, marks
+   * the links to this page with aria-current="page", and moves focus and
+   * scroll. An entry with saved ones gets them back; otherwise focus goes to
+   * the fragment's heading, or root's h1 (or root) after a move, given
+   * tabindex="-1" where it takes no focus.
+   */
+  shown(opts: { readonly root: Element; readonly title: string }): void;
 }
 
 export interface RouterOptions<R> {
@@ -49,6 +57,45 @@ function indexOf(state: unknown): number | null {
   }
   const idx: unknown = (state as Record<string, unknown>)["idx"];
   return typeof idx === "number" && Number.isSafeInteger(idx) && idx >= 0 ? idx : null;
+}
+
+/** Where the reader was on an entry, which the router writes into history.state. */
+function savedOf(state: unknown): { scroll: number | null; focus: string | null } {
+  const own = typeof state === "object" && state !== null ? (state as Record<string, unknown>) : {};
+  const scroll = Object.hasOwn(own, "scroll") ? own["scroll"] : null;
+  const focus = Object.hasOwn(own, "focus") ? own["focus"] : null;
+  return typeof scroll === "number" && Number.isFinite(scroll)
+    ? { scroll, focus: typeof focus === "string" ? focus : null }
+    : { scroll: null, focus: null };
+}
+
+function focusedHref(): string | null {
+  const active = document.activeElement;
+  return active instanceof HTMLAnchorElement ? active.getAttribute("href") : null;
+}
+
+function focusable(el: Element): HTMLElement | SVGElement | null {
+  if (!(el instanceof HTMLElement || el instanceof SVGElement)) {
+    return null;
+  }
+  if (el.tabIndex < 0 && !el.hasAttribute("tabindex")) {
+    el.setAttribute("tabindex", "-1");
+  }
+  return el;
+}
+
+const HEADING = "h1, h2, h3, h4, h5, h6";
+
+/** The fragment's element, or the first heading inside one that is not a heading. */
+function fragmentTarget(hash: string): Element | null {
+  let id: string;
+  try {
+    id = decodeURIComponent(hash.slice(1));
+  } catch {
+    return null;
+  }
+  const el = id === "" ? null : document.getElementById(id);
+  return el === null || el.matches(HEADING) ? el : (el.querySelector(HEADING) ?? el);
 }
 
 function stamped(state: unknown, idx: number): Record<string, unknown> {
@@ -92,6 +139,7 @@ export function startRouter<R extends { readonly name: string }>(
     return parsed;
   };
 
+  history.scrollRestoration = "manual";
   let committed = indexOf(history.state) ?? 0;
   if (indexOf(history.state) === null) {
     history.replaceState(stamped(history.state, committed), "");
@@ -99,15 +147,56 @@ export function startRouter<R extends { readonly name: string }>(
   const current = signal<Located<R>>({
     ...canonicalise(history.state),
     cause: "load",
-    scroll: null,
-    focus: null,
+    ...savedOf(history.state),
     hash: location.hash,
   });
 
-  const move = (href: string, hash: string, replace: boolean) => {
-    if (replace) {
-      history.replaceState(stamped(history.state, committed), "", href);
+  // Forward needs the entry Back left, whose state popstate no longer
+  // reaches, so the live entry follows the reader's scroll and focus. WebKit
+  // refuses more than 100 state writes in 10 s (History.cpp,
+  // perStateObjectTimeSpanLimit), which a held Tab key reaches: the first
+  // move, and one 250 ms after the last write, writes at once, and the moves
+  // in between share one write at the window's end.
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  let wrote = -Infinity;
+  const remember = () => {
+    const own: unknown = history.state;
+    const kept = typeof own === "object" && own !== null ? own : {};
+    history.replaceState({ ...kept, scroll: window.scrollY, focus: focusedHref() }, "");
+  };
+  const record = () => {
+    settle = undefined;
+    wrote = performance.now();
+    remember();
+  };
+  const later = () => {
+    if (settle !== undefined) {
+      return;
+    }
+    const wait = wrote + 250 - performance.now();
+    if (wait <= 0) {
+      record();
     } else {
+      settle = setTimeout(record, wait);
+    }
+  };
+  // A pending write belongs to the entry being left, and after Back the live entry is another.
+  const leave = () => {
+    clearTimeout(settle);
+    settle = undefined;
+    wrote = -Infinity;
+  };
+
+  const move = (href: string, hash: string, replace: boolean) => {
+    leave();
+    if (replace) {
+      history.replaceState(
+        { ...stamped(history.state, committed), scroll: null, focus: null },
+        "",
+        href,
+      );
+    } else {
+      remember();
       // Read from the live entry: code outside the router may have pushed since.
       committed = (indexOf(history.state) ?? committed) + 1;
       history.pushState(stamped(null, committed), "", href);
@@ -159,8 +248,7 @@ export function startRouter<R extends { readonly name: string }>(
     current.value = {
       ...canonicalise(state),
       cause,
-      scroll: null,
-      focus: null,
+      ...savedOf(state),
       hash: location.hash,
     };
   };
@@ -196,6 +284,7 @@ export function startRouter<R extends { readonly name: string }>(
   window.addEventListener(
     "popstate",
     (event) => {
+      leave();
       if (restoring) {
         restoring = false;
         return;
@@ -247,8 +336,9 @@ export function startRouter<R extends { readonly name: string }>(
       if (link.target !== "" && link.target !== "_self") {
         return;
       }
-      const url = new URL(link.href);
-      if (url.origin !== location.origin) {
+      // An href the URL parser refuses comes back unresolved from link.href.
+      const url = URL.parse(link.href);
+      if (url?.origin !== location.origin) {
         return;
       }
       // url.href keeps an empty fragment's "#", which url.hash drops.
@@ -266,5 +356,56 @@ export function startRouter<R extends { readonly name: string }>(
     { signal: lifetime },
   );
 
-  return { current, go, guard };
+  window.addEventListener("scroll", later, { signal: lifetime, passive: true });
+  document.addEventListener("focusin", later, { signal: lifetime });
+  lifetime.addEventListener(
+    "abort",
+    () => {
+      clearTimeout(settle);
+    },
+    { once: true },
+  );
+
+  const pageOf = (url: URL) => routes.href(routes.parse(url.pathname, url.search).route);
+  const markCurrent = () => {
+    const here = routes.href(current.peek().route);
+    for (const a of document.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+      const url = URL.parse(a.href);
+      if (url !== null && url.origin === location.origin && pageOf(url) === here) {
+        a.setAttribute("aria-current", "page");
+      } else if (a.getAttribute("aria-current") === "page") {
+        a.removeAttribute("aria-current");
+      }
+    }
+  };
+
+  const shown = ({ root, title }: { readonly root: Element; readonly title: string }) => {
+    document.title = title;
+    markCurrent();
+    const { cause, scroll, focus, hash } = current.peek();
+    const link =
+      focus === null
+        ? undefined
+        : [...document.querySelectorAll("a[href]")].find((a) => a.getAttribute("href") === focus);
+    if (scroll !== null) {
+      const to = link ?? (cause === "load" ? null : (root.querySelector("h1") ?? root));
+      if (to !== null) {
+        focusable(to)?.focus({ preventScroll: true });
+      }
+      window.scrollTo(0, scroll);
+      return;
+    }
+    const target = hash === "" ? null : fragmentTarget(hash);
+    if (target !== null) {
+      focusable(target)?.focus({ preventScroll: true });
+      target.scrollIntoView();
+      return;
+    }
+    if (cause !== "load") {
+      focusable(root.querySelector("h1") ?? root)?.focus({ preventScroll: true });
+    }
+    window.scrollTo(0, 0);
+  };
+
+  return { current, go, guard, shown };
 }

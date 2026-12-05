@@ -203,6 +203,16 @@ describe("link capture", () => {
     expect(click(a).taken).toBe(false);
   });
 
+  it("leaves an href the URL parser refuses to the browser", () => {
+    start("/messages");
+    const a = document.createElement("a");
+    a.setAttribute("href", "http://[");
+    a.textContent = "broken";
+    document.body.append(a);
+
+    expect(click(a).taken).toBe(false);
+  });
+
   it("stops taking links once aborted", () => {
     start("/messages");
     lifetime.abort();

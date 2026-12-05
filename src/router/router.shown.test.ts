@@ -1,0 +1,277 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { startRouter } from "./index.js";
+import type { Router } from "./index.js";
+import { grelot } from "./test-helpers/fixtures.js";
+
+type GrelotRoute = Parameters<typeof grelot.href>[0];
+
+const messages = (conversation: number | null) => ({
+  name: "messages" as const,
+  params: { conversation },
+  query: { show: "all" as const },
+});
+
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+const state = () => history.state as { scroll?: unknown; focus?: unknown } | null;
+
+async function back(): Promise<void> {
+  const p = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.back();
+  await p;
+}
+
+function screen(html: string): HTMLElement {
+  const root = document.createElement("main");
+  root.innerHTML = html;
+  document.body.append(root);
+  return root;
+}
+
+function link(href: string): HTMLAnchorElement {
+  const a = document.createElement("a");
+  a.setAttribute("href", href);
+  a.textContent = href;
+  document.body.append(a);
+  return a;
+}
+
+const testPage = location.href;
+const testTitle = document.title;
+let lifetime: AbortController;
+
+function start(at: string): Router<GrelotRoute> {
+  history.pushState(null, "", at);
+  return startRouter({ routes: grelot, signal: lifetime.signal });
+}
+
+beforeEach(() => {
+  lifetime = new AbortController();
+});
+
+afterEach(() => {
+  lifetime.abort();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  document.body.replaceChildren();
+  window.scrollTo(0, 0);
+});
+
+afterAll(() => {
+  history.replaceState(null, "", testPage);
+  document.title = testTitle;
+});
+
+describe("shown", () => {
+  it("sets the title and marks every link to this page, canonical or not", async () => {
+    const router = start("/messages/1");
+    const own = link("/messages/1");
+    const spelled = link("/messages/1?show=all");
+    const other = link("/messages/2");
+    other.setAttribute("aria-current", "page");
+    const outside = link("https://example.org/messages/1");
+    const root = screen("<h1>One</h1>");
+
+    router.shown({ root, title: "One" });
+
+    expect(document.title).toBe("One");
+    expect(own.getAttribute("aria-current")).toBe("page");
+    expect(spelled.getAttribute("aria-current")).toBe("page");
+    expect(other.hasAttribute("aria-current")).toBe(false);
+    expect(outside.hasAttribute("aria-current")).toBe(false);
+
+    await router.go(messages(2));
+    router.shown({ root, title: "Two" });
+    expect(own.hasAttribute("aria-current")).toBe(false);
+    expect(other.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("leaves focus alone on load and moves it to root's h1 after a move", async () => {
+    const router = start("/messages");
+    const root = screen("<h1>Messages</h1>");
+    const h1 = root.querySelector("h1");
+
+    router.shown({ root, title: "Messages" });
+    expect(document.activeElement).toBe(document.body);
+
+    await router.go(messages(4));
+    router.shown({ root, title: "Four" });
+    expect(document.activeElement).toBe(h1);
+    expect(h1?.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("focuses root itself when it holds no h1, and keeps a tabindex already set", async () => {
+    const router = start("/messages");
+    const root = screen("<p>empty</p>");
+    root.setAttribute("tabindex", "0");
+
+    await router.go(messages(5));
+    router.shown({ root, title: "Five" });
+
+    expect(document.activeElement).toBe(root);
+    expect(root.getAttribute("tabindex")).toBe("0");
+  });
+
+  it("moves focus to the fragment's heading, or the first heading inside it", async () => {
+    const router = start("/messages");
+    const root = screen(
+      '<h1>Thread</h1><section id="m7"><p>x</p><h2>Seven</h2></section><h3 id="m8">Eight</h3>',
+    );
+
+    await router.go(messages(3), { hash: "m7" });
+    router.shown({ root, title: "Three" });
+    expect(document.activeElement).toBe(root.querySelector("h2"));
+    expect(root.querySelector("h2")?.getAttribute("tabindex")).toBe("-1");
+
+    await router.go(messages(9), { hash: "m8" });
+    router.shown({ root, title: "Nine" });
+    expect(document.activeElement).toBe(root.querySelector("#m8"));
+  });
+
+  it("falls back to the h1 for a fragment the page does not hold or cannot decode", async () => {
+    const router = start("/messages");
+    const root = screen("<h1>Thread</h1>");
+
+    await router.go(messages(3), { hash: "gone" });
+    router.shown({ root, title: "Three" });
+    expect(document.activeElement).toBe(root.querySelector("h1"));
+
+    (document.activeElement as HTMLElement).blur();
+    await router.go(messages(4), { hash: "%zz" });
+    router.shown({ root, title: "Four" });
+    expect(document.activeElement).toBe(root.querySelector("h1"));
+  });
+
+  it("scrolls a new entry to the top", async () => {
+    const router = start("/messages");
+    const root = screen('<h1>Tall</h1><div style="height: 5000px"></div>');
+    window.scrollTo(0, 900);
+
+    await router.go(messages(6));
+    router.shown({ root, title: "Six" });
+
+    expect(window.scrollY).toBe(0);
+  });
+});
+
+describe("saved scroll and focus", () => {
+  it("restores the focused link and the scroll of the entry Back returns to", async () => {
+    const router = start("/messages");
+    const root = screen('<h1>List</h1><div style="height: 5000px"></div>');
+    const agent = link("/agents/bob");
+    agent.focus();
+    window.scrollTo(0, 1200);
+
+    await router.go(messages(2));
+    expect(router.current.value.scroll).toBeNull();
+    agent.blur();
+    window.scrollTo(0, 0);
+    await frame();
+    await frame();
+
+    await back();
+    expect(router.current.value.scroll).toBe(1200);
+    expect(router.current.value.focus).toBe("/agents/bob");
+
+    router.shown({ root, title: "List" });
+    expect(document.activeElement).toBe(agent);
+    expect(window.scrollY).toBe(1200);
+  });
+
+  it("reads the saved scroll on a reload of the entry", async () => {
+    const router = start("/messages");
+    screen('<div style="height: 5000px"></div>');
+    window.scrollTo(0, 700);
+    await router.go(messages(2));
+    await back();
+    lifetime.abort();
+
+    lifetime = new AbortController();
+    const reloaded = startRouter({ routes: grelot, signal: lifetime.signal });
+
+    expect(reloaded.current.value.cause).toBe("load");
+    expect(reloaded.current.value.scroll).toBe(700);
+  });
+
+  it("forgets the saved place when the entry is replaced by another page", async () => {
+    const router = start("/messages");
+    screen('<div style="height: 5000px"></div>');
+    window.scrollTo(0, 800);
+    await router.go(messages(2));
+    await back();
+
+    await router.go(messages(3), { replace: true });
+
+    expect(state()?.scroll).toBeNull();
+    expect(router.current.value.scroll).toBeNull();
+  });
+});
+
+describe("the write throttle", () => {
+  it("writes the first move at once, and moves within 250 ms share one write at its end", () => {
+    start("/messages");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const writes = vi.spyOn(history, "replaceState");
+    const a = link("/agents/ann");
+    const b = link("/agents/bob");
+
+    a.focus();
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(state()?.focus).toBe("/agents/ann");
+
+    vi.advanceTimersByTime(100);
+    b.focus();
+    a.focus();
+    b.focus();
+    expect(writes).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(149);
+    expect(writes).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(state()?.focus).toBe("/agents/bob");
+
+    vi.advanceTimersByTime(250);
+    a.focus();
+    expect(writes).toHaveBeenCalledTimes(3);
+    expect(state()?.focus).toBe("/agents/ann");
+  });
+
+  it("drops a pending write when Back leaves the entry", async () => {
+    const router = start("/messages");
+    await router.go(messages(2));
+    const a = link("/agents/ann");
+    const b = link("/agents/bob");
+    a.focus();
+    b.focus();
+
+    await back();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(state()?.focus).not.toBe("/agents/bob");
+    expect(router.current.value.route).toEqual(messages(null));
+    a.blur();
+    const p = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    history.forward();
+    await p;
+    expect(router.current.value.focus).toBe("/agents/ann");
+  });
+
+  it("keeps a held Tab key under WebKit's 100 state writes in 10 s", async () => {
+    start("/messages");
+    const links = Array.from({ length: 150 }, (_, i) => link(`/agents/a${String(i)}`));
+    const writes = vi.spyOn(history, "replaceState");
+
+    for (const a of links) {
+      a.focus();
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(writes.mock.calls.length).toBeLessThan(10);
+    expect(state()?.focus).toBe("/agents/a149");
+  });
+});

@@ -211,7 +211,7 @@ describe("Back and Forward", () => {
       route: messages(3),
       dropped: [],
       cause: "pop",
-      scroll: null,
+      scroll: 0,
       focus: null,
       hash: "#m7",
     });
