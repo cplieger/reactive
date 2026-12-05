@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { startRouter } from "./index.js";
 import type { Router } from "./index.js";
+import { markEntry } from "./test-helpers/entry.js";
 import { grelot, seadex } from "./test-helpers/fixtures.js";
 
 type GrelotRoute = Parameters<typeof grelot.href>[0];
@@ -43,7 +44,6 @@ async function forward(): Promise<void> {
 const testPage = location.href;
 let lifetime: AbortController;
 
-// A pushed entry leaves no Forward entries, so a history.length count is exact.
 function start(at: string): Router<GrelotRoute> {
   history.pushState(null, "", at);
   return startRouter({ routes: grelot, signal: lifetime.signal });
@@ -78,24 +78,24 @@ describe("startRouter on load", () => {
 
   it("replaces an address with an invalid query by the canonical one, in the same entry", () => {
     history.pushState(null, "", "/library/7?tab=bogus&x=1#files");
-    const length = history.length;
+    const stayed = markEntry();
 
     const router = startRouter({ routes: seadex, signal: lifetime.signal });
 
     expect(address()).toBe("/library/7#files");
-    expect(history.length).toBe(length);
+    expect(stayed()).toBe(true);
     expect(router.current.value.route).toEqual(entry(7));
     expect(router.current.value.dropped).toEqual(["tab=bogus", "x=1"]);
   });
 
   it("replaces an address that spells out a fallback", () => {
     history.pushState(null, "", "/messages?show=all");
-    const length = history.length;
+    const stayed = markEntry();
 
     startRouter({ routes: grelot, signal: lifetime.signal });
 
     expect(address()).toBe("/messages");
-    expect(history.length).toBe(length);
+    expect(stayed()).toBe(true);
   });
 
   it("stamps a new entry with index 0, and a later start on the same entry keeps its index", async () => {
@@ -155,23 +155,25 @@ describe("go", () => {
   it("does nothing for a push to the current address", async () => {
     const router = start("/messages/3?show=direct#m7");
     const before = router.current.value;
-    const length = history.length;
+    const stayed = markEntry();
 
     await expect(router.go(messages(3, "direct"), { hash: "m7" })).resolves.toBe(true);
 
-    expect(history.length).toBe(length);
+    expect(stayed()).toBe(true);
     expect(router.current.value).toBe(before);
     expect(idx()).toBe(0);
   });
 
   it("pushes the same route when the fragment differs", async () => {
     const router = start("/messages/3#m7");
-    const length = history.length;
+    const left = markEntry();
 
     await router.go(messages(3));
 
     expect(address()).toBe("/messages/3");
-    expect(history.length).toBe(length + 1);
+    expect(left()).toBe(false);
+    await back();
+    expect(left()).toBe(true);
   });
 
   it("does nothing for a replace with the current address", async () => {
@@ -186,12 +188,12 @@ describe("go", () => {
   it("replaces the current entry, keeping its index", async () => {
     const router = start("/messages");
     await router.go(messages(3));
-    const length = history.length;
+    const stayed = markEntry();
 
     await expect(router.go(messages(3, "threads"), { replace: true })).resolves.toBe(true);
 
     expect(address()).toBe("/messages/3?show=threads");
-    expect(history.length).toBe(length);
+    expect(stayed()).toBe(true);
     expect(idx()).toBe(1);
     expect(router.current.value.cause).toBe("replace");
     expect(router.current.value.route).toEqual(messages(3, "threads"));
@@ -235,15 +237,16 @@ describe("Back and Forward", () => {
     const router = startRouter({ routes: seadex, signal: lifetime.signal });
     history.pushState({ idx: 1 }, "", "/library/7?tab=bogus");
     await router.go({ name: "releases", params: {}, query: { tab: "releases" } });
-    const length = history.length;
+    const ahead = markEntry();
 
     await back();
 
     expect(address()).toBe("/library/7");
-    expect(history.length).toBe(length);
     expect(idx()).toBe(1);
     expect(router.current.value.route).toEqual(entry(7));
     expect(router.current.value.dropped).toEqual(["tab=bogus"]);
+    await forward();
+    expect(ahead()).toBe(true);
   });
 });
 
@@ -257,9 +260,9 @@ describe("lifetime", () => {
     await back();
     expect(router.current.value).toBe(before);
 
-    const length = history.length;
+    const stayed = markEntry();
     await expect(router.go(messages(9))).resolves.toBe(false);
-    expect(history.length).toBe(length);
+    expect(stayed()).toBe(true);
     expect(address()).toBe("/messages");
   });
 });

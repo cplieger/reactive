@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { startRouter } from "./index.js";
 import type { Router } from "./index.js";
+import { markEntry } from "./test-helpers/entry.js";
 import { grelot, seadex } from "./test-helpers/fixtures.js";
 
 type GrelotRoute = Parameters<typeof grelot.href>[0];
@@ -88,17 +89,19 @@ afterAll(() => {
 });
 
 describe("link capture", () => {
-  it("takes a same-origin link to a route, pushes it, and lets the click bubble on", () => {
+  it("takes a same-origin link to a route, pushes it, and lets the click bubble on", async () => {
     const router = start("/messages");
-    const length = history.length;
+    const left = markEntry();
 
     expect(click(link("/messages/5"))).toEqual({ taken: true, reached: true });
 
     expect(address()).toBe("/messages/5");
-    expect(history.length).toBe(length + 1);
+    expect(left()).toBe(false);
     expect(idx()).toBe(1);
     expect(router.current.value.route).toEqual(messages(5));
     expect(router.current.value.cause).toBe("push");
+    await back();
+    expect(left()).toBe(true);
   });
 
   it("finds the link from a nested icon", () => {
@@ -145,10 +148,10 @@ describe("link capture", () => {
 
   it("takes a link to the current address and pushes nothing", () => {
     start("/messages/5");
-    const length = history.length;
+    const stayed = markEntry();
 
     expect(click(link("/messages/5")).taken).toBe(true);
-    expect(history.length).toBe(length);
+    expect(stayed()).toBe(true);
     expect(address()).toBe("/messages/5");
   });
 

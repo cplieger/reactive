@@ -24,10 +24,20 @@ export interface Router<R> {
    * does nothing. Resolves false when the move was not made.
    */
   go(route: R, opts?: { readonly replace?: boolean; readonly hash?: string }): Promise<boolean>;
+  /**
+   * Asks `ask` before every move to another page, a go, a link or Back and
+   * Forward, until lifetime aborts. A move goes ahead only when every guard,
+   * then confirmLeave, says yes; a refused Back or Forward returns to the
+   * entry it left, adding none. A guard's error rejects go, and is reported
+   * with reportError for a link or Back.
+   */
+  guard(ask: (to: URL) => boolean | Promise<boolean>, lifetime: AbortSignal): void;
 }
 
 export interface RouterOptions<R> {
   readonly routes: Routes<R>;
+  /** Asked last before every move to another page; ui's leavePage fits. */
+  readonly confirmLeave?: ((to: URL) => Promise<boolean>) | undefined;
   /** Ends the router: its listeners go, and go resolves false. */
   readonly signal: AbortSignal;
 }
@@ -60,7 +70,18 @@ const fragment = (hash: string | undefined): string =>
 export function startRouter<R extends { readonly name: string }>(
   opts: RouterOptions<R>,
 ): Router<R> {
-  const { routes, signal: lifetime } = opts;
+  const { routes, confirmLeave, signal: lifetime } = opts;
+  const guards = new Set<(to: URL) => boolean | Promise<boolean>>();
+  const asks = () => guards.size > 0 || confirmLeave !== undefined;
+  const allowed = async (to: URL): Promise<boolean> => {
+    for (const ask of [...guards]) {
+      if (!(await ask(to))) {
+        return false;
+      }
+    }
+    return confirmLeave === undefined || confirmLeave(to);
+  };
+  const page = () => location.pathname + location.search;
 
   const canonicalise = (state: unknown): Parsed<R> => {
     const parsed = routes.parse(location.pathname, location.search);
@@ -83,16 +104,7 @@ export function startRouter<R extends { readonly name: string }>(
     hash: location.hash,
   });
 
-  const go = (route: R, o?: { readonly replace?: boolean; readonly hash?: string }) => {
-    if (lifetime.aborted) {
-      return Promise.resolve(false);
-    }
-    const hash = fragment(o?.hash);
-    const href = routes.href(route) + hash;
-    if (href === location.pathname + location.search + location.hash) {
-      return Promise.resolve(true);
-    }
-    const replace = o?.replace === true;
+  const move = (href: string, hash: string, replace: boolean) => {
     if (replace) {
       history.replaceState(stamped(history.state, committed), "", href);
     } else {
@@ -108,7 +120,38 @@ export function startRouter<R extends { readonly name: string }>(
       focus: null,
       hash,
     };
-    return Promise.resolve(true);
+  };
+
+  const go = (route: R, o?: { readonly replace?: boolean; readonly hash?: string }) => {
+    if (lifetime.aborted) {
+      return Promise.resolve(false);
+    }
+    const hash = fragment(o?.hash);
+    const path = routes.href(route);
+    if (path + hash === page() + location.hash) {
+      return Promise.resolve(true);
+    }
+    const replace = o?.replace === true;
+    // Without a question the move is made before go returns, as a link click expects.
+    if (path === page() || !asks()) {
+      move(path + hash, hash, replace);
+      return Promise.resolve(true);
+    }
+    return allowed(new URL(path + hash, location.href)).then((yes) => {
+      if (!yes || lifetime.aborted) {
+        return false;
+      }
+      move(path + hash, hash, replace);
+      return true;
+    });
+  };
+
+  const guard = (ask: (to: URL) => boolean | Promise<boolean>, life: AbortSignal) => {
+    if (life.aborted) {
+      return;
+    }
+    guards.add(ask);
+    life.addEventListener("abort", () => guards.delete(ask), { once: true });
   };
 
   const arrive = (state: unknown, cause: Cause) => {
@@ -125,7 +168,7 @@ export function startRouter<R extends { readonly name: string }>(
   // A same-page fragment link makes an entry with null state and fires popstate:
   // number it as the next one, or a later Back or Forward cannot tell how far it moved.
   const stampFragment = () => {
-    if (indexOf(history.state) !== null) {
+    if (indexOf(history.state) !== null || page() !== routes.href(current.peek().route)) {
       return false;
     }
     history.replaceState(stamped(history.state, committed + 1), "");
@@ -133,12 +176,55 @@ export function startRouter<R extends { readonly name: string }>(
     return true;
   };
 
+  // The browser has already moved when popstate fires, so a refusal travels
+  // back by the index difference, and that travel's own popstate is swallowed.
+  let restoring = false;
+  let asking = false;
+  const restore = () => {
+    const at = indexOf(history.state);
+    if (at === null) {
+      // An entry pushed outside the router carries no index to travel back by.
+      committed += 1;
+      const { route, hash } = current.peek();
+      history.pushState(stamped(null, committed), "", routes.href(route) + hash);
+    } else if (at !== committed) {
+      restoring = true;
+      history.go(committed - at);
+    }
+  };
+
   window.addEventListener(
     "popstate",
     (event) => {
-      if (!stampFragment()) {
-        arrive(event.state, "pop");
+      if (restoring) {
+        restoring = false;
+        return;
       }
+      if (asking || stampFragment()) {
+        return;
+      }
+      const { route } = routes.parse(location.pathname, location.search);
+      if (!asks() || routes.href(route) === routes.href(current.peek().route)) {
+        arrive(event.state, "pop");
+        return;
+      }
+      asking = true;
+      void allowed(new URL(location.href))
+        .catch((error: unknown) => {
+          reportError(error);
+          return false;
+        })
+        .then((yes) => {
+          asking = false;
+          if (lifetime.aborted) {
+            return;
+          }
+          if (yes) {
+            arrive(history.state, "pop");
+          } else {
+            restore();
+          }
+        });
     },
     { signal: lifetime },
   );
@@ -175,10 +261,10 @@ export function startRouter<R extends { readonly name: string }>(
         return;
       }
       event.preventDefault();
-      void go(route, { hash: url.hash });
+      go(route, { hash: url.hash }).catch(reportError);
     },
     { signal: lifetime },
   );
 
-  return { current, go };
+  return { current, go, guard };
 }
