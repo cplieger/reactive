@@ -1,4 +1,4 @@
-import { signal } from "../signal/signal.js";
+import { signal, subscribe } from "../signal/signal.js";
 import type { ReadonlySignal } from "../signal/signal.js";
 import type { Parsed, Routes } from "./routes.js";
 
@@ -40,6 +40,18 @@ export interface Router<R> {
    * tabindex="-1" where it takes no focus.
    */
   shown(opts: { readonly root: Element; readonly title: string }): void;
+  /**
+   * Makes dialog a route, until lifetime aborts: it is shown as a modal while
+   * open(current) holds and closed when that stops. When the reader closes it,
+   * the router goes Back if the entry was pushed from close(route)'s address,
+   * and otherwise replaces the entry with close(route); a refused or failed
+   * move shows it again.
+   */
+  bindDialog(
+    dialog: HTMLDialogElement,
+    opts: { readonly open: (route: R) => boolean; readonly close: (route: R) => R },
+    lifetime: AbortSignal,
+  ): void;
 }
 
 export interface RouterOptions<R> {
@@ -67,6 +79,15 @@ function savedOf(state: unknown): { scroll: number | null; focus: string | null 
   return typeof scroll === "number" && Number.isFinite(scroll)
     ? { scroll, focus: typeof focus === "string" ? focus : null }
     : { scroll: null, focus: null };
+}
+
+/** The address the router pushed this entry from, which it writes into history.state. */
+function fromOf(state: unknown): string | null {
+  if (typeof state !== "object" || state === null || !Object.hasOwn(state, "from")) {
+    return null;
+  }
+  const from: unknown = (state as Record<string, unknown>)["from"];
+  return typeof from === "string" ? from : null;
 }
 
 function focusedHref(): string | null {
@@ -199,7 +220,7 @@ export function startRouter<R extends { readonly name: string }>(
       remember();
       // Read from the live entry: code outside the router may have pushed since.
       committed = (indexOf(history.state) ?? committed) + 1;
-      history.pushState(stamped(null, committed), "", href);
+      history.pushState({ ...stamped(null, committed), from: page() }, "", href);
     }
     const url = new URL(href, location.href);
     current.value = {
@@ -268,6 +289,7 @@ export function startRouter<R extends { readonly name: string }>(
   // back by the index difference, and that travel's own popstate is swallowed.
   let restoring = false;
   let asking = false;
+  const dialogs = new Set<() => void>();
   const restore = () => {
     const at = indexOf(history.state);
     if (at === null) {
@@ -312,6 +334,10 @@ export function startRouter<R extends { readonly name: string }>(
             arrive(history.state, "pop");
           } else {
             restore();
+            // current did not change, so a dialog whose close made this Back is shown again here.
+            for (const sync of dialogs) {
+              sync();
+            }
           }
         });
     },
@@ -407,5 +433,55 @@ export function startRouter<R extends { readonly name: string }>(
     window.scrollTo(0, 0);
   };
 
-  return { current, go, guard, shown };
+  const bindDialog: Router<R>["bindDialog"] = (dialog, { open, close }, life) => {
+    const bound = AbortSignal.any([lifetime, life]);
+    if (bound.aborted) {
+      return;
+    }
+    const sync = () => {
+      const wanted = open(current.peek().route);
+      if (wanted && !dialog.open) {
+        dialog.showModal();
+      } else if (!wanted && dialog.open) {
+        dialog.close();
+      }
+    };
+    dialogs.add(sync);
+    const stop = subscribe(current, sync);
+    bound.addEventListener(
+      "abort",
+      () => {
+        stop();
+        dialogs.delete(sync);
+      },
+      { once: true },
+    );
+    dialog.addEventListener(
+      "close",
+      () => {
+        const { route } = current.peek();
+        if (!open(route)) {
+          return;
+        }
+        const to = close(route);
+        if (fromOf(history.state) === routes.href(to)) {
+          history.back();
+          return;
+        }
+        void go(to, { replace: true })
+          .catch((error: unknown) => {
+            reportError(error);
+            return false;
+          })
+          .then((yes) => {
+            if (!yes && !bound.aborted) {
+              sync();
+            }
+          });
+      },
+      { signal: bound },
+    );
+  };
+
+  return { current, go, guard, shown, bindDialog };
 }
