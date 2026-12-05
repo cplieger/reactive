@@ -179,6 +179,244 @@ export function _resetClientForTest(): void {
   realm = undefined;
 }
 
+/** Header names a spec's `headers` may not carry: the transport sets or owns each. */
+const TRANSPORT_HEADERS = new Set([
+  "content-type",
+  "if-none-match",
+  "idempotency-key",
+  "wire-version",
+  "account-expect",
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+]);
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+/** httpwire's key format: 22 to 255 base64url characters inside the sf-string. */
+const KEY = /^[A-Za-z0-9_-]{22,255}$/;
+
+/** @internal The request {@link clientRequest} sends, built before any send. */
+export interface Prepared {
+  readonly url: string;
+  readonly init: RequestInit;
+  /** Every method but GET and HEAD. */
+  readonly write: boolean;
+}
+
+type Fields<K extends string> = Partial<Readonly<Record<K, unknown>>>;
+
+/** A null-prototype copy of `v`'s own enumerable properties, each read once; `undefined` for a non-object. */
+function ownCopy(v: unknown): Fields<string> | undefined {
+  return typeof v === "object" && v !== null
+    ? Object.assign(Object.create(null) as Record<string, unknown>, v)
+    : undefined;
+}
+
+function isStrings(v: unknown): v is readonly string[] {
+  return Array.isArray(v) && v.every((s) => typeof s === "string");
+}
+
+/** `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
+function sfString(s: string): string | undefined {
+  return /^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : undefined;
+}
+
+function decodeSegment(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether `method` and `pathname` match `route`, `METHOD /pattern` in Go's ServeMux path syntax:
+ * `{name}` takes one non-empty segment, a final `{name...}` the rest, a final `{$}` only a
+ * trailing slash; literal segments compare with the path's decoded segments.
+ */
+function routeMatches(route: string, method: string, pathname: string): boolean {
+  const space = route.indexOf(" ");
+  const routeMethod = route.slice(0, space);
+  const pattern = route.slice(space + 1);
+  if (space < 0 || !pattern.startsWith("/")) {
+    return false;
+  }
+  if (routeMethod !== method && !(method === "HEAD" && routeMethod === "GET")) {
+    return false;
+  }
+  const want = pattern.split("/");
+  const got = pathname.split("/");
+  for (const [i, w] of want.entries()) {
+    const last = i === want.length - 1;
+    if (last && /^\{\w+\.\.\.\}$/.test(w)) {
+      return got.length >= want.length;
+    }
+    if (last && w === "{$}") {
+      return got.length === want.length && got[i] === "";
+    }
+    const g = got[i];
+    if (g === undefined) {
+      return false;
+    }
+    if (/^\{\w+\}$/.test(w) ? g === "" : decodeSegment(g) !== w) {
+      return false;
+    }
+  }
+  return got.length === want.length;
+}
+
+function validAnswer(shape: unknown): boolean {
+  const s: Fields<"body" | "types"> | undefined = ownCopy(shape);
+  return s?.body === "none" || s?.body === "json" || (s?.body === "bytes" && isStrings(s.types));
+}
+
+/**
+ * @internal Rule 1: build the request `spec` and `opts` describe, or answer `undefined` when it
+ * cannot be built or breaks a rule of the contract, so nothing is sent. Reads the spec and the
+ * options once, own properties only.
+ */
+export function prepare(
+  spec: EndpointSpec | ConditionalSpec,
+  opts: ClientOpts | undefined,
+  wireVersion: string,
+): Prepared | undefined {
+  const s: Fields<keyof ConditionalSpec> | undefined = ownCopy(spec);
+  const o: Fields<keyof ClientOpts> | undefined = opts === undefined ? {} : ownCopy(opts);
+  if (s === undefined || o === undefined) {
+    return undefined;
+  }
+  const { method, path, operation, route, setsAccount, ifNoneMatch } = s;
+  const answers = ownCopy(s.answers);
+  const body: Fields<"kind" | "value" | "type"> | undefined =
+    s.body === undefined ? undefined : ownCopy(s.body);
+  const replay: Fields<"windowMs"> | undefined =
+    s.replay === undefined ? undefined : ownCopy(s.replay);
+  const rowHeaders = s.headers === undefined ? {} : ownCopy(s.headers);
+  const { signal, timeoutMs, key, expect } = o;
+  if (
+    typeof method !== "string" ||
+    !METHODS.has(method) ||
+    typeof path !== "string" ||
+    typeof operation !== "string" ||
+    typeof route !== "string" ||
+    answers === undefined ||
+    rowHeaders === undefined ||
+    (s.body !== undefined && body === undefined) ||
+    (s.replay !== undefined && replay === undefined) ||
+    !isStrings(s.codes) ||
+    !isStrings(s.noEffect) ||
+    !isStrings(s.preLookup) ||
+    (setsAccount !== undefined && setsAccount !== true) ||
+    (signal !== undefined && !(signal instanceof AbortSignal)) ||
+    (timeoutMs !== undefined &&
+      !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs > 0)) ||
+    (expect !== undefined && typeof expect !== "string")
+  ) {
+    return undefined;
+  }
+  const write = method !== "GET" && method !== "HEAD";
+  const answerShapes = Object.entries(answers);
+  if (
+    !answerShapes.every(([status, shape]) => /^2\d\d$/.test(status) && validAnswer(shape)) ||
+    (ifNoneMatch !== undefined && (method !== "GET" || typeof ifNoneMatch !== "string")) ||
+    (body !== undefined && !write)
+  ) {
+    return undefined;
+  }
+  if (replay === undefined) {
+    if (key !== undefined) {
+      return undefined;
+    }
+  } else if (
+    typeof replay.windowMs !== "number" ||
+    !Number.isSafeInteger(replay.windowMs) ||
+    replay.windowMs <= 0 ||
+    !write ||
+    setsAccount === true ||
+    ifNoneMatch !== undefined ||
+    body?.kind === "bytes" ||
+    answerShapes.some(([, shape]) => ownCopy(shape)?.["body"] === "bytes") ||
+    typeof key !== "string" ||
+    !KEY.test(key)
+  ) {
+    return undefined;
+  }
+
+  const page = (globalThis as { location?: Location }).location;
+  let url: URL;
+  try {
+    url = new URL(path, page?.href);
+  } catch {
+    return undefined;
+  }
+  if (
+    url.origin !== page?.origin ||
+    url.username !== "" ||
+    url.password !== "" ||
+    !routeMatches(route, method, url.pathname)
+  ) {
+    return undefined;
+  }
+
+  let payload: BodyInit | null = null;
+  const headers = new Headers();
+  const names = new Set<string>();
+  try {
+    for (const [name, value] of Object.entries(rowHeaders)) {
+      const lower = name.toLowerCase();
+      if (typeof value !== "string" || names.has(lower) || TRANSPORT_HEADERS.has(lower)) {
+        return undefined;
+      }
+      names.add(lower);
+      headers.append(name, value);
+    }
+    if (body?.kind === "json") {
+      const text: unknown = JSON.stringify(body.value);
+      if (typeof text !== "string") {
+        return undefined;
+      }
+      payload = text;
+      headers.set("Content-Type", "application/json");
+    } else if (body?.kind === "bytes") {
+      if (!(body.value instanceof Blob) || typeof body.type !== "string" || body.type === "") {
+        return undefined;
+      }
+      payload = body.value;
+      headers.set("Content-Type", body.type);
+    } else if (body !== undefined) {
+      return undefined;
+    }
+    if (write) {
+      headers.set("Wire-Version", wireVersion);
+    }
+    if (typeof key === "string") {
+      headers.set("Idempotency-Key", `"${key}"`);
+    }
+    if (ifNoneMatch !== undefined) {
+      headers.set("If-None-Match", ifNoneMatch);
+    }
+    if (expect !== undefined) {
+      const value = sfString(expect);
+      if (value === undefined) {
+        return undefined;
+      }
+      headers.set("Account-Expect", value);
+    }
+  } catch {
+    // JSON.stringify threw (a cycle, a BigInt, a throwing toJSON) or Headers refused a name or value.
+    return undefined;
+  }
+  const init: RequestInit = Object.assign(Object.create(null) as RequestInit, {
+    method,
+    headers,
+    body: payload,
+    mode: "same-origin",
+    cache: "no-store",
+    redirect: "manual",
+    credentials: "same-origin",
+  } satisfies RequestInit);
+  return { url: url.href, init, write };
+}
+
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
 
 /**
