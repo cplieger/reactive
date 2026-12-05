@@ -139,7 +139,17 @@ function focusable(el: Element): HTMLElement | SVGElement | null {
 }
 
 const HEADING = "h1, h2, h3, h4, h5, h6";
+// Matches an SVG <a> too, whose href and target are not strings, so both are read as attributes.
 const LINK = "a[href], area[href]";
+
+const hrefOf = (link: Element): URL | null =>
+  URL.parse(link.getAttribute("href") ?? "", link.baseURI);
+
+// HTML "get an element's target": without its own, a link takes the first base element's.
+const targetOf = (link: Element): string =>
+  link.getAttribute("target") ??
+  document.querySelector("base[target]")?.getAttribute("target") ??
+  "";
 
 /** The fragment's element, or the first heading inside one that is not a heading. */
 function fragmentTarget(hash: string): Element | null {
@@ -191,12 +201,13 @@ const fragment = (hash: string | undefined): string =>
   hash === undefined || hash === "" || hash === "#" ? "" : hash.startsWith("#") ? hash : `#${hash}`;
 
 /**
- * Follows the address: rewrites a non-canonical address of one of its routes
- * in place on load and on Back or Forward, numbers each history entry it reaches, reads Back and
- * Forward into current, and opens a plain click on a same-origin link to one
- * of its routes with go, until signal aborts. A link to a document route, to
- * a path no route answers or to a fragment of the current page is left to the
- * browser.
+ * Follows the address until signal aborts: rewrites a non-canonical address of
+ * one of its routes in place on load and on Back or Forward, numbers each
+ * history entry it reaches, reads Back and Forward into current, and opens a
+ * plain click on a same-origin link to one of its routes with go. A plain
+ * click on another http(s) link (another origin, a path no route answers, a
+ * document route) loads it in full after the same questions; a fragment of
+ * the current page and any other scheme are left to the browser.
  */
 export function startRouter<R extends { readonly name: string }>(
   opts: RouterOptions<R>,
@@ -224,6 +235,7 @@ export function startRouter<R extends { readonly name: string }>(
     return parsed;
   };
 
+  const restoration = history.scrollRestoration;
   history.scrollRestoration = "manual";
   let committed = indexOf(history.state) ?? 0;
   if (indexOf(history.state) === null) {
@@ -235,6 +247,8 @@ export function startRouter<R extends { readonly name: string }>(
     ...savedOf(history.state),
     hash: location.hash,
   });
+  // The address's own spelling, because a not-found route's href drops its query.
+  let committedPage = page();
 
   // Forward needs the entry Back left, whose state popstate no longer
   // reaches, so the live entry follows the reader's scroll and focus. WebKit
@@ -293,6 +307,7 @@ export function startRouter<R extends { readonly name: string }>(
       committed = (indexOf(history.state) ?? committed) + 1;
       history.pushState({ ...stamped(null, committed), from: page() }, "", href);
     }
+    committedPage = page();
     const url = new URL(href, location.href);
     current.value = {
       ...routes.parse(url.pathname, url.search),
@@ -356,8 +371,10 @@ export function startRouter<R extends { readonly name: string }>(
 
   const arrive = (state: unknown, cause: Cause) => {
     committed = indexOf(state) ?? committed;
+    const parsed = canonicalise(state);
+    committedPage = page();
     current.value = {
-      ...canonicalise(state),
+      ...parsed,
       cause,
       ...savedOf(state),
       hash: location.hash,
@@ -367,7 +384,7 @@ export function startRouter<R extends { readonly name: string }>(
   // A same-page fragment link makes an entry with null state and fires popstate:
   // number it as the next one, or a later Back or Forward cannot tell how far it moved.
   const stampFragment = () => {
-    if (indexOf(history.state) !== null || page() !== routes.href(current.peek().route)) {
+    if (indexOf(history.state) !== null || page() !== committedPage) {
       return false;
     }
     history.replaceState(stamped(history.state, committed + 1), "");
@@ -457,31 +474,39 @@ export function startRouter<R extends { readonly name: string }>(
       // composedPath, not target: target is retargeted to the shadow host at the document.
       const start = event.composedPath()[0];
       const link = start instanceof Element ? start.closest(LINK) : null;
-      if (
-        !(link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement) ||
-        link.hasAttribute("download")
-      ) {
+      if (link === null || link.hasAttribute("download")) {
         return;
       }
-      if (link.target !== "" && link.target !== "_self") {
+      const target = targetOf(link);
+      if (target !== "" && target !== "_self") {
         return;
       }
-      // An href the URL parser refuses comes back unresolved from link.href.
-      const url = URL.parse(link.href);
-      if (url?.origin !== location.origin) {
+      const url = hrefOf(link);
+      if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) {
         return;
       }
+      const own = url.origin === location.origin;
       // url.href keeps an empty fragment's "#", which url.hash drops.
-      const samePage = url.pathname === location.pathname && url.search === location.search;
-      if (samePage && url.href.includes("#")) {
+      if (own && url.pathname + url.search === page() && url.href.includes("#")) {
         return;
       }
-      const { route } = routes.parse(url.pathname, url.search);
-      if (route.name === "not-found" || routes.isDocument(route)) {
+      const { route } = own ? routes.parse(url.pathname, url.search) : { route: null };
+      const taken = route !== null && route.name !== "not-found" && !routes.isDocument(route);
+      if (!taken && !asks()) {
         return;
       }
       event.preventDefault();
-      go(route, { hash: url.hash }).catch(reportError);
+      if (route !== null && route.name !== "not-found") {
+        go(route, { hash: url.hash }).catch(reportError);
+        return;
+      }
+      allowed(url)
+        .then((yes) => {
+          if (yes && !lifetime.aborted) {
+            enter(url.href, false);
+          }
+        })
+        .catch(reportError);
     },
     { signal: lifetime },
   );
@@ -492,6 +517,7 @@ export function startRouter<R extends { readonly name: string }>(
     "abort",
     () => {
       clearTimeout(settle);
+      history.scrollRestoration = restoration;
     },
     { once: true },
   );
@@ -499,8 +525,8 @@ export function startRouter<R extends { readonly name: string }>(
   const pageOf = (url: URL) => routes.href(routes.parse(url.pathname, url.search).route);
   const markCurrent = () => {
     const here = routes.href(current.peek().route);
-    for (const a of document.querySelectorAll<HTMLAnchorElement | HTMLAreaElement>(LINK)) {
-      const url = URL.parse(a.href);
+    for (const a of document.querySelectorAll(LINK)) {
+      const url = hrefOf(a);
       if (url !== null && url.origin === location.origin && pageOf(url) === here) {
         a.setAttribute("aria-current", "page");
       } else if (a.getAttribute("aria-current") === "page") {

@@ -269,6 +269,97 @@ describe("guard on a link", () => {
   });
 });
 
+describe("guard on a link the router does not take", () => {
+  const leaving = [
+    ["another origin", "https://example.com/elsewhere?x=1", "/elsewhere?x=1"],
+    ["a path no route answers", "/nowhere?x=1#a", "/nowhere?x=1#a"],
+    ["a document route", "/sign-in?next=%2Fmessages", "/sign-in?next=%2Fmessages"],
+  ] as const;
+
+  it.each(leaving)(
+    "asks before a link to %s, and loads nothing on a refusal",
+    async (_, href, to) => {
+      const leave = new Asker();
+      const router = start("/messages/1", leave.ask);
+      const caught = catchLoads();
+
+      expect(click(link(href))).toBe(true);
+      expect(leave.asked).toEqual([to]);
+      leave.answer(false);
+      await settle();
+      caught.stop();
+
+      expect(caught.loads).toEqual([]);
+      expect(address()).toBe("/messages/1");
+      expect(router.current.value.route).toEqual(messages(1));
+    },
+  );
+
+  it.each(leaving)("loads a link to %s once every guard says yes", async (_, href, to) => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const first = vi.fn(() => true);
+    router.guard(first, lifetime.signal);
+    const caught = catchLoads();
+
+    click(link(href));
+    await settle();
+    leave.answer(true);
+    await settle();
+    caught.stop();
+
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(caught.loads).toEqual([`push ${to}`]);
+    expect(address()).toBe("/messages/1");
+  });
+
+  it.each(leaving)("leaves a link to %s to the browser when nothing is left to ask", (_, href) => {
+    const router = start("/messages/1");
+    const screen = new AbortController();
+    router.guard(() => false, screen.signal);
+    screen.abort();
+
+    expect(click(link(href))).toBe(false);
+  });
+
+  it("leaves a link with another scheme to the browser, asking nothing", () => {
+    const leave = new Asker();
+    start("/messages/1", leave.ask);
+
+    expect(click(link("mailto:owner@example.com"))).toBe(false);
+    expect(leave.asked).toEqual([]);
+  });
+
+  it("reports a guard's error and loads nothing", async () => {
+    const reported = vi.spyOn(window, "reportError").mockImplementation(() => undefined);
+    const router = start("/messages/1");
+    const fault = new Error("guard failed");
+    router.guard(() => Promise.reject(fault), lifetime.signal);
+    const caught = catchLoads();
+
+    expect(click(link("/nowhere"))).toBe(true);
+    await settle();
+    caught.stop();
+
+    expect(reported).toHaveBeenCalledWith(fault);
+    expect(caught.loads).toEqual([]);
+  });
+
+  it("loads nothing when the router ends during the question", async () => {
+    const leave = new Asker();
+    start("/messages/1", leave.ask);
+    const caught = catchLoads();
+
+    click(link("https://example.com/elsewhere"));
+    lifetime.abort();
+    leave.answer(true);
+    await settle();
+    caught.stop();
+
+    expect(caught.loads).toEqual([]);
+  });
+});
+
 describe("guard on Back and Forward", () => {
   async function twoEntries(leave?: Asker) {
     const router = start("/messages/1", leave?.ask);

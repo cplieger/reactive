@@ -300,7 +300,33 @@ describe("Back and Forward", () => {
   });
 });
 
+describe("a fragment on an address no route answers", () => {
+  it("numbers the browser's fragment entry as the next one, with cause push", async () => {
+    const router = start("/nowhere?x=1");
+    const changed = new Promise<void>((resolve) => {
+      window.addEventListener("hashchange", () => resolve(), { once: true });
+    });
+
+    location.hash = "m1";
+    await changed;
+
+    expect(address()).toBe("/nowhere?x=1#m1");
+    expect(idx()).toBe(1);
+    expect(router.current.value.cause).toBe("push");
+    expect(router.current.value.hash).toBe("#m1");
+  });
+});
+
 describe("lifetime", () => {
+  it("gives scroll restoration back to the browser once aborted", () => {
+    history.scrollRestoration = "auto";
+    start("/messages");
+    expect(history.scrollRestoration).toBe("manual");
+
+    lifetime.abort();
+    expect(history.scrollRestoration).toBe("auto");
+  });
+
   it("stops reading Back once aborted, and go then writes nothing", async () => {
     const router = start("/messages");
     await router.go(messages(3));

@@ -30,7 +30,7 @@ export type Route = Parameters<typeof routes.href>[0];
 - A path is literal segments and `:name` parameters. Only the last parameter may be optional (`:name?`). Each parameter needs exactly one codec in `params`, and a table it cannot read throws `TypeError`.
 - `query(codec)` reads a key as its value or `null`. `query(codec, fallback)` reads an absent or refused key as `fallback`, and `href` leaves a value equal to the fallback out of the address.
 - `queryAll(codec)` reads a repeatable key, such as `?status=new&status=grabbed`, as a list of every value the codec takes, without repeats and ordered by formatted value, and an absent key as `[]`. `href` writes one `key=value` per member and nothing for `[]`.
-- `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. The router never takes a link to it, and `router.go` loads it in full.
+- `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. A link to it, and `router.go`, load it in full after the guards say yes.
 - `invalid: "drop"` reads a refused optional parameter as `null`. By default a refused parameter makes the address not-found.
 
 The route values are typed from the table: `{ name: "messages", params: { conversation: string | null }, query: { show: "all" | "unread"; problems: true | null } }`, and `{ name: "not-found", path }` for an address no route answers.
@@ -77,12 +77,12 @@ effect(() => {
 - `router.current` is a signal of `{ route, dropped, cause, scroll, focus, hash }`. `cause` is `"load"`, `"push"`, `"replace"` or `"pop"`.
 - On load, and on Back or Forward, a non-canonical address is replaced in place by the canonical one, so a refused query value never stays in the address bar. An address no route answers is left as it is.
 - `router.go(route, { replace, hash })` pushes the route, or replaces the entry with it. A document route is loaded in full with `location.assign`, or `location.replace` for `replace`, after the same questions, and `current` stays as it is. A move to the current address does nothing. It resolves `false` when a guard refused or the router ended.
-- The router takes a plain primary click on a same-origin link to one of its routes, including a link inside an open shadow root. It leaves to the browser a click with a modifier key or another button, a link with `download` or a `target` other than `_self`, another origin, a document route, a path no route answers and a fragment of the current page. It calls `preventDefault()` and never stops the click's propagation.
-- Aborting `signal` removes every listener, and `go` then resolves `false`.
+- The router takes a plain primary click on a same-origin link to one of its routes, an SVG link or a link inside an open shadow root included. A plain click on another http(s) link (another origin, a document route, a path no route answers) is asked about like a move, then loaded in full; with no guard and no `confirmLeave`, it is left to the browser. The router also leaves to the browser a click with a modifier key or another button, a link with `download` or a `target` other than `_self` (its own or the `<base>` element's), another scheme such as `mailto:`, and a fragment of the current page. It calls `preventDefault()` only on a click it takes, and never stops the click's propagation.
+- Aborting `signal` removes every listener and gives `history.scrollRestoration` back its old value, and `go` then resolves `false`.
 
 ## Asking before a move
 
-Every move to another page, whether `go`, a link, Back or Forward, asks each guard registered with `router.guard(ask, lifetime)` in order, then `confirmLeave`. The first no stops the move. A move to a fragment of the current page asks nothing.
+Every move to another page, whether `go`, a link (one leaving the app included), Back or Forward, asks each guard registered with `router.guard(ask, lifetime)` in order, then `confirmLeave`. The first no stops the move. A move to a fragment of the current page asks nothing.
 
 Pass ui's `leavePage` as `confirmLeave`, so a form with unsaved changes asks once. ui's own link guard re-clicks a link after the reader discards, and by then `leavePage` answers yes at once, so each move asks one question. Register a guard for work that is not a form, such as an upload in progress.
 
@@ -127,7 +127,7 @@ A failed load offers `reload` only when a newer build is deployed: the router fe
 
 ## Redirects and event streams
 
-A wire row that redirects or opens an event stream names a URL to open, not a screen. Send it with `location.assign`, or with a link whose route is marked `document: true`. The router never takes such a URL.
+A wire row that redirects or opens an event stream names a URL to open, not a screen. Send it with `location.assign`, or with a link whose route is marked `document: true`. The router never shows such a URL as a route: it asks the guards, then loads it in full.
 
 ## Unsupported by design
 

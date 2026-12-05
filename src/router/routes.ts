@@ -18,7 +18,7 @@ export interface QueryField<T, F extends boolean = boolean> {
   readonly hasFallback: F;
 }
 
-/** Declares a query key: it reads `fallback` when absent or refused, else null, and `href` leaves the fallback out. */
+/** Declares a query key that reads null when absent or refused. */
 export function query<T>(c: Codec<T>): QueryField<T, false>;
 /** Declares a query key that reads `fallback` when absent or refused; `href` leaves it out. */
 export function query<T>(c: Codec<T>, fallback: T): QueryField<T, true>;

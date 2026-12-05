@@ -127,6 +127,30 @@ describe("link capture", () => {
     expect(address()).toBe("/messages/9");
   });
 
+  it("takes an SVG link to a route", () => {
+    start("/messages");
+    const holder = document.createElement("div");
+    holder.innerHTML =
+      '<svg viewBox="0 0 1 1"><a href="/messages/10"><rect width="1" height="1"></rect></a></svg>';
+    document.body.append(holder);
+
+    expect(click(holder.querySelector("rect") ?? holder).taken).toBe(true);
+    expect(address()).toBe("/messages/10");
+  });
+
+  it("leaves a link to the browser when the page's base element names another target", () => {
+    start("/messages");
+    const base = document.createElement("base");
+    base.target = "_blank";
+    document.head.append(base);
+    try {
+      expect(click(link("/messages/5")).taken).toBe(false);
+      expect(click(link("/messages/5", { target: "_self" })).taken).toBe(true);
+    } finally {
+      base.remove();
+    }
+  });
+
   it("finds a link inside an open shadow root", () => {
     start("/messages");
     const host = document.createElement("div");
