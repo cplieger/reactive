@@ -4,12 +4,13 @@ This page covers how to set up an instance and shape each request, for a develop
 
 ## Instance settings
 
-`createFetch(config?)` copies the settings and freezes them, so nothing changes them later. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
+`createFetch(config?)` copies the settings and freezes them, so nothing changes them later. Every setting counts only as the config's own property, as [Settings objects](security-model.md#settings-objects) explains. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
 
 | Key | Default | Description |
 | --- | --- | --- |
 | `baseUrl` | _(unset)_ | Put before every path. Must be an absolute URL for the [path rules](security-model.md#paths-and-base-urls) to hold |
 | `credentials` | _(unset)_ | The `RequestInit.credentials` mode for every request, such as `"include"` for cookies |
+| `redirect` | _(unset)_, `"follow"` | What every request does on a redirect: `"follow"` or `"error"`. A request's own `redirect` wins. See [Redirects](#redirects) |
 | `prepareHeaders` | _(unset)_ | A hook that sets headers on every request. See below |
 | `fetchFn` | the global `fetch` | Another `fetch` implementation, for server-side rendering or tests |
 | `maxResponseBytes` | _(unset)_, no limit | A cap on the response body size. See [the size cap](security-model.md#response-size-cap) |
@@ -32,7 +33,7 @@ To change a setting, create a new instance, for example `createFetch({ ...oldCon
 
 ## Headers per request
 
-`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
+`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
 
 The request timeout starts after the hook returns, so it does not bound the hook. A hook that can hang, such as a token refresh over the network, needs its own time limit.
 
@@ -55,18 +56,19 @@ The hook's return value is ignored, and a throw or a rejected promise cannot rep
 
 ## Request options
 
-Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` to read the body with `as: "blob"`. `apiGetTyped` and `apiPostTyped` take `RequestOptions<T>` only. The `apiPost`, `apiPut` and `apiPatch` helpers take the body as their second argument.
+Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` to read the body with `as: "blob"`. `apiGetTyped` and `apiPostTyped` take `RequestOptions<T>` only. Options are plain data: a helper copies them with object spread, which drops a non-enumerable property. `apiGetTyped` and `apiPostTyped` run their positional decoder and ignore `opts.decoder`. Every other JSON helper, plain or raw, takes its `decoder` in the options, so `apiPut(path, body, { decoder })` validates a PUT's answer as `apiPostTyped` does a POST's. The `apiPost`, `apiPut` and `apiPatch` helpers take the body as their second argument.
 
 | Option | Description |
 | --- | --- |
-| `body` | Sent as JSON with `Content-Type: application/json`, on any method except GET |
-| `rawBody` | A pre-encoded `BodyInit`, sent as it is on any method except GET, with no `Content-Type`. Set the type in `headers`. Not allowed with `body` |
+| `body` | Sent as JSON with `Content-Type: application/json`, on any method except GET and HEAD |
+| `rawBody` | A pre-encoded `BodyInit`, sent as it is on any method except GET and HEAD. The library adds no `Content-Type`, but `fetch` infers one when the headers have none, such as `text/plain;charset=UTF-8` for a string. Set the type in `headers`. Not allowed with `body` |
 | `signal` | Your `AbortSignal`, combined with the timeout |
-| `headers` | A plain object or `Headers`, merged before `prepareHeaders` |
+| `headers` | A plain object or `Headers`, merged before `prepareHeaders`. Read only as the options' own property |
 | `decoder` | Validates a 2xx body. See [Decoders](results.md#decoders) |
 | `timeoutMs` | Overrides the 30,000 ms default for this request. Must be a finite number from 0 to `Number.MAX_SAFE_INTEGER` |
 | `ignoreBody` | Skips reading a 2xx body. `data` is `undefined` and the decoder is not called. Error bodies are still read |
 | `as` | `"json"`, the default, or `"blob"`. See [Binary responses](#binary-responses) |
+| `redirect` | `"follow"` or `"error"` for this request, over the instance's `redirect`. See [Redirects](#redirects) |
 
 ```typescript
 const controller = new AbortController();
@@ -89,6 +91,22 @@ if (res.ok) img.src = URL.createObjectURL(res.data);
 The `Blob`'s `type` is the response's `Content-Type`, lowercased, or empty when there is none or it holds a character outside printable ASCII. An empty body and a 204 both give an empty `Blob`. `maxResponseBytes` caps the body as it does for JSON. A non-2xx response is still read as JSON, so its `code` and `body` reach you as with any other request.
 
 The compiler refuses a `decoder` or `ignoreBody` with `as: "blob"`, and a type argument other than `Blob`. From JavaScript, either option with `as: "blob"` is an `invalid` request and is not sent. `apiGetTyped` and `apiPostTyped` always read JSON.
+
+## Redirects
+
+A request follows a redirect unless `redirect` says otherwise. On a 307 or 308 the browser sends the same method and body again to the new location, so a write that meets one reaches a URL the caller never chose. Set `redirect: "error"` on a request, or on the instance for every request, to refuse it:
+
+```typescript
+const api = createFetch({ redirect: "error" });
+const res = await api.apiPostRaw("/password", { password });
+if (!res.ok && res.status === 0 && res.code === "redirect") console.warn("refused a redirect");
+```
+
+A refused redirect fails with status 0, code `redirect` and the message `redirect refused`. The browser stops at the 3xx response and never contacts its target. That holds only where the transport and any service worker honour `RequestInit.redirect` `"manual"`. A polyfill that runs on `XMLHttpRequest`, such as `whatwg-fetch`, follows the redirect anyway, and a service worker that controls the page may rebuild the request and follow it. `retryNetwork` does not retry a refused redirect, and an `onError` hook sees it like any other failure.
+
+Only a refusal the library observes stops a retry. A cross-origin redirect whose 3xx response has no `Access-Control-Allow-Origin` header fails as `network`, and a timeout before the 3xx arrives fails as `timeout`, so an action under `retryNetwork` sends the write again to its original URL. The fetch instance never retries on its own. An action with no `retry` makes one automatic attempt per dispatch, and with no `retryable` its error notification has no retry button either. A server effect that must happen at most once needs server-side deduplication or equivalent semantics, as [Retry](lifecycle.md#retry) describes.
+
+The library asks `fetch` for this with `RequestInit.redirect` set to `"manual"`, the mode in which a browser stops at the redirect, so a custom `fetchFn` sees `"manual"` when a request asks for `"error"`. A `fetchFn` that returns the 3xx response itself, as Node's `fetch` does, is refused the same way. A custom `fetchFn` must return the `Response` it got from `fetch`, or that response's `clone()`: the library recognises a stopped redirect by its `type` `"opaqueredirect"` or its 3xx status, and an object it built itself with `ok: false` and `status: 0` reads as a network failure that `retryNetwork` retries. `"follow"` is passed as it is, and with no mode set, `redirect` is left out of the request. Any other mode, such as `"manual"`, is outside the library's contract and is passed to `fetch` unchanged. A value `fetch` does not know makes it throw, and the request fails as `network`.
 
 ## Timeouts
 

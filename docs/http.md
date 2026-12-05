@@ -4,7 +4,7 @@ This page covers `apiAction` and `transportAction`, for developers who connect a
 
 ## Configuring the HTTP layer
 
-`configureApi` sets up the HTTP layer every `apiAction` uses. Call it once at startup. A later call replaces the whole configuration instead of merging into it. Without it, `apiAction` uses the global `fetch` with the paths as written.
+`configureApi` sets up the HTTP layer every `apiAction` uses. Call it once at startup. A later call replaces the whole configuration instead of merging into it, for dispatches made after it. It reads each setting once, at that call, so a later change to the object passed changes no setting. A dispatch keeps the fetch layer and `prepareHeaders` in force when `dispatch()` was called, through its scope queue, its `optimistic` callback, its registry listeners and every retry. Without it, `apiAction` uses the global `fetch` with the paths as written.
 
 ```typescript
 import { configureApi } from "@cplieger/reactive/actions";
@@ -21,9 +21,10 @@ configureApi({
 
 The options follow [RTK Query's `fetchBaseQuery`](https://redux.js.org/toolkit/rtk-query/api/fetchBaseQuery):
 
-- `baseUrl` goes before every `RequestSpec.path`.
-- `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received.
+- `baseUrl` goes before every `RequestSpec.path`. It and every other setting count only as the config's own properties, as [Settings objects](security-model.md#settings-objects) explains.
+- `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received. It is called as a method of the object passed to `configureApi`. A JSON body's `Content-Type` is set before the hook runs, so the headers it leaves or returns are the ones sent: a JSON body whose `Content-Type` the hook removes is sent with none. A dispatch calls the hook in force when `dispatch()` was called on every attempt, so a token it reads must be bound to the backend or session this configuration targets: when an app switches backends, give the new `configureApi` call a hook with its own token provider, never a shared `getToken()` the switch updates, or a retry in backoff sends the new token to the old backend.
 - `credentials` is the `RequestInit.credentials` mode, for example `"include"` to send cookies.
+- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored.
 - `fetchFn` replaces `fetch`, for server-side rendering or tests.
 
 Each request has a 30-second limit, `API_TIMEOUT_MS` from `@cplieger/reactive/fetch`.
@@ -51,7 +52,7 @@ const createItem = apiAction({
 });
 ```
 
-For a body that is not JSON, `rawBody` takes a pre-encoded `BodyInit` and sends it as it is, with no JSON encoding and no automatic `Content-Type`. Set the type in `headers`:
+For a body that is not JSON, `rawBody` takes a pre-encoded `BodyInit` and sends it as it is, with no JSON encoding. The library adds no `Content-Type` for it, but `fetch` infers one when the headers have none: `text/plain;charset=UTF-8` for a string, the form type for `URLSearchParams` or `FormData`, and a `Blob`'s own type. Set the type in `headers`:
 
 ```typescript
 const saveConfig = apiAction<string, unknown>({
@@ -65,7 +66,7 @@ const saveConfig = apiAction<string, unknown>({
 });
 ```
 
-`body` and `rawBody` are mutually exclusive. A `GET` request carries neither.
+`body` and `rawBody` are mutually exclusive: a spec with both fails the dispatch with the code `invalid` before `prepareHeaders` runs, and nothing is sent. A `GET` or `HEAD` request carries neither.
 
 ## Decoding responses
 
@@ -106,7 +107,7 @@ const deleteTool = apiAction<{ name: string }, DeleteToolResult>({
 });
 ```
 
-A network failure, a timeout or a cancellation has status 0 and never reaches `decodeError`, so the hook cannot change how `retryNetwork` classifies a failure or how cancellation behaves. `info.body` comes from the server, so check its shape before you read a field.
+A network failure, a timeout, a cancellation or a refused redirect has status 0 and never reaches `decodeError`, so the hook cannot change how `retryNetwork` classifies a failure or how cancellation behaves. `info.body` comes from the server, so check its shape before you read a field.
 
 A wire format beyond these hooks still fits a plain `defineAction`, whose `run()` can do anything.
 

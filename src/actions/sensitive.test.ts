@@ -224,6 +224,29 @@ describe("a sensitive definition", () => {
     ).toThrow(/retryable/);
   });
 
+  it("is not retried and offers no retry button after its definition gains retry and retryable", async () => {
+    const error = vi.fn();
+    configure({ error });
+    let runs = 0;
+    const def = {
+      name: "auth.gains_retry",
+      sensitive: true as const,
+      run: (): Promise<void> => {
+        runs++;
+        return Promise.reject(new ActionError("unavailable", { status: 503 }));
+      },
+    };
+    const action = defineAction<void, void>(def);
+    Object.assign(def, { retry: { count: 2, delay: 1 }, retryable: () => true });
+
+    const outcome = await action.dispatch().outcome;
+
+    expect(outcome.status).toBe("error");
+    expect(runs).toBe(1);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
   it("registers nothing when refused", async () => {
     expect(() =>
       defineAction<void, void>({

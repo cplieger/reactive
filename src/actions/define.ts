@@ -3,13 +3,7 @@ import { toActionError } from "./error.js";
 import { record } from "./registry.js";
 import { sleep, waitForOnline, attachAttempts, readAttempts } from "./retry.js";
 import { _registerAction } from "./cleanup.js";
-import {
-  safeInvoke,
-  safeStringify,
-  _resetSymbols,
-  resolveNotification,
-  defaultErrorPrefix,
-} from "./define-helpers.js";
+import { safeInvoke, safeStringify, _resetSymbols, defaultErrorPrefix } from "./define-helpers.js";
 import type {
   Action,
   ActionContext,
@@ -101,6 +95,25 @@ type InstanceFields = Omit<ActionInstanceFields, "name"> & { readonly error?: Ac
 export function defineAction<TArgs, TResult, TOp = unknown>(
   def: ActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
+  const attempt: Attempt<TArgs, TResult, TOp> = (args, signal, ctx) => def.run(args, signal, ctx);
+  return createAction(def, () => attempt);
+}
+
+/** One attempt of a dispatch, as `ActionDefinition.run`. */
+type Attempt<TArgs, TResult, TOp> = ActionDefinition<TArgs, TResult, TOp>["run"];
+
+/**
+ * `defineAction` with one seam for the action builders in this package:
+ * `begin` runs synchronously at the top of every `dispatch()`, before any
+ * definition callback, and returns the function that performs each of that
+ * dispatch's attempts, so a builder can close it over state taken at
+ * `dispatch()` and its own definition stays every hook's `this`. A dispatch
+ * that joins another still calls `begin` but never its attempt.
+ */
+export function createAction<TArgs, TResult, TOp = unknown>(
+  def: Omit<ActionDefinition<TArgs, TResult, TOp>, "run">,
+  begin: () => Attempt<TArgs, TResult, TOp>,
+): Action<TArgs, TResult> {
   if (def.sensitive === true && (def.retry !== undefined || def.retryable !== undefined)) {
     throw new TypeError(
       `[actions] "${def.name}" is sensitive, so it takes neither retry nor retryable: a retry button would hold its args`,
@@ -153,25 +166,22 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
 
   function fireDefSuccess(result: TResult, args: TArgs): void {
     if (def.onSuccess) {
-      const cb = def.onSuccess;
       safeInvoke(def.name, "def.onSuccess", () => {
-        cb(result, args);
+        def.onSuccess?.(result, args);
       });
     }
   }
   function fireDefError(err: ActionErrorLike, args: TArgs): void {
     if (def.onError) {
-      const cb = def.onError;
       safeInvoke(def.name, "def.onError", () => {
-        cb(err, args);
+        def.onError?.(err, args);
       });
     }
   }
   function fireDefSettled(args: TArgs): void {
     if (def.onSettled) {
-      const cb = def.onSettled;
       safeInvoke(def.name, "def.onSettled", () => {
-        cb(args);
+        def.onSettled?.(args);
       });
     }
   }
@@ -308,6 +318,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
     args: TArgs,
     opts: DispatchOptions<TArgs, TResult> = NO_OPTS,
   ): DispatchHandle<TResult> {
+    const run = begin();
     // Kept OUT of the legacy promise chain so existing resolution timing is untouched.
     let resolveOutcome!: (o: ActionOutcome<TResult>) => void;
     const outcomePromise = new Promise<ActionOutcome<TResult>>((r) => {
@@ -358,11 +369,21 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
 
     let result: Promise<TResult | null>;
     if (scopeKey === null) {
-      result = runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome);
+      result = runOnce(
+        args,
+        opts,
+        ac,
+        id,
+        dedupeEntry,
+        dedupeKey,
+        dispatchedAt,
+        resolveOutcome,
+        run,
+      );
     } else {
       const prev = scopeChains.get(scopeKey) ?? Promise.resolve();
       const next = prev.then(() =>
-        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome),
+        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome, run),
       );
       let tailResolve!: () => void;
       const tail = new Promise<void>((r) => {
@@ -450,11 +471,10 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
   }
 
   function dedupeKeyFor(args: TArgs): string | null {
-    const cfg = def.dedupe;
-    if (cfg === undefined || cfg === false) {
+    if (def.dedupe === undefined || def.dedupe === false) {
       return null;
     }
-    const argKey = typeof cfg === "function" ? cfg(args) : safeStringify(args);
+    const argKey = typeof def.dedupe === "function" ? def.dedupe(args) : safeStringify(args);
     // Without the defId prefix, two same-named definitions would join each
     // other's in-flight promise and coerce a foreign result via `as TResult`.
     return `${String(defId)}::${def.name}::${argKey}`;
@@ -476,6 +496,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
     dedupeKey: string | null,
     dispatchedAt: number,
     resolveOutcome: (o: ActionOutcome<TResult>) => void,
+    run: Attempt<TArgs, TResult, TOp>,
   ): Promise<TResult | null> {
     started.add(id);
     if (!inFlight.has(id) && ac.signal.aborted) {
@@ -573,7 +594,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
     );
 
     try {
-      const { result, attempts } = await runWithRetry(args, runSignal, ctx);
+      const { result, attempts } = await runWithRetry(run, args, runSignal, ctx);
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async
       if (ac.signal.aborted) {
         evictDedupeSlot(dedupeKey, dedupeEntry);
@@ -670,6 +691,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
   }
 
   async function runWithRetry(
+    run: Attempt<TArgs, TResult, TOp>,
     args: TArgs,
     signal: AbortSignal,
     ctx: ActionContext,
@@ -689,7 +711,7 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
       }
       try {
         attempt++;
-        const result = await def.run(args, signal, ctx);
+        const result = await run(args, signal, ctx);
         return { result, attempts: attempt };
       } catch (e) {
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async
@@ -741,8 +763,11 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
     }
   }
 
+  // Construction refuses retry and retryable on a sensitive definition; this
+  // check ignores them too, for a definition that gains them later. Both the
+  // automatic retry and the retry button go through it.
   function shouldRetry(err: ActionErrorLike): boolean {
-    if (def.retryable === undefined) {
+    if (def.sensitive === true || def.retryable === undefined) {
       return false;
     }
     try {
@@ -761,8 +786,8 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
       return;
     }
     try {
-      const msg = resolveNotification(def.success, args, result);
-      if (msg !== null) {
+      const msg = typeof def.success === "function" ? def.success(args, result) : def.success;
+      if (typeof msg === "string") {
         notifySuccess(msg);
       }
     } catch (e) {
@@ -781,8 +806,8 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
       let msg: string;
       if (typeof spec === "string") {
         msg = `${spec}: ${err.message}`;
-      } else if (typeof spec === "function") {
-        msg = spec(args, err);
+      } else if (typeof def.error === "function") {
+        msg = def.error(args, err);
       } else {
         msg = fallbackMsg;
       }

@@ -10,40 +10,42 @@ import type {
   WriteVerbRaw,
 } from "./types.js";
 
-/** The bundle of 12 verb helpers a fetch instance exposes. */
+/** The bundle of 12 verb helpers a fetch instance exposes. Every helper's
+ *  options take a `decoder` that validates a 2xx body, so a PUT, PATCH or
+ *  DELETE is validated as the typed helpers validate a GET or POST. */
 export interface FetchVerbs {
-  /** GET; returns the decoded body or `null` on any error. */
+  /** GET; returns the body, checked by `opts.decoder` when given, or `null` on any error. */
   apiGet: ReadVerb;
-  /** POST a JSON body; returns the decoded body or `null` on any error. */
+  /** POST a JSON body; returns the body, checked by `opts.decoder` when given, or `null` on any error. */
   apiPost: WriteVerb;
-  /** PUT a JSON body; returns the decoded body or `null` on any error. */
+  /** PUT a JSON body; returns the body, checked by `opts.decoder` when given, or `null` on any error. */
   apiPut: WriteVerb;
-  /** PATCH a JSON body; returns the decoded body or `null` on any error. */
+  /** PATCH a JSON body; returns the body, checked by `opts.decoder` when given, or `null` on any error. */
   apiPatch: WriteVerb;
-  /** DELETE; returns the decoded body or `null` on any error. */
+  /** DELETE; returns the body, checked by `opts.decoder` when given, or `null` on any error. */
   apiDelete: ReadVerb;
-  /** GET with runtime validation; returns the decoded body or `null` on any error. */
+  /** GET checked by the positional `decoder`, which replaces any `opts.decoder`; returns the decoded body or `null` on any error. */
   apiGetTyped: <T>(
     path: string,
     decoder: Decoder<T>,
     opts?: RequestOptions<T>,
   ) => Promise<T | null>;
-  /** POST with runtime validation; returns the decoded body or `null` on any error. */
+  /** POST checked by the positional `decoder`, which replaces any `opts.decoder`; returns the decoded body or `null` on any error. */
   apiPostTyped: <T>(
     path: string,
     body: unknown,
     decoder: Decoder<T>,
     opts?: RequestOptions<T>,
   ) => Promise<T | null>;
-  /** GET; returns the full {@link ApiResult} envelope. */
+  /** GET; returns the full {@link ApiResult} envelope; `opts.decoder` checks a 2xx body. */
   apiGetRaw: ReadVerbRaw;
-  /** POST a JSON body; returns the full {@link ApiResult} envelope. */
+  /** POST a JSON body; returns the full {@link ApiResult} envelope; `opts.decoder` checks a 2xx body. */
   apiPostRaw: WriteVerbRaw;
-  /** PUT a JSON body; returns the full {@link ApiResult} envelope. */
+  /** PUT a JSON body; returns the full {@link ApiResult} envelope; `opts.decoder` checks a 2xx body. */
   apiPutRaw: WriteVerbRaw;
-  /** PATCH a JSON body; returns the full {@link ApiResult} envelope. */
+  /** PATCH a JSON body; returns the full {@link ApiResult} envelope; `opts.decoder` checks a 2xx body. */
   apiPatchRaw: WriteVerbRaw;
-  /** DELETE; returns the full {@link ApiResult} envelope. */
+  /** DELETE; returns the full {@link ApiResult} envelope; `opts.decoder` checks a 2xx body. */
   apiDeleteRaw: ReadVerbRaw;
 }
 

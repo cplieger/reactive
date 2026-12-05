@@ -15,7 +15,8 @@ export interface FetchInstance extends FetchVerbs {
 /**
  * Create an isolated fetch instance. `config` is shallow-copied and frozen, so
  * two instances never share settings and a changed backend is a new instance;
- * read late-bound state, such as a token, inside `prepareHeaders`.
+ * read late-bound state, such as a token, inside `prepareHeaders`. Every
+ * setting counts only as one of `config`'s own enumerable properties.
  * Throws a `TypeError` on a `maxResponseBytes` that is `NaN` or negative.
  */
 export function createFetch(config: FetchConfig = {}): FetchInstance {
@@ -25,7 +26,7 @@ export function createFetch(config: FetchConfig = {}): FetchInstance {
       `createFetch: maxResponseBytes must be a byte count of 0 or more (or Infinity for no cap), not ${String(max)}`,
     );
   }
-  const cfg: FetchConfig = Object.freeze({ ...config });
+  const cfg: FetchConfig = Object.freeze(Object.assign(Object.create(null) as FetchConfig, config));
   const requestRaw = makeRequestRaw(cfg);
   const request = makeRequest(requestRaw);
   const verbs = makeVerbs(request, requestRaw);

@@ -1,5 +1,3 @@
-import type { NotificationSpec } from "./types.js";
-
 /** Errors are caught and logged; never disrupts the dispatch lifecycle. */
 export function safeInvoke(actionName: string, hookName: string, fn: () => void): void {
   try {
@@ -57,25 +55,6 @@ export function safeStringify(args: unknown): string {
     // eslint-disable-next-line @typescript-eslint/no-base-to-string -- intentional fallback for cyclic objects
     return String(args);
   }
-}
-
-/** Returns null when spec is `false` (suppressed) or undefined with no fallback. */
-export function resolveNotification<TArgs, TPayload>(
-  spec: NotificationSpec<TArgs, TPayload> | undefined,
-  args: TArgs,
-  payload: TPayload,
-  fallback?: string,
-): string | null {
-  if (spec === false) {
-    return null;
-  }
-  if (spec === undefined) {
-    return fallback ?? null;
-  }
-  if (typeof spec === "string") {
-    return spec;
-  }
-  return spec(args, payload);
 }
 
 /** "chat.delete" -> "Delete failed". */

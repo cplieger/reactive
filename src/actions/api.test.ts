@@ -128,6 +128,20 @@ describe("apiAction — unexpected empty body warning", () => {
     warn.mockRestore();
   });
 
+  it("does not warn on a HEAD, whose answer has no body", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockFetch.mockResolvedValue(new Response(null, { status: 200 }));
+    const action = apiAction<undefined, unknown>({
+      name: "test.empty_head",
+      request: () => ({ method: "HEAD", path: "/api/thing" }),
+      error: "Failed",
+    });
+    expect(await action.dispatch(undefined).outcome).toMatchObject({ status: "success" });
+    expect(warn).not.toHaveBeenCalled();
+    expect((mockFetch.mock.calls[0] as unknown as [string, RequestInit])[1].method).toBe("HEAD");
+    warn.mockRestore();
+  });
+
   it("does not warn on a 204, whose empty body is expected", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mockFetch.mockResolvedValue(new Response(null, { status: 204 }));

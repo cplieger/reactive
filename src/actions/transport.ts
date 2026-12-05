@@ -1,4 +1,4 @@
-import { defineAction } from "./define.js";
+import { createAction } from "./define.js";
 import { ActionError } from "./error.js";
 import type { Action, ActionContext, ActionDefinition } from "./types.js";
 
@@ -51,54 +51,52 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
   ActionDefinition<TArgs, void, TOp>,
   "run"
 > {
-  /** Build the command for this dispatch. Re-evaluated per-dispatch. */
+  /** Build the command for this dispatch; called as a method of the definition. */
   command: (args: TArgs) => TransportCommand;
 }
 
 /** Build an Action from a transport command descriptor. The generated
  *  `run()` calls the configured send function and throws {@link ActionError}
- *  on `!ok`, so the dispatcher's error branch fires consistently. */
+ *  on `!ok`, so the dispatcher's error branch fires consistently. Every hook
+ *  is called as a method of `def`. */
 export function transportAction<TArgs, TOp = unknown>(
   def: TransportActionDefinition<TArgs, TOp>,
 ): Action<TArgs, void> {
-  const { command, ...rest } = def;
-  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
-  return defineAction<TArgs, void, TOp>({
-    ...(rest as Omit<ActionDefinition<TArgs, void, TOp>, "run">),
-    run: async (args: TArgs, signal: AbortSignal, ctx?: ActionContext) => {
-      if (_send === undefined) {
-        throw new ActionError("Transport not configured. Call configureTransport() at boot.", {
-          code: "transport_not_configured",
+  const attempt = async (args: TArgs, signal: AbortSignal, ctx?: ActionContext): Promise<void> => {
+    if (_send === undefined) {
+      throw new ActionError("Transport not configured. Call configureTransport() at boot.", {
+        code: "transport_not_configured",
+      });
+    }
+    const raw = def.command(args);
+    let cmd: TransportCommand;
+    if (ctx?.idempotencyKey !== undefined) {
+      cmd = { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: ctx.idempotencyKey };
+    } else {
+      cmd = raw;
+    }
+    const r = await _send(cmd, { signal });
+    if (!r.ok) {
+      if (signal.aborted || r.code === "cancelled") {
+        throw new ActionError("cancelled", { code: "cancelled" });
+      }
+      if (r.code === "timeout") {
+        throw new ActionError(r.error ?? "Request timed out", {
+          status: r.status,
+          code: "timeout",
         });
       }
-      const raw = command(args);
-      let cmd: TransportCommand;
-      if (ctx?.idempotencyKey !== undefined) {
-        cmd = { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: ctx.idempotencyKey };
-      } else {
-        cmd = raw;
+      if (r.code === "network") {
+        throw new ActionError(r.error ?? "network error", { status: r.status, code: "network" });
       }
-      const r = await _send(cmd, { signal });
-      if (!r.ok) {
-        if (signal.aborted || r.code === "cancelled") {
-          throw new ActionError("cancelled", { code: "cancelled" });
-        }
-        if (r.code === "timeout") {
-          throw new ActionError(r.error ?? "Request timed out", {
-            status: r.status,
-            code: "timeout",
-          });
-        }
-        if (r.code === "network") {
-          throw new ActionError(r.error ?? "network error", { status: r.status, code: "network" });
-        }
-        const errOpts: { status: number; code?: string } = { status: r.status };
-        if (r.code !== undefined) {
-          errOpts.code = r.code;
-        }
-        throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, errOpts);
+      const errOpts: { status: number; code?: string } = { status: r.status };
+      if (r.code !== undefined) {
+        errOpts.code = r.code;
       }
-      return undefined;
-    },
-  });
+      throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, errOpts);
+    }
+    return undefined;
+  };
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
+  return createAction<TArgs, void, TOp>(def, () => attempt);
 }

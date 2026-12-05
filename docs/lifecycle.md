@@ -45,7 +45,8 @@ Retry needs two settings. `retryable(error)` decides whether a failure may be re
 - A number `retry.delay` is the first wait in milliseconds. Each later wait is multiplied by `retry.factor`, 2 by default, up to 5 seconds.
 - A function `retry.delay(attempt, error)` returns each wait itself.
 - `RETRY_STANDARD` is `{ count: 2, delay: 300 }`.
-- `retryNetwork` retries network failures, timeouts of the HTTP request, and the statuses 408, 429, 502, 503 and 504. It never retries a cancellation, a failure with status 0 and any other code (a refused redirect, for example), or a real HTTP answer outside those statuses, whatever code its body carries.
+- `retryNetwork` retries network failures, timeouts of the HTTP request, and the statuses 408, 429, 502, 503 and 504. It never retries a cancellation, a failure with status 0 and any other code (a refused redirect, for example), or a real HTTP answer outside those statuses, whatever code its body carries. Only a redirect the library observes is refused: a cross-origin redirect that CORS hides fails as a network failure and is retried.
+- With no `retry`, an action makes one automatic attempt per dispatch. With no `retryable`, its error notification also has no retry button. A server effect that must happen at most once needs server-side deduplication or equivalent semantics: no `retryable` predicate can tell a write the server never received from one a gateway answered for after its upstream committed it.
 - With `networkMode: "online"`, the default, a retry waits until the browser reports it is back online. `networkMode: "always"` retries without waiting.
 
 ## Concurrency
@@ -137,7 +138,7 @@ Set `sensitive: true` on an action whose arguments or result carry a password, a
 
 - The action log and every `subscribeToActions` and `subscribeByName` listener get each of its entries without `args`, `result` and `error`, marked `sensitive: true`. Status, timings and the attempt count are kept. The error is dropped because its message or cause can quote the arguments.
 - The result reaches only the dispatch's handle, its `outcome`, the `onSuccess` callbacks and a `success` message function. The error reaches only the handle's `outcome`, the `onError` callbacks and the error notification. That notification is an `error` message function, or, with a string or the default spec, the notifier's text, which quotes the error's message. Set `error: false` or a function when the message can quote the arguments.
-- `defineAction` throws a `TypeError` when the definition also sets `retry` or `retryable`, because the error message's retry button would keep the arguments in memory.
+- `defineAction` throws a `TypeError` when the definition also sets `retry` or `retryable`, because the error message's retry button would keep the arguments in memory. A definition that gains either after it is built is still never retried and its error notification has no retry button.
 
 ```typescript
 const setPassword = defineAction({

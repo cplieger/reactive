@@ -1,7 +1,7 @@
 /** Public types for @cplieger/reactive/fetch. No imports, no runtime behavior. */
 
-/** HTTP verbs the wrapper speaks. */
-export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+/** HTTP verbs the wrapper speaks. A GET or HEAD request sends no body. */
+export type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
 /**
  * A runtime validator for a 2xx response body: returns the typed value or
@@ -9,6 +9,15 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
  * validators (hand-written, zod, valibot, …).
  */
 export type Decoder<T> = (value: unknown) => T;
+
+/** What a request does on a 301, 302, 303, 307 or 308. Unset is `"follow"`.
+ *  `"error"` refuses the redirect without contacting its target; it fails
+ *  with status 0 and code `"redirect"`. It reaches `fetch` as
+ *  `RequestInit.redirect` `"manual"`, so the guarantee holds only where the
+ *  transport and any service worker honour that mode: an XMLHttpRequest
+ *  polyfill such as whatwg-fetch does not, and a service worker may rebuild
+ *  the request. */
+export type RedirectMode = "follow" | "error";
 
 /** Configuration for a fetch instance. Captured immutably by
  *  {@link createFetch} (shallow-copied and frozen at construction); a changed
@@ -23,7 +32,12 @@ export interface FetchConfig {
   /** `RequestInit.credentials` mode applied to every request (e.g. `"include"`
    *  for cookies). */
   credentials?: RequestCredentials;
-  /** Custom fetch implementation. Useful for SSR (isomorphic fetch) or tests. */
+  /** The redirect mode of every request a request's own `redirect` does not
+   *  set. See {@link RedirectMode}. */
+  redirect?: RedirectMode;
+  /** Custom fetch implementation. Useful for SSR (isomorphic fetch) or tests.
+   *  Returns the `Response` it got, or its `clone()`: a built object loses
+   *  the `"opaqueredirect"` type a refused redirect is recognised by. */
   fetchFn?: typeof fetch;
   /** Inject headers on every request. Mutate the provided instance and/or
    *  return a replacement (a returned `Headers` wins wholesale, otherwise the
@@ -67,12 +81,13 @@ export interface ApiOk<T> {
 /** Failure result envelope. Never thrown — always returned by `requestRaw`. */
 export interface ApiErr {
   readonly ok: false;
-  /** HTTP status, or 0 for a network / timeout / cancelled / invalid failure. */
+  /** HTTP status, or 0 for a network / timeout / cancelled / invalid /
+   *  redirect failure. */
   readonly status: number;
   /** Human-readable message. */
   readonly error: string;
   /** Machine code: `"network"` | `"timeout"` | `"cancelled"` | `"decode"` |
-   *  `"invalid"`, or a code lifted from the server's error body, which can
+   *  `"invalid"` | `"redirect"`, or a code lifted from the server's error body, which can
    *  spoof a reserved one. Disambiguate by `status`, never by `code` alone:
    *  reserved codes carry `status === 0` (`"decode"` its real 2xx status), a
    *  lifted code always the real non-2xx status. */
@@ -81,7 +96,7 @@ export interface ApiErr {
   readonly requestId?: string;
   /** The parsed JSON body of the failed response, present when a real HTTP
    *  response carried parseable JSON (any shape). Absent on network / timeout
-   *  / cancelled / invalid failures and on non-JSON / empty bodies.
+   *  / cancelled / invalid / redirect failures and on non-JSON / empty bodies.
    *
    *  SECURITY: server-controlled content, same trust level as `error` —
    *  validate the shape before reading fields, and render any text from it
@@ -89,7 +104,7 @@ export interface ApiErr {
   readonly body?: unknown;
   /** Response headers, present only when an HTTP response was actually
    *  received (a non-2xx error, or a 2xx whose body failed decoding). Absent
-   *  on network / timeout / cancelled / invalid failures, the same rule that
+   *  on network / timeout / cancelled / invalid / redirect failures, the rule that
    *  makes {@link ApiOk.headers} always present. */
   readonly headers?: Headers;
 }
@@ -99,10 +114,11 @@ export type ApiResult<T> = ApiOk<T> | ApiErr;
 
 /** The options every request takes, whatever its 2xx body is read as. */
 interface RequestOptionsBase {
-  /** JSON-encoded and sent on a non-GET request unless it is `null` or
-   *  `undefined`, so a JSON `null` body is never sent. Ignored on GET. */
+  /** JSON-encoded and sent on a request other than GET or HEAD unless it is
+   *  `null` or `undefined`, so a JSON `null` body is never sent. Ignored on
+   *  GET and HEAD. */
   body?: unknown;
-  /** Pre-encoded request body for non-GET requests, sent as-is with NO JSON
+  /** Pre-encoded request body for requests other than GET or HEAD, sent as-is with NO JSON
    *  encoding and NO automatic Content-Type — the caller owns the type via
    *  `headers`. Mutually exclusive with `body` (both set is a client-side
    *  `"invalid"` failure). */
@@ -113,6 +129,8 @@ interface RequestOptionsBase {
   headers?: Record<string, string> | Headers;
   /** Overrides the default request timeout (`API_TIMEOUT_MS`) for this request. */
   timeoutMs?: number;
+  /** Overrides {@link FetchConfig.redirect} for this request. */
+  redirect?: RedirectMode;
 }
 
 /** Options for a request whose 2xx body is read as JSON, the default. */

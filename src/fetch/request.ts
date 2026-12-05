@@ -1,6 +1,14 @@
 import type { FetchConfig } from "./types.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
-import type { AnyRequestOptions, ApiErr, ApiResult, FailedRequest, HttpMethod } from "./types.js";
+import type {
+  AnyRequestOptions,
+  ApiErr,
+  ApiResult,
+  Decoder,
+  FailedRequest,
+  HttpMethod,
+  RedirectMode,
+} from "./types.js";
 
 /** The single implementation behind every `RequestRawFn` overload. */
 export type RequestRawCore = <T>(
@@ -17,6 +25,20 @@ export type RequestCore = <T>(
 ) => Promise<T | null>;
 
 const JSON_CT = "application/json";
+
+/** The Fetch standard's redirect statuses. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** `o[k]` when `o` holds `k` itself, else `undefined`: a polluted
+ *  `Object.prototype` supplies nothing. Used for the settings that pick a
+ *  request's origin, headers and redirect mode.
+ *  @internal */
+export function ownField<O extends object, K extends keyof O & string>(
+  o: O | null | undefined,
+  k: K,
+): O[K] | undefined {
+  return o != null && Object.hasOwn(o, k) ? o[k] : undefined;
+}
 
 /** Extract a human-readable message from an unknown thrown value without
  *  risking a `[object Object]` stringification. */
@@ -142,6 +164,12 @@ function mergeHeaders(target: Headers, source: Record<string, string> | Headers 
   }
 }
 
+/** A JSON body as sent under the final headers. fetch gives a string body
+ *  with no Content-Type `text/plain;charset=UTF-8`; bytes get none. */
+export function jsonPayload(encoded: string, headers: Headers): BodyInit {
+  return headers.has("Content-Type") ? encoded : new TextEncoder().encode(encoded);
+}
+
 /** The caller-aborted-wins envelope shared by both classifiers. */
 function cancelledErr(): ApiErr {
   return makeErr(0, "request cancelled", "cancelled");
@@ -175,6 +203,13 @@ function classifyThrown(e: unknown, winner: AbortSource | undefined): ApiErr {
   return makeErr(0, errMsg(e), "network");
 }
 
+/** Whether a response fetched under `"manual"` is the redirect it stopped at:
+ *  a browser's opaque-redirect response, or the 3xx itself from a runtime,
+ *  such as Node's, that does not filter it. */
+function isStoppedRedirect(res: Response): boolean {
+  return res.type === "opaqueredirect" || REDIRECT_STATUSES.has(statusOf(res));
+}
+
 /** Start releasing a body the decided result no longer reads, without
  *  waiting: a cancel that throws, rejects or never settles cannot replace or
  *  hold that result. */
@@ -189,15 +224,16 @@ function releaseQuietly(cancel: () => Promise<void> | undefined): void {
 /** Read a response body's bytes, refusing more than `max`: a `content-length`
  *  over the cap is rejected up front and the streamed body is aborted the
  *  moment it exceeds the cap, so an untrusted upstream cannot force unbounded
- *  buffering. */
+ *  buffering. A null body reads as empty whatever its declared length, since
+ *  a HEAD response advertises the GET's length with no body (RFC 9110 §9.3.2). */
 async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayBuffer>[]> {
-  const contentLength = res.headers.get("content-length");
-  if (contentLength !== null && Number(contentLength) > max) {
-    throw new Error(`response exceeds ${max} bytes`);
-  }
   const body = res.body;
   if (body === null) {
     return [];
+  }
+  const contentLength = res.headers.get("content-length");
+  if (contentLength !== null && Number(contentLength) > max) {
+    throw new Error(`response exceeds ${max} bytes`);
   }
   const reader = body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -287,6 +323,8 @@ function notify(
  * once at instance construction ({@link createFetch}).
  */
 export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
+  const baseUrl = ownField(cfg, "baseUrl");
+  const cfgRedirect = ownField(cfg, "redirect");
   const perform = async function perform<T>(
     method: HttpMethod,
     path: string,
@@ -294,34 +332,57 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
   ): Promise<ApiResult<T>> {
     let callerSignal: AbortSignal | undefined;
     let winner: () => AbortSource | undefined;
+    let redirect: RedirectMode | undefined;
+    let as: unknown;
+    let decoder: Decoder<T> | undefined;
+    let ignoreBody: unknown;
 
     // --- Build phase ------------------------------------------------------
     // A throw here is a client-side "invalid" request (or "cancelled" if the
     // caller already aborted) — never hit the network.
-    const init: RequestInit = { method };
+    // fetch reads a RequestInit field the init lacks from its prototype.
+    const init = Object.create(null) as RequestInit;
+    init.method = method;
     let url: string;
     try {
+      // Every option is read once, before the hook can let a caller change it.
       callerSignal = opts?.signal;
-      const headers = new Headers();
-      if (opts?.rawBody !== undefined && opts.body != null) {
+      const body = opts?.body;
+      const rawBody = opts?.rawBody;
+      const optHeaders = ownField(opts, "headers");
+      const timeoutMs = opts?.timeoutMs;
+      redirect = ownField(opts, "redirect") ?? cfgRedirect;
+      // The option types refuse a Blob read with a decoder; a JavaScript caller can still pass it.
+      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } | undefined = opts;
+      as = loose?.as;
+      decoder = opts?.decoder;
+      ignoreBody = loose?.ignoreBody;
+      if (rawBody !== undefined && body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");
       }
-      // The option types refuse this pairing; a JavaScript caller can still pass it.
-      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } | undefined = opts;
-      if (loose?.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
+      if (as === "blob" && (decoder !== undefined || ignoreBody === true)) {
         throw new TypeError('as: "blob" excludes decoder and ignoreBody');
       }
-      if (method !== "GET" && opts?.rawBody !== undefined) {
-        init.body = opts.rawBody;
-      } else if (method !== "GET" && opts?.body != null) {
-        const encoded = JSON.stringify(opts.body) as string | undefined;
-        if (encoded === undefined) {
+      const headers = new Headers();
+      const sendsBody = method !== "GET" && method !== "HEAD";
+      let encoded: string | undefined;
+      if (sendsBody && rawBody !== undefined) {
+        init.body = rawBody;
+      } else if (sendsBody && body != null) {
+        const json = JSON.stringify(body) as string | undefined;
+        if (json === undefined) {
           throw new TypeError("request body is not JSON-encodable");
         }
+        encoded = json;
         headers.set("Content-Type", JSON_CT);
-        init.body = encoded;
       }
-      mergeHeaders(headers, opts?.headers);
+      mergeHeaders(headers, optHeaders);
+      if (cfg.credentials !== undefined) {
+        init.credentials = cfg.credentials;
+      }
+      if (redirect !== undefined) {
+        init.redirect = redirect === "error" ? "manual" : redirect;
+      }
 
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
@@ -331,15 +392,14 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         }
       }
       init.headers = effectiveHeaders;
-
-      if (cfg.credentials !== undefined) {
-        init.credentials = cfg.credentials;
+      if (encoded !== undefined) {
+        init.body = jsonPayload(encoded, effectiveHeaders);
       }
 
-      const composed = requestSignal(callerSignal, opts?.timeoutMs ?? API_TIMEOUT_MS);
+      const composed = requestSignal(callerSignal, timeoutMs ?? API_TIMEOUT_MS);
       init.signal = composed.signal;
       winner = composed.winner;
-      url = joinUrl(cfg.baseUrl, path);
+      url = joinUrl(baseUrl, path);
     } catch (e) {
       return classifyBuildError(e, callerSignal);
     }
@@ -360,11 +420,15 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
     // JSON.parse / decoder throw is a "decode" error, handled by its own
     // inner try before it can reach here.
     try {
+      if (redirect === "error" && isStoppedRedirect(res)) {
+        releaseQuietly(() => res.body?.cancel());
+        return makeErr(0, "redirect refused", "redirect");
+      }
       if (!res.ok) {
         return await parseErrorResponse(res, cfg.maxResponseBytes);
       }
       const status = statusOf(res);
-      if (opts?.as === "blob") {
+      if (as === "blob") {
         const blob = await readBoundedBlob(res, cfg.maxResponseBytes);
         return { ok: true, status, data: blob as T, headers: res.headers };
       }
@@ -372,7 +436,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
 
-      if (opts?.ignoreBody === true) {
+      if (ignoreBody === true) {
         releaseQuietly(() => res.body?.cancel());
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
@@ -389,9 +453,9 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return makeErr(status, `response not JSON: ${errMsg(e)}`, "decode", undefined, res.headers);
       }
 
-      if (opts?.decoder !== undefined) {
+      if (decoder !== undefined) {
         try {
-          return { ok: true, status, data: opts.decoder(parsed), headers: res.headers };
+          return { ok: true, status, data: decoder(parsed), headers: res.headers };
         } catch (e) {
           return makeErr(
             status,

@@ -79,6 +79,31 @@ describe("requestRaw — happy paths", () => {
     expect((init.headers as Headers).get("content-type")).toBeNull();
   });
 
+  it("sends no body or rawBody on HEAD", async () => {
+    const fetchFn = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
+    const fx = createFetch({ fetchFn });
+    const json = await fx.requestRaw("HEAD", "/x", { body: { a: 1 } });
+    const raw = await fx.requestRaw("HEAD", "/x", { rawBody: "ignored" });
+    expect([json, raw]).toMatchObject([
+      { ok: true, status: 200 },
+      { ok: true, status: 200 },
+    ]);
+    const inits = fetchFn.mock.calls.map((c) => (c as unknown as [string, RequestInit])[1]);
+    expect(inits.map((i) => [i.method, i.body])).toEqual([
+      ["HEAD", undefined],
+      ["HEAD", undefined],
+    ]);
+  });
+
+  it("OPTIONS encodes the JSON body and sets Content-Type", async () => {
+    const fetchFn = stubFetch(new Response(null, { status: 204 }));
+    await createFetch({ fetchFn }).requestRaw("OPTIONS", "/x", { body: { a: 1 } });
+    const [, init] = callArgs(fetchFn);
+    expect(init.method).toBe("OPTIONS");
+    expect(init.body).toBe('{"a":1}');
+    expect((init.headers as Headers).get("content-type")).toBe("application/json");
+  });
+
   it("POST encodes the JSON body and sets Content-Type", async () => {
     const fetchFn = stubFetch(new Response(JSON.stringify({ id: 7 }), { status: 201 }));
     const fx = createFetch({ fetchFn });
@@ -837,6 +862,16 @@ describe("requestRaw — maxResponseBytes", () => {
     const fx = createFetch({ fetchFn, maxResponseBytes: 16 });
     const r = await fx.requestRaw("GET", "/x");
     expect(r).toEqual({ ok: true, status: 200, data: undefined, headers: expect.any(Headers) });
+  });
+
+  it("reads a HEAD 200 that advertises a length over the cap but carries no body", async () => {
+    const fetchFn = stubFetch(
+      new Response(null, { status: 200, headers: { "content-length": "4096", "x-id": "h1" } }),
+    );
+    const fx = createFetch({ fetchFn, maxResponseBytes: 16 });
+    const r = await fx.requestRaw("HEAD", "/x");
+    expect(r).toEqual({ ok: true, status: 200, data: undefined, headers: expect.any(Headers) });
+    expect(r.ok && r.headers.get("x-id")).toBe("h1");
   });
 
   it("accepts a body whose content-length exactly equals the cap", async () => {

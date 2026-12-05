@@ -92,10 +92,10 @@ export const RETRY_STANDARD: RetryConfig = { count: 2, delay: 300 } as const;
 
 /** Declarative description of an action, consulted on every dispatch. Only
  *  `name` and `run` are required; function-valued members are re-evaluated
- *  per dispatch. A throw from a callback, `rollback` or a notification spec
- *  is logged and leaves the outcome unchanged; a throw from `optimistic`
- *  fails the dispatch before run(), with code `"optimistic_failed"` unless
- *  the error carries its own. */
+ *  per dispatch, each called as a method of the definition. A throw from a
+ *  callback, `rollback` or a notification spec is logged and leaves the
+ *  outcome unchanged; a throw from `optimistic` fails the dispatch before
+ *  run(), with code `"optimistic_failed"` unless the error carries its own. */
 export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
   /** Stable identifier, e.g. "chat.delete", "files.create".
    *  Used in the registry log + as a default notification prefix. */
@@ -131,10 +131,13 @@ export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
    *  (success, error, or cancellation). Mirrors TanStack Query's onSettled. */
   onSettled?: (args: TArgs) => void;
 
-  /** Classify whether an error qualifies for retry. */
+  /** Classify whether an error qualifies for retry. Without it the action
+   *  never retries and its error notification has no retry button. */
   retryable?: (err: ActionErrorLike) => boolean;
 
-  /** Auto-retry transient failures before surfacing the error notification. */
+  /** Auto-retry transient failures before surfacing the error notification.
+   *  Without it the action makes one automatic attempt per dispatch; an
+   *  at-most-once server effect needs server-side deduplication. */
   retry?: RetryConfig;
 
   /** Auto-retry behavior when offline. Default `"online"`. */
@@ -159,7 +162,8 @@ export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
    *  `error`, so the result and the error reach only the dispatch's handle,
    *  the callbacks and the notifications (the default and string error
    *  notifications quote the error's message). Combined with `retry` or
-   *  `retryable`, defineAction() throws: a retry button would hold the args. */
+   *  `retryable`, defineAction() throws: a retry button would hold the args.
+   *  A dispatch ignores `retry` and `retryable` the definition gains later. */
   sensitive?: true;
 }
 
@@ -222,27 +226,41 @@ export interface DispatchOptions<TArgs = unknown, TResult = unknown> {
   readonly signal?: AbortSignal;
 }
 
-/** HTTP request descriptor used by apiAction(). GET is included for
- *  read actions that want notification/cancellation semantics. */
+/** HTTP request descriptor used by apiAction(). GET and HEAD are included
+ *  for read actions that want notification/cancellation semantics; neither
+ *  carries a body. The redirect mode comes from configureApi; a `redirect`
+ *  field here is ignored. A write carries `body` or `rawBody`, never both: a JavaScript caller passing both
+ *  fails the dispatch with code `"invalid"` before anything is sent. */
 export type RequestSpec =
-  | {
-      readonly method: "GET";
-      readonly path: string;
-      readonly headers?: Readonly<Record<string, string>>;
-    }
-  | {
-      readonly method: "POST" | "PUT" | "PATCH" | "DELETE";
-      readonly path: string;
-      /** JSON-encoded request body. Mutually exclusive with `rawBody`. */
+  | ReadRequest<"GET">
+  | ReadRequest<"HEAD">
+  | (BodyRequest & {
+      /** JSON-encoded request body. */
       readonly body?: unknown;
+      readonly rawBody?: undefined;
+    })
+  | (BodyRequest & {
+      /** Absent, or `null`, which counts as absent. */
+      readonly body?: null;
       /** Pre-encoded request body, sent as-is with NO JSON encoding and NO
        *  automatic Content-Type — set the type via `headers` (e.g. a YAML
        *  document with `Content-Type: text/yaml`). The request() function is
-       *  the encoder seam: compute the encoded payload there per dispatch.
-       *  Mutually exclusive with `body`. */
+       *  the encoder seam: compute the encoded payload there per dispatch. */
       readonly rawBody?: BodyInit;
-      readonly headers?: Readonly<Record<string, string>>;
-    };
+    });
+
+// One arm per read method, so a method check narrows a spec to its body arms.
+interface ReadRequest<M extends "GET" | "HEAD"> {
+  readonly method: M;
+  readonly path: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+interface BodyRequest {
+  readonly method: "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+  readonly path: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}
 
 /** Subscriber callback for the registry. Fires once per state
  *  transition (pending -> success/error/cancelled). */

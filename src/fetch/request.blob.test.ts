@@ -145,6 +145,23 @@ describe("requestRaw — as: blob", () => {
     expect(r).toEqual({ ok: false, status: 0, code: "network", error: "response exceeds 5 bytes" });
   });
 
+  it("reads a HEAD 200 that advertises a length over the cap but carries no body", async () => {
+    const fetchFn = stubFetch(
+      new Response(null, {
+        status: 200,
+        headers: { "content-length": "4096", "content-type": "image/webp", "x-id": "h1" },
+      }),
+    );
+    const fx = createFetch({ fetchFn, maxResponseBytes: 16 });
+    const r = await fx.requestRaw<Blob>("HEAD", "/x", { as: "blob" });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.status).toBe(200);
+    expect(r.headers.get("x-id")).toBe("h1");
+    expect(r.data.type).toBe("image/webp");
+    expect(await blobBytes(r.data)).toEqual([]);
+  });
+
   it("reads a declared content-length exactly at maxResponseBytes", async () => {
     const fetchFn = stubFetch(
       new Response(bytes(5), { status: 200, headers: { "content-length": "5" } }),

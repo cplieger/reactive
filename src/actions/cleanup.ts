@@ -28,7 +28,10 @@ export function registerCleanup(fn: () => void): () => void {
   return () => cleanupHooks.delete(fn);
 }
 
-function cancelAllPending(): void {
+/** Cancel every tracked action's dispatches without running the cleanup
+ *  hooks. Exported for test resets, so no dispatch outlives the test that
+ *  made it. */
+export function cancelTracked(): void {
   for (const action of trackedActions) {
     try {
       action.cancel();
@@ -36,6 +39,10 @@ function cancelAllPending(): void {
       console.error(`[actions] cancel for ${action.name} threw`, e);
     }
   }
+}
+
+function cancelAllPending(): void {
+  cancelTracked();
   for (const fn of [...cleanupHooks]) {
     try {
       fn();
