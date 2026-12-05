@@ -4,7 +4,7 @@ This page covers `apiAction` and `transportAction`, for developers who connect a
 
 ## Configuring the HTTP layer
 
-`configureApi` sets up the HTTP layer every `apiAction` uses. Call it once at startup. A later call replaces the whole configuration instead of merging into it, for dispatches made after it; pass each call a fresh config object, since a queued dispatch may still read the one it was made under: a dispatch keeps the fetch layer and `prepareHeaders` in force when `dispatch()` was called, through its scope queue, its `optimistic` callback, its registry listeners and every retry. Without it, `apiAction` uses the global `fetch` with the paths as written.
+`configureApi` sets up the HTTP layer every `apiAction` uses. Call it once at startup. A later call replaces the whole configuration instead of merging into it, for dispatches made after it. It reads each setting once, at that call, so a later change to the object passed changes no setting. A dispatch keeps the fetch layer and `prepareHeaders` in force when `dispatch()` was called, through its scope queue, its `optimistic` callback, its registry listeners and every retry. Without it, `apiAction` uses the global `fetch` with the paths as written.
 
 ```typescript
 import { configureApi } from "@cplieger/reactive/actions";
@@ -21,7 +21,7 @@ configureApi({
 
 The options follow [RTK Query's `fetchBaseQuery`](https://redux.js.org/toolkit/rtk-query/api/fetchBaseQuery):
 
-- `baseUrl` goes before every `RequestSpec.path`. It and `redirect` count only as the config's own properties, as [Settings objects](security-model.md#settings-objects) explains.
+- `baseUrl` goes before every `RequestSpec.path`. It and every other setting count only as the config's own properties, as [Settings objects](security-model.md#settings-objects) explains.
 - `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received. It is called as a method of the object passed to `configureApi`. A JSON body's `Content-Type` is set before the hook runs, so the headers it leaves or returns are the ones sent: a JSON body whose `Content-Type` the hook removes is sent with none. A dispatch calls the hook in force when `dispatch()` was called on every attempt, so a token it reads must be bound to the backend or session this configuration targets: when an app switches backends, give the new `configureApi` call a hook with its own token provider, never a shared `getToken()` the switch updates, or a retry in backoff sends the new token to the old backend.
 - `credentials` is the `RequestInit.credentials` mode, for example `"include"` to send cookies.
 - `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored.

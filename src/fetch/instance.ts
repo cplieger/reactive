@@ -15,8 +15,8 @@ export interface FetchInstance extends FetchVerbs {
 /**
  * Create an isolated fetch instance. `config` is shallow-copied and frozen, so
  * two instances never share settings and a changed backend is a new instance;
- * read late-bound state, such as a token, inside `prepareHeaders`. `baseUrl`
- * and `redirect` count only as `config`'s own properties.
+ * read late-bound state, such as a token, inside `prepareHeaders`. Every
+ * setting counts only as one of `config`'s own enumerable properties.
  * Throws a `TypeError` on a `maxResponseBytes` that is `NaN` or negative.
  */
 export function createFetch(config: FetchConfig = {}): FetchInstance {

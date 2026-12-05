@@ -47,44 +47,45 @@ export interface ApiConfig {
 // replace-not-merge semantics rebuild the instance rather than mutate it.
 // prepareHeaders stays here rather than on the instance: it is spec-aware
 // (`(headers, { spec })`), a shape fetch's `(headers)`-only hook can't express.
-// The two are one object so a dispatch can take them as a pair.
+// The two are one object so a dispatch can take them as a pair. `config` is
+// the caller's object, kept only as the hook's receiver.
 interface ApiLayer {
   readonly fetch: FetchInstance;
   readonly config: ApiConfig;
+  readonly prepareHeaders: ApiConfig["prepareHeaders"];
 }
 
-let apiLayer: ApiLayer = { fetch: createFetch(), config: {} };
+let apiLayer: ApiLayer = { fetch: createFetch(), config: {}, prepareHeaders: undefined };
 
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
  *  once at app boot; a later call replaces the whole previous config for
  *  dispatches made after it. A dispatch keeps the config in force when
- *  `dispatch()` was called, across its queue, callbacks and retries, so
- *  pass each call a fresh `config` instead of changing one already passed.
- *  `baseUrl` and `redirect` count only as `config`'s own properties, and
+ *  `dispatch()` was called, across its queue, callbacks and retries. Every
+ *  setting counts only as one of `config`'s own enumerable properties, read
+ *  once at this call, so a later change to `config` changes no setting;
  *  `prepareHeaders` is called as a method of `config`. */
 export function configureApi(config: ApiConfig): void {
+  const own = Object.assign(Object.create(null) as ApiConfig, config);
   const fetchConfig = Object.create(null) as FetchConfig;
-  const baseUrl = ownField(config, "baseUrl");
-  if (baseUrl !== undefined) {
-    fetchConfig.baseUrl = baseUrl;
+  if (own.baseUrl !== undefined) {
+    fetchConfig.baseUrl = own.baseUrl;
   }
-  if (config.credentials !== undefined) {
-    fetchConfig.credentials = config.credentials;
+  if (own.credentials !== undefined) {
+    fetchConfig.credentials = own.credentials;
   }
-  const redirect = ownField(config, "redirect");
-  if (redirect !== undefined) {
-    fetchConfig.redirect = redirect;
+  if (own.redirect !== undefined) {
+    fetchConfig.redirect = own.redirect;
   }
-  if (config.fetchFn !== undefined) {
-    fetchConfig.fetchFn = config.fetchFn;
+  if (own.fetchFn !== undefined) {
+    fetchConfig.fetchFn = own.fetchFn;
   }
   // Fetch instances are immutable; replace-not-merge needs a fresh one.
-  apiLayer = { fetch: createFetch(fetchConfig), config };
+  apiLayer = { fetch: createFetch(fetchConfig), config, prepareHeaders: own.prepareHeaders };
 }
 
 /** Reset API config. @internal Test-only. */
 export function _resetApiConfigForTest(): void {
-  apiLayer = { fetch: createFetch(), config: {} };
+  apiLayer = { fetch: createFetch(), config: {}, prepareHeaders: undefined };
 }
 
 /** Context passed to the {@link ApiActionDefinition.decode} hook. */
@@ -198,8 +199,9 @@ async function executeRequest<T>(
   // A returned Headers wins (RTK convention); a throw here propagates before
   // fetch is ever called.
   let effectiveHeaders = headers;
-  if (layer.config.prepareHeaders !== undefined) {
-    const prepared = await layer.config.prepareHeaders(headers, { spec });
+  const prepare = layer.prepareHeaders;
+  if (prepare !== undefined) {
+    const prepared = await Reflect.apply(prepare, layer.config, [headers, { spec }]);
     if (prepared !== undefined) {
       effectiveHeaders = prepared;
     }

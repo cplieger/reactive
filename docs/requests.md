@@ -4,7 +4,7 @@ This page covers how to set up an instance and shape each request, for a develop
 
 ## Instance settings
 
-`createFetch(config?)` copies the settings and freezes them, so nothing changes them later. `baseUrl` and `redirect` count only as the config's own properties, as [Settings objects](security-model.md#settings-objects) explains. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
+`createFetch(config?)` copies the settings and freezes them, so nothing changes them later. Every setting counts only as the config's own property, as [Settings objects](security-model.md#settings-objects) explains. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
 
 | Key | Default | Description |
 | --- | --- | --- |
