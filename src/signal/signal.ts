@@ -6,8 +6,6 @@
 // - batch() is the only deferral; its effects run when the outermost returns.
 // - The drain is re-entrant: a write inside an effect starts a nested drain.
 
-import { callerField } from "../field.js";
-
 const SIGNAL_BRAND = Symbol("signal");
 const COMPUTED_BRAND = Symbol("computed");
 
@@ -745,7 +743,7 @@ export interface ReadonlySignal<T> {
 
 /** Create a reactive signal with an initial value. Reads are tracked; writes notify subscribers. */
 export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T> {
-  const eq = callerField(options, "equals");
+  const eq = options?.equals;
   const node: SourceNode = {
     _value: initial,
     _version: 0,
@@ -785,7 +783,7 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T> {
 
 /** Lazy cached derived signal with equality dedup (glitch-free). */
 export function computed<T>(fn: () => T, options?: SignalOptions<T>): ReadonlySignal<T> {
-  const eq = callerField(options, "equals");
+  const eq = options?.equals;
   const node: ComputedNode = {
     // SourceNode fields
     _value: undefined,
@@ -992,7 +990,7 @@ export function on<T, U>(
   let first = true;
   return () => {
     const input: T | unknown[] = Array.isArray(deps) ? deps.map((d) => d()) : deps();
-    if (first && callerField(options, "defer") === true) {
+    if (first && options?.defer) {
       first = false;
       prevInput = input;
       return undefined;

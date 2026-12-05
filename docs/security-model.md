@@ -1,6 +1,6 @@
 # Base URLs and untrusted responses
 
-This page covers what the library guards against when a path or a response comes from someone else, and how it reads the settings objects you pass it. It is for a developer who builds paths from user input or calls a server they do not control.
+This page covers what the library guards against when a path or a response comes from someone else, and which settings it reads only from your own object. It is for a developer who builds paths from user input or calls a server they do not control.
 
 ## Paths and base URLs
 
@@ -31,11 +31,4 @@ A server can send a `code` that matches one of the library's own, such as `timeo
 
 ## Settings objects
 
-The library trusts the code that calls it and the page's own JavaScript realm. `createFetch`, a request helper, `configureApi` and `debouncedDispatch` read each setting they know once, when called, and never read your object again. `apiAction` reads `request`, `decode` and `decodeError` once, and `transportAction` reads `command` once. Every other member of an action definition is read on each dispatch, as `ActionDefinition` says, so a change to the definition reaches the next dispatch. A `sensitive` definition is never retried, even if it gains `retry` or `retryable` after it is built.
-
-- A setting can be an own property or come from a class. A getter on a class prototype runs with your object as `this`: once for a setting read once, on each read for a definition member read on each dispatch.
-- A setting found only on `Object.prototype` is ignored, so a polluted `Object.prototype` cannot change a request's `redirect`, its `baseUrl` or its headers. A property the entry point does not know, symbols included, is never read.
-- Your hooks keep their receiver: `prepareHeaders`, `onError`, a `decoder`, and an action definition's `request`, `decode`, `decodeError`, `run` and lifecycle functions are called with the object that supplied them as `this`.
-- The error records the library builds, such as an `ApiErr`, have no prototype, so an inherited `code` cannot replace the one it set.
-
-The library does not defend against an object built to deceive it. An object from another realm, such as a same-origin iframe, inherits from that realm's `Object.prototype`, which the library cannot tell from a class, and a `Headers` object from another realm is not read as `Headers`. A `Proxy`, a getter that deletes or changes other settings, or a getter that returns a different value each time it is read can make a request behave differently from what the object appears to say. Build settings in the page's own realm from plain objects or classes.
+The library trusts the code that calls it and the page's own JavaScript realm, a polluted `Object.prototype` included, with one exception. `baseUrl` and `redirect` count only as an object's own properties when `createFetch` or `configureApi` reads them, and so do a request's `headers`. A polluted `Object.prototype` therefore cannot send a request, or the credentials it carries, to another origin, add headers to it or change its redirect mode. Every other setting is read as a plain property.

@@ -1,8 +1,6 @@
 // Unlike pollAction, no pauseWhenHidden/refreshOnFocus: this is a bounded
 // flow the caller drives to completion, not a background refresh.
 
-import { callerField } from "../field.js";
-
 /** Options for {@link pollUntil}. The loop waits before it polls, so
  *  `intervalMs` delays the first `step` call as well as the later ones.
  *  `maxAttempts` and `timeoutMs` are independent budgets, both checked after
@@ -64,13 +62,8 @@ export async function pollUntil<T>(
   step: (signal: AbortSignal) => Promise<T | null>,
   opts: PollUntilOptions<T>,
 ): Promise<PollUntilOutcome<T>> {
-  const { intervalMs, until } = opts;
-  const maxAttempts = callerField(opts, "maxAttempts");
-  const timeoutMs = callerField(opts, "timeoutMs");
-  const backoff = callerField(opts, "backoff");
-  const onPoll = callerField(opts, "onPoll");
-  const onTransientError = callerField(opts, "onTransientError");
-  const signal = callerField(opts, "signal") ?? new AbortController().signal;
+  const { intervalMs, until, maxAttempts, timeoutMs, backoff, onPoll, onTransientError } = opts;
+  const signal = opts.signal ?? new AbortController().signal;
 
   if (signal.aborted) {
     return { status: "aborted" };

@@ -1,40 +1,26 @@
-import { boundTo, callerField, callerFields } from "../field.js";
 import type { FetchConfig } from "./types.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
 import type {
   AnyRequestOptions,
   ApiErr,
-  BlobRequestOptions,
   ApiResult,
-  Decoder,
   FailedRequest,
   HttpMethod,
   RedirectMode,
-  RequestOptions,
 } from "./types.js";
 
-/** The fields a verb helper adds to its caller's options. */
-interface HelperFields<T> {
-  body?: unknown;
-  decoder?: Decoder<T>;
-}
-
-/** The single implementation behind every `RequestRawFn` overload and verb
- *  helper. */
+/** The single implementation behind every `RequestRawFn` overload. */
 export type RequestRawCore = <T>(
   method: HttpMethod,
   path: string,
-  opts?: AnyRequestOptions<T> | null,
-  helper?: HelperFields<T>,
+  opts?: AnyRequestOptions<T>,
 ) => Promise<ApiResult<T>>;
 
-/** The single implementation behind every `RequestFn` overload and verb
- *  helper. */
+/** The single implementation behind every `RequestFn` overload. */
 export type RequestCore = <T>(
   method: HttpMethod,
   path: string,
-  opts?: AnyRequestOptions<T> | null,
-  helper?: HelperFields<T>,
+  opts?: AnyRequestOptions<T>,
 ) => Promise<T | null>;
 
 const JSON_CT = "application/json";
@@ -42,27 +28,22 @@ const JSON_CT = "application/json";
 /** The Fetch standard's redirect statuses. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** Whether `v` is a {@link RedirectMode}, for a JavaScript caller the types
- *  cannot hold to one. */
-export function isRedirectMode(v: unknown): v is RedirectMode {
-  return v === "follow" || v === "error";
-}
-
-/** The message refusing a `redirect` value that is not a {@link RedirectMode}. */
-export function redirectModeError(v: unknown): string {
-  const got = typeof v === "string" ? JSON.stringify(v) : typeof v;
-  return `redirect must be "follow" or "error", not ${got}`;
+/** `o[k]` when `o` holds `k` itself, else `undefined`: a polluted
+ *  `Object.prototype` supplies nothing. Used for the settings that pick a
+ *  request's origin, headers and redirect mode.
+ *  @internal */
+export function ownField<O extends object, K extends keyof O & string>(
+  o: O | null | undefined,
+  k: K,
+): O[K] | undefined {
+  return o != null && Object.hasOwn(o, k) ? o[k] : undefined;
 }
 
 /** Extract a human-readable message from an unknown thrown value without
  *  risking a `[object Object]` stringification. */
 function errMsg(e: unknown): string {
-  try {
-    if (e instanceof Error || e instanceof DOMException) {
-      return e.message;
-    }
-  } catch {
-    // A thrown value's message accessor can throw too; the envelope still forms.
+  if (e instanceof Error || e instanceof DOMException) {
+    return e.message;
   }
   if (typeof e === "string") {
     return e;
@@ -75,10 +56,9 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
 
-/** Build an ApiErr on no prototype, omitting optional fields when absent
- *  (exactOptionalPropertyTypes), so a polluted `Object.prototype` can neither
- *  drop a field's write nor supply an absent one. `headers`/`body` are passed
- *  only where a real HTTP response exists, per the ApiErr contract. */
+/** Build an ApiErr, omitting optional fields when absent
+ *  (exactOptionalPropertyTypes). `headers`/`body` are passed only where a real
+ *  HTTP response exists, per the ApiErr contract. */
 function makeErr(
   status: number,
   error: string,
@@ -87,7 +67,7 @@ function makeErr(
   headers?: Headers,
   body?: unknown,
 ): ApiErr {
-  const err = Object.create(null) as {
+  const err: {
     ok: false;
     status: number;
     error: string;
@@ -95,10 +75,11 @@ function makeErr(
     requestId?: string;
     headers?: Headers;
     body?: unknown;
+  } = {
+    ok: false,
+    status,
+    error,
   };
-  err.ok = false;
-  err.status = status;
-  err.error = error;
   if (code !== undefined) {
     err.code = code;
   }
@@ -329,100 +310,42 @@ function notify(
   }
 }
 
-type OptionKey = Exclude<keyof RequestOptions | keyof BlobRequestOptions, "signal">;
-
-const OPTION_LIST = [
-  "body",
-  "rawBody",
-  "headers",
-  "timeoutMs",
-  "redirect",
-  "as",
-  "decoder",
-  "ignoreBody",
-] as const satisfies readonly OptionKey[];
-
-// Every option type key but signal (read first); its type is never, failing tsc, if one is missing.
-const OPTION_KEYS: [Exclude<OptionKey, (typeof OPTION_LIST)[number]>] extends [never]
-  ? typeof OPTION_LIST
-  : never = OPTION_LIST;
-
-/** The options a GET sends no body from, so it never reads them. */
-const BODY_KEYS: readonly OptionKey[] = ["body", "rawBody"];
-
-/**
- * The caller's options as one prototype-free snapshot, with a helper's fields
- * added; `null` from JavaScript counts as absent. `signal` is the caller's
- * signal as already read. Each option is read once through
- * {@link callerFields}, a GET's body fields not at all, and an options
- * `decoder` is called with `opts` as `this`.
- */
-function withHelper<T>(
-  method: HttpMethod,
-  opts: AnyRequestOptions<T> | null | undefined,
-  helper: HelperFields<T> | undefined,
-  signal: AbortSignal | undefined,
-): AnyRequestOptions<T> {
-  const keys = method === "GET" ? OPTION_KEYS.filter((k) => !BODY_KEYS.includes(k)) : OPTION_KEYS;
-  const merged: Record<string, unknown> = callerFields(
-    opts as Record<OptionKey, unknown> | null | undefined,
-    keys,
-  );
-  const decoder = merged["decoder"];
-  if (opts != null && typeof decoder === "function") {
-    merged["decoder"] = boundTo(decoder as Decoder<T>, opts);
-  }
-  if (signal !== undefined) {
-    merged["signal"] = signal;
-  }
-  return Object.assign(merged, helper);
-}
-
 /**
  * Build the non-throwing request core bound to an immutable config, captured
  * once at instance construction ({@link createFetch}).
  */
 export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
+  const baseUrl = ownField(cfg, "baseUrl");
+  const cfgRedirect = ownField(cfg, "redirect");
   const perform = async function perform<T>(
     method: HttpMethod,
     path: string,
-    given: AnyRequestOptions<T> | null | undefined,
-    helper: HelperFields<T> | undefined,
+    opts?: AnyRequestOptions<T>,
   ): Promise<ApiResult<T>> {
-    let opts: AnyRequestOptions<T> | undefined;
     let callerSignal: AbortSignal | undefined;
     let winner: () => AbortSource | undefined;
     let redirect: RedirectMode | undefined;
 
     // --- Build phase ------------------------------------------------------
     // A throw here is a client-side "invalid" request (or "cancelled" if the
-    // caller already aborted) — never hit the network. init has no prototype,
-    // so fetch reads from Object.prototype no field init lacks.
-    const init = Object.create(null) as RequestInit;
-    init.method = method;
+    // caller already aborted) — never hit the network.
+    const init: RequestInit = { method };
     let url: string;
     try {
-      // Read first: an aborted caller is "cancelled" even if a later getter throws.
-      callerSignal = given == null ? undefined : callerField(given, "signal");
-      opts = withHelper(method, given, helper, callerSignal);
+      callerSignal = opts?.signal;
       const headers = new Headers();
-      if (opts.rawBody !== undefined && opts.body != null) {
+      if (opts?.rawBody !== undefined && opts.body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");
       }
       // The option types refuse this pairing; a JavaScript caller can still pass it.
-      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } = opts;
-      if (loose.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
+      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } | undefined = opts;
+      if (loose?.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
         throw new TypeError('as: "blob" excludes decoder and ignoreBody');
       }
-      // createFetch already refused a bad cfg.redirect.
-      const own: unknown = opts.redirect;
-      if (own !== undefined && !isRedirectMode(own)) {
-        throw new TypeError(redirectModeError(own));
-      }
-      redirect = own ?? cfg.redirect;
-      if (method !== "GET" && opts.rawBody !== undefined) {
+      const sendsBody = method !== "GET" && method !== "HEAD";
+      if (sendsBody && opts?.rawBody !== undefined) {
         init.body = opts.rawBody;
-      } else if (method !== "GET" && opts.body != null) {
+      } else if (sendsBody && opts?.body != null) {
         const encoded = JSON.stringify(opts.body) as string | undefined;
         if (encoded === undefined) {
           throw new TypeError("request body is not JSON-encodable");
@@ -430,7 +353,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         headers.set("Content-Type", JSON_CT);
         init.body = encoded;
       }
-      mergeHeaders(headers, opts.headers);
+      mergeHeaders(headers, ownField(opts, "headers"));
 
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
@@ -444,14 +367,15 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (cfg.credentials !== undefined) {
         init.credentials = cfg.credentials;
       }
+      redirect = ownField(opts, "redirect") ?? cfgRedirect;
       if (redirect !== undefined) {
         init.redirect = redirect === "error" ? "manual" : redirect;
       }
 
-      const composed = requestSignal(callerSignal, opts.timeoutMs ?? API_TIMEOUT_MS);
+      const composed = requestSignal(callerSignal, opts?.timeoutMs ?? API_TIMEOUT_MS);
       init.signal = composed.signal;
       winner = composed.winner;
-      url = joinUrl(cfg.baseUrl, path);
+      url = joinUrl(baseUrl, path);
     } catch (e) {
       return classifyBuildError(e, callerSignal);
     }
@@ -480,7 +404,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return await parseErrorResponse(res, cfg.maxResponseBytes);
       }
       const status = statusOf(res);
-      if (opts.as === "blob") {
+      if (opts?.as === "blob") {
         const blob = await readBoundedBlob(res, cfg.maxResponseBytes);
         return { ok: true, status, data: blob as T, headers: res.headers };
       }
@@ -488,7 +412,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
 
-      if (opts.ignoreBody === true) {
+      if (opts?.ignoreBody === true) {
         releaseQuietly(() => res.body?.cancel());
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
@@ -505,7 +429,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return makeErr(status, `response not JSON: ${errMsg(e)}`, "decode", undefined, res.headers);
       }
 
-      if (opts.decoder !== undefined) {
+      if (opts?.decoder !== undefined) {
         try {
           return { ok: true, status, data: opts.decoder(parsed), headers: res.headers };
         } catch (e) {
@@ -529,10 +453,9 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
   return async function requestRaw<T>(
     method: HttpMethod,
     path: string,
-    opts?: AnyRequestOptions<T> | null,
-    helper?: HelperFields<T>,
+    opts?: AnyRequestOptions<T>,
   ): Promise<ApiResult<T>> {
-    const result = await perform(method, path, opts, helper);
+    const result = await perform(method, path, opts);
     if (!result.ok && cfg.onError !== undefined) {
       notify(cfg.onError, result, { method, path });
     }
@@ -548,10 +471,9 @@ export function makeRequest(raw: RequestRawCore): RequestCore {
   return async function request<T>(
     method: HttpMethod,
     path: string,
-    opts?: AnyRequestOptions<T> | null,
-    helper?: HelperFields<T>,
+    opts?: AnyRequestOptions<T>,
   ): Promise<T | null> {
-    const result = await raw<T>(method, path, opts, helper);
+    const result = await raw<T>(method, path, opts);
     return result.ok && result.data !== undefined ? result.data : null;
   };
 }

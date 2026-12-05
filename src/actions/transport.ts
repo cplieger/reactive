@@ -1,5 +1,3 @@
-import { callerField } from "../field.js";
-
 import { createAction } from "./define.js";
 import { ActionError } from "./error.js";
 import type { Action, ActionContext, ActionDefinition } from "./types.js";
@@ -53,23 +51,17 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
   ActionDefinition<TArgs, void, TOp>,
   "run"
 > {
-  /** Build the command for this dispatch; called with the definition as `this`. */
+  /** Build the command for this dispatch; called as a method of the definition. */
   command: (args: TArgs) => TransportCommand;
 }
 
 /** Build an Action from a transport command descriptor. The generated
  *  `run()` calls the configured send function and throws {@link ActionError}
- *  on `!ok`, so the dispatcher's error branch fires consistently. `command`
- *  is read once, here, and every hook is called with `def` as `this`. Throws
- *  a TypeError when `def` has no `command` function. */
+ *  on `!ok`, so the dispatcher's error branch fires consistently. Every hook
+ *  is called as a method of `def`. */
 export function transportAction<TArgs, TOp = unknown>(
   def: TransportActionDefinition<TArgs, TOp>,
 ): Action<TArgs, void> {
-  const given = callerField(def, "command");
-  if (typeof given !== "function") {
-    throw new TypeError(`[actions] transportAction "${def.name}" needs a command function`);
-  }
-  const command = (args: TArgs): TransportCommand => Reflect.apply(given, def, [args]);
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
   return createAction<TArgs, void, TOp>(
     def,
@@ -79,7 +71,7 @@ export function transportAction<TArgs, TOp = unknown>(
           code: "transport_not_configured",
         });
       }
-      const raw = command(args);
+      const raw = def.command(args);
       let cmd: TransportCommand;
       if (ctx?.idempotencyKey !== undefined) {
         cmd = { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: ctx.idempotencyKey };
@@ -100,10 +92,11 @@ export function transportAction<TArgs, TOp = unknown>(
         if (r.code === "network") {
           throw new ActionError(r.error ?? "network error", { status: r.status, code: "network" });
         }
-        throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, {
-          status: r.status,
-          ...(r.code !== undefined && { code: r.code }),
-        });
+        const errOpts: { status: number; code?: string } = { status: r.status };
+        if (r.code !== undefined) {
+          errOpts.code = r.code;
+        }
+        throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, errOpts);
       }
       return undefined;
     },

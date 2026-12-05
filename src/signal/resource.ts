@@ -1,4 +1,3 @@
-import { callerField } from "../field.js";
 import {
   createRoot,
   effect,
@@ -43,7 +42,7 @@ export function resource<S, T, E = unknown>(
   options?: ResourceOptions<S>,
 ): Resource<T, E> {
   const owner = requireOwner("a resource");
-  const equals = callerField(options, "equals") ?? Object.is;
+  const equals = options?.equals ?? Object.is;
   const state = signal<Loadable<T, E>>({ state: "loading" });
   let good: { readonly data: T } | undefined;
   let current: { readonly value: S } | undefined;

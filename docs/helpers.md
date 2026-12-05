@@ -11,7 +11,6 @@ This page covers the helpers around a dispatch, for developers who debounce inpu
 - `flush(args?)` dispatches now with the latest arguments, or the ones given, and returns the action's promise. It does nothing when no call is waiting and no arguments are given.
 - `cancel()` drops the waiting arguments. A dispatch already started is cancelled through the action or its handle.
 - `isPending()` tells whether a call is waiting.
-- `wait` and `leading` are read once, when `debouncedDispatch` is called. Changing them on the options object later changes nothing.
 - A debouncer made under an [owner](signals.md#owners), such as `createRoot`, a `bindList` row or an effect created under one, ends with that owner: the waiting call is dropped and later calls dispatch nothing.
 
 There is no `maxWait`. Call `flush()` when a dispatch must fire.

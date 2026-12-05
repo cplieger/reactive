@@ -4,7 +4,7 @@ This page covers how to set up an instance and shape each request, for a develop
 
 ## Instance settings
 
-`createFetch(config?)` reads each setting once and freezes the copy, so nothing changes them later. [Settings objects](security-model.md#settings-objects) says how a setting is read. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
+`createFetch(config?)` copies the settings and freezes them, so nothing changes them later. `baseUrl` and `redirect` count only as the config's own properties, as [Settings objects](security-model.md#settings-objects) explains. It returns a `FetchInstance` with `requestRaw`, `request` and the twelve verb helpers.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ To change a setting, create a new instance, for example `createFetch({ ...oldCon
 
 ## Headers per request
 
-`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent. `prepareHeaders` and `onError` are called with the object passed to `createFetch` as `this`, and a request's `decoder` with that request's options.
+`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
 
 The request timeout starts after the hook returns, so it does not bound the hook. A hook that can hang, such as a token refresh over the network, needs its own time limit.
 
@@ -56,14 +56,14 @@ The hook's return value is ignored, and a throw or a rejected promise cannot rep
 
 ## Request options
 
-Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` to read the body with `as: "blob"`. `apiGetTyped` and `apiPostTyped` take `RequestOptions<T>` only. The `apiPost`, `apiPut` and `apiPatch` helpers take the body as their second argument.
+Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` to read the body with `as: "blob"`. `apiGetTyped` and `apiPostTyped` take `RequestOptions<T>` only. Every helper takes a `decoder` there, so `apiPut(path, body, { decoder })` validates a PUT's answer as `apiPostTyped` does a POST's. The `apiPost`, `apiPut` and `apiPatch` helpers take the body as their second argument.
 
 | Option | Description |
 | --- | --- |
-| `body` | Sent as JSON with `Content-Type: application/json`, on any method except GET |
-| `rawBody` | A pre-encoded `BodyInit`, sent as it is on any method except GET, with no `Content-Type`. Set the type in `headers`. Not allowed with `body` |
+| `body` | Sent as JSON with `Content-Type: application/json`, on any method except GET and HEAD |
+| `rawBody` | A pre-encoded `BodyInit`, sent as it is on any method except GET and HEAD, with no `Content-Type`. Set the type in `headers`. Not allowed with `body` |
 | `signal` | Your `AbortSignal`, combined with the timeout |
-| `headers` | A plain object or `Headers`, merged before `prepareHeaders` |
+| `headers` | A plain object or `Headers`, merged before `prepareHeaders`. Read only as the options' own property |
 | `decoder` | Validates a 2xx body. See [Decoders](results.md#decoders) |
 | `timeoutMs` | Overrides the 30,000 ms default for this request. Must be a finite number from 0 to `Number.MAX_SAFE_INTEGER` |
 | `ignoreBody` | Skips reading a 2xx body. `data` is `undefined` and the decoder is not called. Error bodies are still read |

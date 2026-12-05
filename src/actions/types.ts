@@ -92,7 +92,7 @@ export const RETRY_STANDARD: RetryConfig = { count: 2, delay: 300 } as const;
 
 /** Declarative description of an action, consulted on every dispatch. Only
  *  `name` and `run` are required; function-valued members are re-evaluated
- *  per dispatch, each called with the definition as `this`. A throw from a
+ *  per dispatch, each called as a method of the definition. A throw from a
  *  callback, `rollback` or a notification spec is logged and leaves the
  *  outcome unchanged; a throw from `optimistic` fails the dispatch before
  *  run(), with code `"optimistic_failed"` unless the error carries its own. */
@@ -226,23 +226,20 @@ export interface DispatchOptions<TArgs = unknown, TResult = unknown> {
   readonly signal?: AbortSignal;
 }
 
-/** HTTP request descriptor used by apiAction(). GET is included for
- *  read actions that want notification/cancellation semantics. The redirect
- *  mode comes from configureApi; a `redirect` field here is ignored. A write
- *  carries `body` or `rawBody`, never both: a JavaScript caller passing both
+/** HTTP request descriptor used by apiAction(). GET and HEAD are included
+ *  for read actions that want notification/cancellation semantics; neither
+ *  carries a body. The redirect mode comes from configureApi; a `redirect`
+ *  field here is ignored. A write carries `body` or `rawBody`, never both: a JavaScript caller passing both
  *  fails the dispatch with code `"invalid"` before anything is sent. */
 export type RequestSpec =
-  | {
-      readonly method: "GET";
-      readonly path: string;
-      readonly headers?: Readonly<Record<string, string>>;
-    }
-  | (WriteRequest & {
+  | ReadRequest<"GET">
+  | ReadRequest<"HEAD">
+  | (BodyRequest & {
       /** JSON-encoded request body. */
       readonly body?: unknown;
       readonly rawBody?: undefined;
     })
-  | (WriteRequest & {
+  | (BodyRequest & {
       readonly body?: undefined;
       /** Pre-encoded request body, sent as-is with NO JSON encoding and NO
        *  automatic Content-Type — set the type via `headers` (e.g. a YAML
@@ -251,8 +248,15 @@ export type RequestSpec =
       readonly rawBody?: BodyInit;
     });
 
-interface WriteRequest {
-  readonly method: "POST" | "PUT" | "PATCH" | "DELETE";
+// One arm per read method, so a method check narrows a spec to its body arms.
+interface ReadRequest<M extends "GET" | "HEAD"> {
+  readonly method: M;
+  readonly path: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+interface BodyRequest {
+  readonly method: "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
   readonly path: string;
   readonly headers?: Readonly<Record<string, string>>;
 }

@@ -59,20 +59,23 @@ export function safeStringify(args: unknown): string {
   }
 }
 
-/** Returns null when spec is `false` or undefined; a function spec is called with `self` as this. */
+/** Returns null when spec is `false` (suppressed) or undefined with no fallback. */
 export function resolveNotification<TArgs, TPayload>(
   spec: NotificationSpec<TArgs, TPayload> | undefined,
-  self: unknown,
   args: TArgs,
   payload: TPayload,
+  fallback?: string,
 ): string | null {
-  if (spec === false || spec === undefined) {
+  if (spec === false) {
     return null;
+  }
+  if (spec === undefined) {
+    return fallback ?? null;
   }
   if (typeof spec === "string") {
     return spec;
   }
-  return Reflect.apply(spec, self, [args, payload]);
+  return spec(args, payload);
 }
 
 /** "chat.delete" -> "Delete failed". */

@@ -5,8 +5,6 @@
 // the set is mutated, so a handler unsubscribed during an emit still fires for
 // that emit.
 
-import { callerField } from "../field.js";
-
 /** Handler for a bus event. Events whose payload type is `undefined` take no
  *  argument. */
 export type BusHandler<T> = T extends undefined ? () => void : (payload: T) => void;
@@ -46,7 +44,7 @@ export function createBus<M>(options?: {
 }): Bus<M> {
   const slots = new Map<keyof M, Slot>();
   const onError =
-    callerField(options, "onError") ??
+    options?.onError ??
     ((event: keyof M, err: unknown): void => {
       console.error(`[bus] handler error for "${String(event)}":`, err);
     });

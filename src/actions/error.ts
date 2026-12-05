@@ -1,4 +1,3 @@
-import { callerField } from "../field.js";
 import type { ActionErrorLike } from "./types.js";
 
 /**
@@ -17,17 +16,14 @@ export class ActionError extends Error implements ActionErrorLike {
   constructor(message: string, opts?: { status?: number; code?: string; cause?: unknown }) {
     super(message);
     this.name = "ActionError";
-    const status = callerField(opts, "status");
-    if (status !== undefined) {
-      this.status = status;
+    if (opts?.status !== undefined) {
+      this.status = opts.status;
     }
-    const code = callerField(opts, "code");
-    if (code !== undefined) {
-      this.code = code;
+    if (opts?.code !== undefined) {
+      this.code = opts.code;
     }
-    const cause = callerField(opts, "cause");
-    if (cause !== undefined) {
-      this.cause = cause;
+    if (opts?.cause !== undefined) {
+      this.cause = opts.cause;
     }
   }
 }
@@ -40,39 +36,22 @@ export function hasErrorString(v: unknown): v is { error: string } {
   return typeof v.error === "string";
 }
 
-/** An ActionErrorLike with own data fields on no prototype, so a polluted
- *  `Object.prototype` can neither drop a field's write nor supply an absent
- *  one. */
-function errorRecord(
-  message: string,
-  status: number | undefined,
-  code: string | undefined,
-  cause: unknown,
-): ActionErrorLike {
-  const r = Object.create(null) as {
-    message: string;
-    status?: number;
-    code?: string;
-    cause?: unknown;
-  };
-  r.message = message;
-  if (status !== undefined) {
-    r.status = status;
-  }
-  if (code !== undefined) {
-    r.code = code;
-  }
-  if (cause !== undefined) {
-    r.cause = cause;
-  }
-  return r;
-}
-
-/** Coerce any thrown value into an ActionErrorLike snapshot, a record on no
- *  prototype. */
+/** Coerce any thrown value into an ActionErrorLike snapshot. */
 export function toActionError(e: unknown): ActionErrorLike {
   if (e instanceof ActionError) {
-    return errorRecord(e.message, e.status, e.code, e.cause);
+    const r: { message: string; status?: number; code?: string; cause?: unknown } = {
+      message: e.message,
+    };
+    if (e.status !== undefined) {
+      r.status = e.status;
+    }
+    if (e.code !== undefined) {
+      r.code = e.code;
+    }
+    if (e.cause !== undefined) {
+      r.cause = e.cause;
+    }
+    return r;
   }
   if (e instanceof DOMException) {
     const code =
@@ -84,63 +63,60 @@ export function toActionError(e: unknown): ActionErrorLike {
             ? "network"
             : e.name.toLowerCase();
     const isNetLayer = code === "network" || code === "timeout";
-    return errorRecord(e.message, isNetLayer ? 0 : undefined, code, e);
+    return { message: e.message, code, ...(isNetLayer && { status: 0 }), cause: e };
   }
   if (e instanceof AggregateError) {
     const first: unknown = e.errors[0];
     const inner = first instanceof Error ? first.message : e.message;
-    return errorRecord(inner || e.message, undefined, "aggregate", e);
+    return { message: inner || e.message, code: "aggregate", cause: e };
   }
   if (e instanceof Error) {
     const rawStatus = "status" in e ? (e as { status: unknown }).status : undefined;
+    const status = typeof rawStatus === "number" ? rawStatus : undefined;
     const rawCode = "code" in e ? (e as { code: unknown }).code : undefined;
-    return errorRecord(
-      e.message,
-      typeof rawStatus === "number" ? rawStatus : undefined,
-      typeof rawCode === "string" ? rawCode : undefined,
-      e,
-    );
+    const code = typeof rawCode === "string" ? rawCode : undefined;
+    const r: { message: string; status?: number; code?: string; cause: unknown } = {
+      message: e.message,
+      cause: e,
+    };
+    if (status !== undefined) {
+      r.status = status;
+    }
+    if (code !== undefined) {
+      r.code = code;
+    }
+    return r;
   }
   if (typeof e === "object" && e !== null && "message" in e) {
     const obj = e as { message: unknown; status?: unknown; code?: unknown };
     const message = typeof obj.message === "string" ? obj.message : String(obj.message);
-    return errorRecord(
+    const status = typeof obj.status === "number" ? obj.status : undefined;
+    const code = typeof obj.code === "string" ? obj.code : undefined;
+    const r: { message: string; status?: number; code?: string; cause: unknown } = {
       message,
-      typeof obj.status === "number" ? obj.status : undefined,
-      typeof obj.code === "string" ? obj.code : undefined,
-      e,
-    );
+      cause: e,
+    };
+    if (status !== undefined) {
+      r.status = status;
+    }
+    if (code !== undefined) {
+      r.code = code;
+    }
+    return r;
   }
   if (e === null) {
-    return errorRecord(
-      "Unknown error. The thrown value was null.",
-      undefined,
-      "unknown",
-      undefined,
-    );
+    return { message: "Unknown error. The thrown value was null.", code: "unknown" };
   }
   if (e === undefined) {
-    return errorRecord(
-      "Unknown error. The thrown value was undefined.",
-      undefined,
-      "unknown",
-      undefined,
-    );
+    return { message: "Unknown error. The thrown value was undefined.", code: "unknown" };
   }
   // eslint-disable-next-line @typescript-eslint/no-base-to-string -- intentional coercion of unknown thrown value
   const msg = String(e);
-  return errorRecord(
-    msg !== "" ? msg : "Unknown error. The thrown value was empty.",
-    undefined,
-    "unknown",
-    e,
-  );
-}
-
-/** `err` with `code` set, as a record on no prototype like
- *  {@link toActionError}'s. */
-export function withCode(err: ActionErrorLike, code: string): ActionErrorLike {
-  return errorRecord(err.message, err.status, code, err.cause);
+  return {
+    message: msg !== "" ? msg : "Unknown error. The thrown value was empty.",
+    code: "unknown",
+    cause: e,
+  };
 }
 
 /**

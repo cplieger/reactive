@@ -85,30 +85,6 @@ describe("apiAction with a class-defined definition", () => {
     }
     expect(JSON.stringify([...all, ...getActionLog()])).not.toContain(SECRET);
   });
-
-  it("reads decode and decodeError once each, when the action is built", async () => {
-    const fetchFn = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
-    configureApi({ fetchFn });
-    let decodeReads = 0;
-    let decodeErrorReads = 0;
-    const def = {
-      name: "test.receiver.api-reads",
-      error: false as const,
-      request: (): RequestSpec => ({ method: "GET", path: "/items" }),
-      get decode() {
-        decodeReads++;
-        return (): string => "decoded";
-      },
-      get decodeError() {
-        decodeErrorReads++;
-        return (): undefined => undefined;
-      },
-    };
-    const action = apiAction<void, string>(def);
-    await action.dispatch().outcome;
-    await action.dispatch().outcome;
-    expect({ decodeReads, decodeErrorReads }).toEqual({ decodeReads: 1, decodeErrorReads: 1 });
-  });
 });
 
 describe("transportAction with a class-defined definition", () => {

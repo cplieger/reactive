@@ -6,7 +6,6 @@ vi.mock("./notifier.js", () => ({
   _resetNotifierForTest: vi.fn(),
 }));
 import { apiAction, configureApi, _resetApiConfigForTest } from "./api.js";
-import type { ApiConfig } from "./api.js";
 import { _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
@@ -56,68 +55,6 @@ describe("apiAction and a refused redirect", () => {
     });
     const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
     expect(hits).toEqual({ from: 1, to: 0, sent: [WRITE] });
-  });
-
-  it("keeps the redirect mode configureApi read once", async () => {
-    const id = newId();
-    let reads = 0;
-    configureApi({
-      get redirect(): "follow" | "error" {
-        return reads++ === 0 ? "error" : "follow";
-      },
-    });
-    const action = apiAction<void, unknown>({
-      name: "test.redirect.configured-once",
-      error: false,
-      request: () => ({ method: "POST", path: `/__redirect/from/${id}`, body: { password: "x" } }),
-    });
-    const outcome = await action.dispatch().outcome;
-    expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "redirect" } });
-    const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
-    expect(hits).toEqual({ from: 1, to: 0, sent: [WRITE] });
-  });
-
-  it("reads an inherited configureApi redirect mode once", async () => {
-    const id = newId();
-    let reads = 0;
-    const settings = Object.create({
-      get redirect(): "follow" | "error" {
-        reads++;
-        return "error";
-      },
-    }) as ApiConfig;
-    configureApi(settings);
-    const action = apiAction<void, unknown>({
-      name: "test.redirect.configured-inherited",
-      error: false,
-      request: () => ({ method: "POST", path: `/__redirect/from/${id}`, body: { password: "x" } }),
-    });
-    const outcome = await action.dispatch().outcome;
-    expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "redirect" } });
-    expect(await (await fetch(`/__redirect/hits/${id}`)).json()).toEqual({
-      from: 1,
-      to: 0,
-      sent: [WRITE],
-    });
-    expect(reads).toBe(1);
-  });
-
-  it("keeps the previous redirect mode when configureApi refuses a mode", async () => {
-    const id = newId();
-    configureApi({ redirect: "error" });
-    expect(() => configureApi({ redirect: "manual" as never })).toThrow(TypeError);
-    const action = apiAction<void, unknown>({
-      name: "test.redirect.refused-config",
-      error: false,
-      request: () => ({ method: "POST", path: `/__redirect/from/${id}`, body: { password: "x" } }),
-    });
-    const outcome = await action.dispatch().outcome;
-    expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "redirect" } });
-    expect(await (await fetch(`/__redirect/hits/${id}`)).json()).toEqual({
-      from: 1,
-      to: 0,
-      sent: [WRITE],
-    });
   });
 
   it("keeps the configuration a dispatch started with while prepareHeaders is pending", async () => {
@@ -281,66 +218,6 @@ describe("apiAction under a polluted Object.prototype", () => {
       from: 1,
       to: 0,
       sent: [WRITE],
-    });
-  });
-});
-
-// Each case pollutes Object.prototype across configureApi and the dispatch.
-describe("apiAction settings under a polluted Object.prototype", () => {
-  async function polluted<R>(fields: Record<string, unknown>, fn: () => Promise<R>): Promise<R> {
-    for (const [field, value] of Object.entries(fields)) {
-      Object.defineProperty(Object.prototype, field, { value, writable: true, configurable: true });
-    }
-    try {
-      return await fn();
-    } finally {
-      for (const field of Object.keys(fields)) {
-        Reflect.deleteProperty(Object.prototype, field);
-      }
-    }
-  }
-
-  function send(id: string, method: "POST" | "DELETE", body?: unknown) {
-    return apiAction<void, unknown>({
-      name: `test.redirect.settings.${id}`,
-      error: false,
-      // An omitted body is absent, never an own undefined.
-      request: () => {
-        const path = `/__redirect/to/${id}`;
-        return body === undefined ? { method, path } : { method, path, body };
-      },
-    }).dispatch().outcome;
-  }
-
-  it("takes no configureApi setting the config omits", async () => {
-    const id = newId();
-    const fetchFn = vi.fn<typeof fetch>();
-    const prepareHeaders = vi.fn<NonNullable<ApiConfig["prepareHeaders"]>>();
-    const outcome = await polluted(
-      { baseUrl: "https://polluted.invalid", credentials: "include", fetchFn, prepareHeaders },
-      async () => {
-        configureApi({ redirect: "error" });
-        return send(id, "POST", { password: "x" });
-      },
-    );
-    expect(fetchFn).not.toHaveBeenCalled();
-    expect(prepareHeaders).not.toHaveBeenCalled();
-    expect(outcome).toMatchObject({ status: "success" });
-    expect(await (await fetch(`/__redirect/hits/${id}`)).json()).toMatchObject({ from: 0, to: 1 });
-  });
-
-  it("sends no body or raw body the request omits", async () => {
-    const del = newId();
-    const post = newId();
-    await polluted({ body: "smuggled" }, () => send(del, "DELETE"));
-    await polluted({ rawBody: "smuggled" }, () => send(post, "POST", { password: "x" }));
-    const hits = async (id: string) => (await fetch(`/__redirect/hits/${id}`)).json();
-    expect(await hits(del)).toEqual({ from: 0, to: 1, method: "DELETE", body: "" });
-    expect(await hits(post)).toEqual({
-      from: 0,
-      to: 1,
-      method: "POST",
-      body: '{"password":"x"}',
     });
   });
 });

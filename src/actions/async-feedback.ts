@@ -1,4 +1,3 @@
-import { callerField } from "../field.js";
 import { el } from "../dom/el.js";
 import { parentNode } from "../dom/node-members.js";
 
@@ -164,14 +163,14 @@ export async function withAsyncFeedback(
     prev();
   }
 
-  const renderPending = callerField(opts, "renderPending") ?? defaultRenderPending;
-  const renderSuccess = callerField(opts, "renderSuccess") ?? defaultRenderSuccess;
-  const renderError = callerField(opts, "renderError") ?? defaultRenderError;
-  const announceCfg = callerField(opts, "announce") ?? DEFAULT_ANNOUNCE;
+  const renderPending = opts.renderPending ?? defaultRenderPending;
+  const renderSuccess = opts.renderSuccess ?? defaultRenderSuccess;
+  const renderError = opts.renderError ?? defaultRenderError;
+  const announceCfg = opts.announce ?? DEFAULT_ANNOUNCE;
 
   // `originalTarget` keeps the exact node so a non-persist reset restores it;
   // `currentSlot` tracks whichever node currently occupies the slot.
-  const target = callerField(opts, "target");
+  const target = opts.target;
   const useTarget = target !== undefined;
   const originalTarget: ChildNode | null = useTarget ? target : null;
   let currentSlot: ChildNode | null = useTarget ? target : null;
@@ -243,7 +242,7 @@ export async function withAsyncFeedback(
     const pending = useTarget ? renderPending() : asOneNode(renderPending());
     if (useTarget) {
       swapSlot(pending);
-    } else if (callerField(opts, "keepLabel") === true) {
+    } else if (opts.keepLabel === true) {
       btn.prepend(pending, document.createTextNode(" "));
     } else {
       btn.replaceChildren(pending);
@@ -305,7 +304,7 @@ export async function withAsyncFeedback(
 
   // `resetMs <= 0` persists: no revert timer, but re-enable now since no
   // later callback will.
-  const reset = callerField(opts, "resetMs") ?? RESET_MS;
+  const reset = opts.resetMs ?? RESET_MS;
   if (reset <= 0) {
     btn.disabled = origDisabled;
     held.set(btn, restoreContent);

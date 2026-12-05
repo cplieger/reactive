@@ -1,7 +1,7 @@
 /** Public types for @cplieger/reactive/fetch. No imports, no runtime behavior. */
 
-/** HTTP verbs the wrapper speaks. */
-export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+/** HTTP verbs the wrapper speaks. A GET or HEAD request sends no body. */
+export type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
 /**
  * A runtime validator for a 2xx response body: returns the typed value or
