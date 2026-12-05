@@ -13,4 +13,4 @@ export type {
   Routes,
 } from "./routes.js";
 export { startRouter } from "./router.js";
-export type { Cause, Located, Router, RouterOptions } from "./router.js";
+export type { Cause, Loaded, Located, Router, RouterOptions } from "./router.js";

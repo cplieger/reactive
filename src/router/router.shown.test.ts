@@ -238,19 +238,37 @@ describe("the write throttle", () => {
     expect(state()?.focus).toBe("/agents/ann");
   });
 
-  it("drops a pending write when Back leaves the entry", async () => {
+  it("writes nothing into an entry the browser reached before popstate did", async () => {
     const router = start("/messages");
     await router.go(messages(2));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const a = link("/agents/ann");
     const b = link("/agents/bob");
     a.focus();
     b.focus();
 
-    await back();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // WebKit can run the pending write after a traversal changed the live entry and before its popstate.
+    history.pushState({ idx: 40 }, "", "/agents/ann");
+    vi.advanceTimersByTime(300);
 
-    expect(state()?.focus).not.toBe("/agents/bob");
+    expect(history.state).toEqual({ idx: 40 });
+  });
+
+  it("drops a pending write when Back leaves the entry", async () => {
+    const router = start("/messages");
+    await router.go(messages(2));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const a = link("/agents/ann");
+    const b = link("/agents/bob");
+    a.focus();
+    b.focus();
+    expect(vi.getTimerCount()).toBe(1);
+
+    await back();
+
+    expect(vi.getTimerCount()).toBe(0);
     expect(router.current.value.route).toEqual(messages(null));
+    vi.advanceTimersByTime(300);
     a.blur();
     const p = new Promise<void>((resolve) => {
       window.addEventListener("popstate", () => resolve(), { once: true });

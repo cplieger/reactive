@@ -16,6 +16,20 @@ export interface Located<R> extends Parsed<R> {
   readonly hash: string;
 }
 
+/** A screen's loaded code, or why it failed and whether a reload is offered. */
+export type Loaded<T> =
+  | { readonly ok: true; readonly value: T }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      /**
+       * Reloads the page after asking like a move, resolving false when
+       * refused or the router ended; null when no newer build is deployed or
+       * this address was already reloaded once in this tab.
+       */
+      readonly reload: (() => Promise<boolean>) | null;
+    };
+
 export interface Router<R> {
   readonly current: ReadonlySignal<Located<R>>;
   /**
@@ -52,6 +66,13 @@ export interface Router<R> {
     opts: { readonly open: (route: R) => boolean; readonly close: (route: R) => R },
     lifetime: AbortSignal,
   ): void;
+  /**
+   * Runs load, as a screen's lazy import(), and never throws. A failure offers
+   * a reload only when this page's `<meta name="build-id">` differs from the
+   * one in a fresh fetch of its own address, so a deploy that removed the
+   * old chunks is picked up and a load that still fails is not retried.
+   */
+  loadScreen<T>(load: () => Promise<T>): Promise<Loaded<T>>;
 }
 
 export interface RouterOptions<R> {
@@ -124,6 +145,35 @@ function stamped(state: unknown, idx: number): Record<string, unknown> {
   return { ...own, idx };
 }
 
+function buildOf(doc: Document): string | null {
+  const id = doc.querySelector<HTMLMetaElement>('meta[name="build-id"]')?.content ?? "";
+  return id === "" ? null : id;
+}
+
+const RELOADED = "@cplieger/reactive/router:reloaded:";
+
+// Storage the browser blocks throws: read as already reloaded, so no reload can loop.
+function reloadedAt(page: string): boolean {
+  try {
+    return sessionStorage.getItem(RELOADED + page) !== null;
+  } catch {
+    return true;
+  }
+}
+
+function markReloaded(page: string, reloaded: boolean): boolean {
+  try {
+    if (reloaded) {
+      sessionStorage.setItem(RELOADED + page, "1");
+    } else {
+      sessionStorage.removeItem(RELOADED + page);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const fragment = (hash: string | undefined): string =>
   hash === undefined || hash === "" || hash === "#" ? "" : hash.startsWith("#") ? hash : `#${hash}`;
 
@@ -188,7 +238,10 @@ export function startRouter<R extends { readonly name: string }>(
   const record = () => {
     settle = undefined;
     wrote = performance.now();
-    remember();
+    // WebKit can fire this after a traversal moved the live entry and before its popstate.
+    if (indexOf(history.state) === committed) {
+      remember();
+    }
   };
   const later = () => {
     if (settle !== undefined) {
@@ -483,5 +536,44 @@ export function startRouter<R extends { readonly name: string }>(
     );
   };
 
-  return { current, go, guard, shown, bindDialog };
+  const newBuild = async (at: string): Promise<boolean> => {
+    const mine = buildOf(document);
+    if (mine === null || reloadedAt(at)) {
+      return false;
+    }
+    try {
+      const shell = await fetch(at, { cache: "no-store" });
+      const theirs = buildOf(new DOMParser().parseFromString(await shell.text(), "text/html"));
+      return theirs !== null && theirs !== mine;
+    } catch {
+      return false;
+    }
+  };
+
+  const reload = (): Promise<boolean> =>
+    lifetime.aborted
+      ? Promise.resolve(false)
+      : allowed(new URL(location.href)).then((yes) => {
+          if (!yes || lifetime.aborted || !markReloaded(page(), true)) {
+            return false;
+          }
+          leave();
+          remember();
+          // history.go(0) reloads as location.reload does (HTML, "traverse the history by a delta" with 0).
+          history.go(0);
+          return true;
+        });
+
+  const loadScreen = async <T>(load: () => Promise<T>): Promise<Loaded<T>> => {
+    const at = page();
+    try {
+      const value = await load();
+      markReloaded(at, false);
+      return { ok: true, value };
+    } catch (error: unknown) {
+      return { ok: false, error, reload: (await newBuild(at)) ? reload : null };
+    }
+  };
+
+  return { current, go, guard, shown, bindDialog, loadScreen };
 }
