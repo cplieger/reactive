@@ -51,10 +51,15 @@ const fragment = (hash: string | undefined): string =>
 
 /**
  * Follows the address: rewrites a non-canonical one in place on load and on
- * Back or Forward, numbers each history entry it reaches, and reads Back and
- * Forward into current until signal aborts.
+ * Back or Forward, numbers each history entry it reaches, reads Back and
+ * Forward into current, and opens a plain click on a same-origin link to one
+ * of its routes with go, until signal aborts. A link to a document route, to
+ * a path no route answers or to a fragment of the current page is left to the
+ * browser.
  */
-export function startRouter<R>(opts: RouterOptions<R>): Router<R> {
+export function startRouter<R extends { readonly name: string }>(
+  opts: RouterOptions<R>,
+): Router<R> {
   const { routes, signal: lifetime } = opts;
 
   const canonicalise = (state: unknown): Parsed<R> => {
@@ -106,17 +111,71 @@ export function startRouter<R>(opts: RouterOptions<R>): Router<R> {
     return Promise.resolve(true);
   };
 
+  const arrive = (state: unknown, cause: Cause) => {
+    committed = indexOf(state) ?? committed;
+    current.value = {
+      ...canonicalise(state),
+      cause,
+      scroll: null,
+      focus: null,
+      hash: location.hash,
+    };
+  };
+
+  // A same-page fragment link makes an entry with null state and fires popstate:
+  // number it as the next one, or a later Back or Forward cannot tell how far it moved.
+  const stampFragment = () => {
+    if (indexOf(history.state) !== null) {
+      return false;
+    }
+    history.replaceState(stamped(history.state, committed + 1), "");
+    arrive(history.state, "push");
+    return true;
+  };
+
   window.addEventListener(
     "popstate",
     (event) => {
-      committed = indexOf(event.state) ?? committed;
-      current.value = {
-        ...canonicalise(event.state),
-        cause: "pop",
-        scroll: null,
-        focus: null,
-        hash: location.hash,
-      };
+      if (!stampFragment()) {
+        arrive(event.state, "pop");
+      }
+    },
+    { signal: lifetime },
+  );
+
+  document.addEventListener(
+    "click",
+    (event) => {
+      if (event.defaultPrevented || event.button !== 0) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      // composedPath, not target: target is retargeted to the shadow host at the document.
+      const start = event.composedPath()[0];
+      const link = start instanceof Element ? start.closest("a[href]") : null;
+      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("download")) {
+        return;
+      }
+      if (link.target !== "" && link.target !== "_self") {
+        return;
+      }
+      const url = new URL(link.href);
+      if (url.origin !== location.origin) {
+        return;
+      }
+      // url.href keeps an empty fragment's "#", which url.hash drops.
+      const samePage = url.pathname === location.pathname && url.search === location.search;
+      if (samePage && url.href.includes("#")) {
+        return;
+      }
+      const { route } = routes.parse(url.pathname, url.search);
+      if (route.name === "not-found" || routes.isDocument(route)) {
+        return;
+      }
+      event.preventDefault();
+      void go(route, { hash: url.hash });
     },
     { signal: lifetime },
   );

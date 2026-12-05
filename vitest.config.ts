@@ -106,6 +106,7 @@ export default defineConfig({
           ...strict,
           name: "router",
           include: ["src/router/**/*.test.ts"],
+          setupFiles: ["src/router/test-helpers/history-budget.ts"],
           isolate: true,
           exclude: [...EXCLUDE, "src/**/*.node.test.ts"],
           browser: engines(),

@@ -1,0 +1,261 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { startRouter } from "./index.js";
+import type { Router } from "./index.js";
+import { grelot, seadex } from "./test-helpers/fixtures.js";
+
+type GrelotRoute = Parameters<typeof grelot.href>[0];
+
+const messages = (conversation: number | null) => ({
+  name: "messages" as const,
+  params: { conversation },
+  query: { show: "all" as const },
+});
+
+const address = () => location.pathname + location.search + location.hash;
+const idx = (): unknown => (history.state as { idx?: unknown } | null)?.idx;
+
+const testPage = location.href;
+let lifetime: AbortController;
+
+function start(at: string): Router<GrelotRoute> {
+  history.pushState(null, "", at);
+  return startRouter({ routes: grelot, signal: lifetime.signal });
+}
+
+function link(href: string, attrs: Record<string, string> = {}): HTMLAnchorElement {
+  const a = document.createElement("a");
+  a.href = href;
+  a.textContent = href;
+  for (const [k, v] of Object.entries(attrs)) {
+    a.setAttribute(k, v);
+  }
+  document.body.append(a);
+  return a;
+}
+
+interface Clicked {
+  /** Whether the router called preventDefault. */
+  readonly taken: boolean;
+  /** Whether the click bubbled past the router to the window. */
+  readonly reached: boolean;
+}
+
+/**
+ * Dispatches a click and cancels it at the window, after the router's
+ * document listener has decided, so a click the router leaves alone does not
+ * navigate the test page.
+ */
+function click(target: Element, init: MouseEventInit = {}): Clicked {
+  let seen: boolean | null = null;
+  const stop = (e: Event) => {
+    seen = e.defaultPrevented;
+    e.preventDefault();
+  };
+  window.addEventListener("click", stop, { once: true });
+  target.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, ...init }),
+  );
+  window.removeEventListener("click", stop);
+  return { taken: seen === true, reached: seen !== null };
+}
+
+function hashchanged(): Promise<void> {
+  return new Promise((resolve) => {
+    window.addEventListener("hashchange", () => resolve(), { once: true });
+  });
+}
+
+async function back(): Promise<void> {
+  const p = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.back();
+  await p;
+}
+
+beforeEach(() => {
+  lifetime = new AbortController();
+});
+
+afterEach(() => {
+  lifetime.abort();
+  document.body.replaceChildren();
+});
+
+afterAll(() => {
+  history.replaceState(null, "", testPage);
+});
+
+describe("link capture", () => {
+  it("takes a same-origin link to a route, pushes it, and lets the click bubble on", () => {
+    const router = start("/messages");
+    const length = history.length;
+
+    expect(click(link("/messages/5"))).toEqual({ taken: true, reached: true });
+
+    expect(address()).toBe("/messages/5");
+    expect(history.length).toBe(length + 1);
+    expect(idx()).toBe(1);
+    expect(router.current.value.route).toEqual(messages(5));
+    expect(router.current.value.cause).toBe("push");
+  });
+
+  it("finds the link from a nested icon", () => {
+    start("/messages");
+    const a = link("/messages/6");
+    a.innerHTML = '<svg viewBox="0 0 1 1"><path d="M0 0h1v1z"></path></svg>';
+
+    expect(click(a.querySelector("path") ?? a).taken).toBe(true);
+    expect(address()).toBe("/messages/6");
+  });
+
+  it("finds a link inside an open shadow root", () => {
+    start("/messages");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const a = document.createElement("a");
+    a.href = "/messages/8";
+    host.attachShadow({ mode: "open" }).append(a);
+
+    expect(click(a).taken).toBe(true);
+    expect(address()).toBe("/messages/8");
+  });
+
+  it("takes a link with target _self", () => {
+    start("/messages");
+
+    expect(click(link("/messages/7", { target: "_self" })).taken).toBe(true);
+    expect(address()).toBe("/messages/7");
+  });
+
+  it("pushes the canonical address of a link with an invalid query", () => {
+    history.pushState(null, "", "/releases");
+    const router = startRouter({ routes: seadex, signal: lifetime.signal });
+
+    expect(click(link("/library/7?tab=bogus&grab=1")).taken).toBe(true);
+
+    expect(address()).toBe("/library/7?grab=1");
+    expect(router.current.value.route).toEqual({
+      name: "entry",
+      params: { id: 7 },
+      query: { tab: "overview", grab: true },
+    });
+  });
+
+  it("takes a link to the current address and pushes nothing", () => {
+    start("/messages/5");
+    const length = history.length;
+
+    expect(click(link("/messages/5")).taken).toBe(true);
+    expect(history.length).toBe(length);
+    expect(address()).toBe("/messages/5");
+  });
+
+  it("leaves a click another listener cancelled", () => {
+    const router = start("/messages");
+    const before = router.current.value;
+    const a = link("/messages/5");
+    a.addEventListener("click", (e) => e.preventDefault(), { once: true });
+
+    expect(click(a).reached).toBe(true);
+    expect(address()).toBe("/messages");
+    expect(router.current.value).toBe(before);
+  });
+
+  it.each([
+    ["the middle button", {}, { button: 1 }],
+    ["the meta key", {}, { metaKey: true }],
+    ["the control key", {}, { ctrlKey: true }],
+    ["the shift key", {}, { shiftKey: true }],
+    ["the alt key", {}, { altKey: true }],
+    ["a download link", { download: "" }, {}],
+    ["another target", { target: "_blank" }, {}],
+  ] as const)("leaves %s to the browser", (_, attrs, init) => {
+    start("/messages");
+
+    expect(click(link("/messages/5", attrs), init)).toEqual({ taken: false, reached: true });
+    expect(address()).toBe("/messages");
+  });
+
+  it.each([
+    ["another origin", "https://example.com/messages/5"],
+    ["a document route", "/sign-in?next=%2Fmessages"],
+    ["a path no route answers", "/nowhere"],
+  ])("leaves a link to %s to load in full", (_, href) => {
+    const router = start("/messages");
+    const before = router.current.value;
+
+    expect(click(link(href))).toEqual({ taken: false, reached: true });
+    expect(address()).toBe("/messages");
+    expect(router.current.value).toBe(before);
+  });
+
+  it("ignores an anchor with no href", () => {
+    start("/messages");
+    const a = document.createElement("a");
+    a.textContent = "none";
+    document.body.append(a);
+
+    expect(click(a).taken).toBe(false);
+  });
+
+  it("stops taking links once aborted", () => {
+    start("/messages");
+    lifetime.abort();
+
+    expect(click(link("/messages/5")).taken).toBe(false);
+    expect(address()).toBe("/messages");
+  });
+});
+
+describe("fragments", () => {
+  it("pushes a link to a fragment on another page with its hash", () => {
+    const router = start("/messages");
+
+    expect(click(link("/messages/4#m8")).taken).toBe(true);
+
+    expect(address()).toBe("/messages/4#m8");
+    expect(router.current.value.route).toEqual(messages(4));
+    expect(router.current.value.hash).toBe("#m8");
+    expect(router.current.value.cause).toBe("push");
+  });
+
+  it.each(["#m7", "/messages/3#m7", "#"])(
+    "leaves a link to %s on the same page to the browser",
+    (href) => {
+      start("/messages/3");
+
+      expect(click(link(href)).taken).toBe(false);
+      expect(address()).toBe("/messages/3");
+    },
+  );
+
+  it("numbers the entries the browser makes for same-page fragments, and Back reads them", async () => {
+    const router = start("/messages/3");
+
+    let changed = hashchanged();
+    link("#m7").click();
+    await changed;
+    expect(address()).toBe("/messages/3#m7");
+    expect(idx()).toBe(1);
+    expect(router.current.value.hash).toBe("#m7");
+    expect(router.current.value.route).toEqual(messages(3));
+
+    changed = hashchanged();
+    link("#m8").click();
+    await changed;
+    expect(idx()).toBe(2);
+    expect(router.current.value.hash).toBe("#m8");
+
+    changed = hashchanged();
+    await back();
+    await changed;
+    expect(idx()).toBe(1);
+    expect(router.current.value.hash).toBe("#m7");
+    expect(router.current.value.cause).toBe("pop");
+
+    await router.go(messages(4));
+    expect(idx()).toBe(2);
+  });
+});
