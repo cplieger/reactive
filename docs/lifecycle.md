@@ -138,7 +138,7 @@ Set `sensitive: true` on an action whose arguments or result carry a password, a
 
 - The action log and every `subscribeToActions` and `subscribeByName` listener get each of its entries without `args`, `result` and `error`, marked `sensitive: true`. Status, timings and the attempt count are kept. The error is dropped because its message or cause can quote the arguments.
 - The result reaches only the dispatch's handle, its `outcome`, the `onSuccess` callbacks and a `success` message function. The error reaches only the handle's `outcome`, the `onError` callbacks and the error notification. That notification is an `error` message function, or, with a string or the default spec, the notifier's text, which quotes the error's message. Set `error: false` or a function when the message can quote the arguments.
-- `defineAction` throws a `TypeError` when the definition also sets `retry` or `retryable`, because the error message's retry button would keep the arguments in memory.
+- `defineAction` throws a `TypeError` when the definition also sets `retry` or `retryable`, because the error message's retry button would keep the arguments in memory. A definition that gains either after it is built is still never retried and its error notification has no retry button.
 
 ```typescript
 const setPassword = defineAction({

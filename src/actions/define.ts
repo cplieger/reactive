@@ -719,7 +719,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     signal: AbortSignal,
     ctx: ActionContext,
   ): Promise<{ result: TResult; attempts: number }> {
-    const cfg = callerField(def, "retry");
+    const cfg = isSensitive() ? undefined : callerField(def, "retry");
     const maxAttempts = (cfg?.count ?? 0) + 1;
     const baseDelay = cfg?.delay;
     const factor = (cfg === undefined ? undefined : callerField(cfg, "factor")) ?? 2;
@@ -786,8 +786,14 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     }
   }
 
+  // Construction refuses retry and retryable on a sensitive definition; a
+  // dispatch ignores them too, for a definition that gains them later.
+  function isSensitive(): boolean {
+    return callerField(def, "sensitive") === true;
+  }
+
   function shouldRetry(err: ActionErrorLike): boolean {
-    const retryable = callerField(def, "retryable");
+    const retryable = isSensitive() ? undefined : callerField(def, "retryable");
     if (retryable === undefined) {
       return false;
     }

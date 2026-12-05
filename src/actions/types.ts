@@ -162,7 +162,8 @@ export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
    *  `error`, so the result and the error reach only the dispatch's handle,
    *  the callbacks and the notifications (the default and string error
    *  notifications quote the error's message). Combined with `retry` or
-   *  `retryable`, defineAction() throws: a retry button would hold the args. */
+   *  `retryable`, defineAction() throws: a retry button would hold the args.
+   *  A dispatch ignores `retry` and `retryable` the definition gains later. */
   sensitive?: true;
 }
 

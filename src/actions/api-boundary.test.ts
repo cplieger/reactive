@@ -1,6 +1,8 @@
 // configureApi refuses a config that is not an object, apiAction's own
 // records stay right under a polluted Object.prototype, prepareHeaders has
-// the last word on the headers, and a spec cannot carry two bodies.
+// the last word on the headers, a spec carries one body, a sensitive action
+// is never retried, and a builder refuses a request or command that is not a
+// function.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./notifier.js", () => ({
   configure: vi.fn(),
@@ -13,6 +15,7 @@ import type { ApiConfig } from "./api.js";
 import { _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
+import { configureTransport, transportAction, _resetTransportForTest } from "./transport.js";
 import { ActionError, retryNetwork, toActionError } from "./error.js";
 import type { RequestSpec } from "./types.js";
 
@@ -55,6 +58,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   _resetApiConfigForTest();
+  _resetTransportForTest();
   vi.restoreAllMocks();
   await Promise.all(allocated.splice(0).map((id) => fetch(`/__redirect/hits/${id}`)));
 });
@@ -177,9 +181,82 @@ describe("a request spec carries one body", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it("takes a null body as absent and sends rawBody", async () => {
+    const fetchFn = okFetch();
+    configureApi({ fetchFn });
+    const spec = { method: "POST", path: "/items", body: null, rawBody: "raw" };
+    const outcome = await apiAction<void, unknown>({
+      name: "test.boundary.null-body-raw",
+      error: false,
+      request: () => spec as unknown as RequestSpec,
+    }).dispatch().outcome;
+    expect(outcome.status).toBe("success");
+    const [, init] = fetchFn.mock.calls[0] ?? ["", {}];
+    expect(init.body).toBe("raw");
+  });
+
+  it("sends no Content-Type for a null body", async () => {
+    const fetchFn = okFetch();
+    configureApi({ fetchFn });
+    const outcome = await apiAction<void, unknown>({
+      name: "test.boundary.null-body",
+      error: false,
+      request: () => ({ method: "POST", path: "/items", body: null }),
+    }).dispatch().outcome;
+    expect(outcome.status).toBe("success");
+    const [, init] = fetchFn.mock.calls[0] ?? ["", {}];
+    expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).has("Content-Type")).toBe(false);
+  });
+
   it("does not type-check a spec with both bodies", () => {
     // @ts-expect-error -- body and rawBody are mutually exclusive.
     const spec: RequestSpec = { method: "POST", path: "/items", body: { a: 1 }, rawBody: "raw" };
     expect(spec.method).toBe("POST");
+  });
+});
+
+describe("a sensitive apiAction whose definition gains retry and retryable", () => {
+  it("makes one request against a retryable failure", async () => {
+    const fetchFn = vi.fn(() => Promise.resolve(new Response("{}", { status: 503 })));
+    configureApi({ fetchFn });
+    const def = {
+      name: "test.boundary.sensitive-gains-retry",
+      sensitive: true as const,
+      error: false as const,
+      request: (): RequestSpec => ({ method: "POST", path: "/password", body: { password: "x" } }),
+    };
+    const action = apiAction<void, unknown>(def);
+    Object.assign(def, { retry: { count: 2, delay: 1 }, retryable: () => true });
+    const outcome = await action.dispatch().outcome;
+    expect(outcome.status).toBe("error");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("an action builder given a value that is not a function", () => {
+  it.each([
+    ["a string", "x"],
+    ["null", null],
+  ])("apiAction throws a TypeError for a request that is %s", (_label, bad) => {
+    expect(() =>
+      apiAction<void, unknown>({
+        name: "test.boundary.bad-request",
+        request: bad as unknown as () => RequestSpec,
+      }),
+    ).toThrow(TypeError);
+  });
+
+  it.each([
+    ["a number", 1],
+    ["null", null],
+  ])("transportAction throws a TypeError for a command that is %s", (_label, bad) => {
+    configureTransport(vi.fn(() => Promise.resolve({ ok: true, status: 202 })));
+    expect(() =>
+      transportAction<void>({
+        name: "test.boundary.bad-command",
+        command: bad as unknown as () => { type: string },
+      }),
+    ).toThrow(TypeError);
   });
 });

@@ -31,9 +31,9 @@ A server can send a `code` that matches one of the library's own, such as `timeo
 
 ## Settings objects
 
-The library trusts the code that calls it and the page's own JavaScript realm. Each public entry point, such as `createFetch`, a request helper, `configureApi`, `apiAction`, `transportAction` or `debouncedDispatch`, reads each setting it knows once, when it is called, and never reads your object again:
+The library trusts the code that calls it and the page's own JavaScript realm. `createFetch`, a request helper, `configureApi` and `debouncedDispatch` read each setting they know once, when called, and never read your object again. `apiAction` reads `request`, `decode` and `decodeError` once, and `transportAction` reads `command` once. Every other member of an action definition is read on each dispatch, as `ActionDefinition` says, so a change to the definition reaches the next dispatch. A `sensitive` definition is never retried, even if it gains `retry` or `retryable` after it is built.
 
-- A setting can be an own property or come from a class. A getter on a class prototype runs once, with your object as `this`.
+- A setting can be an own property or come from a class. A getter on a class prototype runs with your object as `this`: once for a setting read once, on each read for a definition member read on each dispatch.
 - A setting found only on `Object.prototype` is ignored, so a polluted `Object.prototype` cannot change a request's `redirect`, its `baseUrl` or its headers. A property the entry point does not know, symbols included, is never read.
 - Your hooks keep their receiver: `prepareHeaders`, `onError`, a `decoder`, and an action definition's `request`, `decode`, `decodeError`, `run` and lifecycle functions are called with the object that supplied them as `this`.
 - The error records the library builds, such as an `ApiErr`, have no prototype, so an inherited `code` cannot replace the one it set.

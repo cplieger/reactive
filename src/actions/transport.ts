@@ -1,4 +1,4 @@
-import { boundTo, callerField } from "../field.js";
+import { callerField } from "../field.js";
 
 import { createAction } from "./define.js";
 import { ActionError } from "./error.js";
@@ -65,10 +65,11 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
 export function transportAction<TArgs, TOp = unknown>(
   def: TransportActionDefinition<TArgs, TOp>,
 ): Action<TArgs, void> {
-  const command = boundTo(callerField(def, "command"), def);
-  if (typeof command !== "function") {
+  const given = callerField(def, "command");
+  if (typeof given !== "function") {
     throw new TypeError(`[actions] transportAction "${def.name}" needs a command function`);
   }
+  const command = (args: TArgs): TransportCommand => given.call(def, args);
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
   return createAction<TArgs, void, TOp>(
     def,

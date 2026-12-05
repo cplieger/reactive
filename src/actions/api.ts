@@ -175,10 +175,11 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
-  const request = boundTo(callerField(def, "request"), def);
-  if (typeof request !== "function") {
+  const given = callerField(def, "request");
+  if (typeof given !== "function") {
     throw new TypeError(`[actions] apiAction "${def.name}" needs a request function`);
   }
+  const request = (args: TArgs): RequestSpec => given.call(def, args);
   const decode = boundTo(callerField(def, "decode"), def);
   const decodeError = boundTo(callerField(def, "decodeError"), def);
   return createAction<TArgs, TResult, TOp>(
@@ -211,7 +212,7 @@ async function executeRequest<T>(
 ): Promise<T> {
   const body = spec.method === "GET" ? undefined : callerField(spec, "body");
   const rawBody = spec.method === "GET" ? undefined : callerField(spec, "rawBody");
-  if (body !== undefined && rawBody !== undefined) {
+  if (body != null && rawBody !== undefined) {
     throw new ActionError("body and rawBody are mutually exclusive", { code: "invalid" });
   }
   // Encoded here and sent as a raw body, so the fetch layer adds no
@@ -220,7 +221,7 @@ async function executeRequest<T>(
   const specHeaders = callerField(spec, "headers");
   // Content-Type is set before prepareHeaders so the hook can see/override it.
   const headers = new Headers();
-  if (body !== undefined) {
+  if (encoded !== undefined) {
     headers.set("Content-Type", JSON_CT);
   }
   if (ctx?.idempotencyKey !== undefined) {
