@@ -4,6 +4,7 @@ import { startRouter } from "./index.js";
 import type { Router } from "./index.js";
 import { markEntry } from "./test-helpers/entry.js";
 import { grelot, seadex } from "./test-helpers/fixtures.js";
+import { catchLoads } from "./test-helpers/loads.js";
 
 type GrelotRoute = Parameters<typeof grelot.href>[0];
 
@@ -208,6 +209,44 @@ describe("go", () => {
     expect(idx()).toBe(1);
     expect(router.current.value.cause).toBe("replace");
     expect(router.current.value.route).toEqual(messages(3, "threads"));
+  });
+});
+
+describe("go to a document route", () => {
+  const signIn = (next: string | null) => ({
+    name: "sign-in" as const,
+    params: {},
+    query: { next },
+  });
+
+  it("loads it in full, adding no entry and leaving current alone", async () => {
+    const router = start("/messages/1");
+    const stayed = markEntry();
+    const caught = catchLoads();
+    window.scrollTo(0, 0);
+
+    const moved = router.go(signIn("/messages/1"), { hash: "form" });
+    caught.stop();
+
+    await expect(moved).resolves.toBe(true);
+    expect(caught.loads).toEqual(["push /sign-in?next=%2Fmessages%2F1#form"]);
+    expect(address()).toBe("/messages/1");
+    expect(stayed()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(1));
+    expect(router.current.value.cause).toBe("load");
+    expect((history.state as { scroll?: unknown }).scroll).toBe(0);
+  });
+
+  it("replaces the page in full with replace", async () => {
+    const router = start("/messages/1");
+    const caught = catchLoads();
+
+    const moved = router.go({ name: "setup", params: {}, query: {} }, { replace: true });
+    caught.stop();
+
+    await expect(moved).resolves.toBe(true);
+    expect(caught.loads).toEqual(["replace /setup"]);
+    expect(router.current.value.route).toEqual(messages(1));
   });
 });
 

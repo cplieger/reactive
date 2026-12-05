@@ -268,13 +268,59 @@ describe("parse: which route answers", () => {
     expect(routes.parse("/settings/other", "").dropped).toEqual(["section other"]);
   });
 
-  it("takes the first exact match in table order", () => {
-    const routes = defineRoutes({
-      fixed: { path: "/a/new" },
-      any: { path: "/a/:id", params: { id: codec.text() } },
+  it.each([
+    [
+      "literal first",
+      { fixed: { path: "/a/new" }, any: { path: "/a/:id", params: { id: codec.text() } } },
+    ],
+    [
+      "parameter first",
+      { any: { path: "/a/:id", params: { id: codec.text() } }, fixed: { path: "/a/new" } },
+    ],
+  ])("ranks a literal segment over a parameter, %s", (_order, defs) => {
+    const routes = defineRoutes(defs);
+    const fixed = { name: "fixed", params: {}, query: {} } as const;
+    expect(routes.parse(routes.href(fixed), "").route).toEqual(fixed);
+    expect(routes.parse("/a/old", "").route).toEqual({
+      name: "any",
+      params: { id: "old" },
+      query: {},
     });
-    expect(routes.parse("/a/new", "").route.name).toBe("fixed");
-    expect(routes.parse("/a/old", "").route.name).toBe("any");
+  });
+
+  it("ranks by the first segment where two routes differ", () => {
+    const routes = defineRoutes({
+      tail: { path: "/:x/b", params: { x: codec.text() } },
+      head: { path: "/a/:y", params: { y: codec.text() } },
+    });
+    expect(routes.parse("/a/b", "").route.name).toBe("head");
+    expect(routes.parse("/c/b", "").route.name).toBe("tail");
+  });
+
+  it.each([
+    [
+      "an optional parameter and a literal route",
+      {
+        all: { path: "/agents/:name?", params: { name: codec.text() } },
+        list: { path: "/agents" },
+      },
+    ],
+    [
+      "two parameters in one place",
+      {
+        a: { path: "/x/:a", params: { a: codec.int() } },
+        b: { path: "/x/:b", params: { b: codec.text() } },
+      },
+    ],
+    [
+      "the root and an optional parameter",
+      { home: { path: "/" }, any: { path: "/:x?", params: { x: codec.text() } } },
+    ],
+  ])("refuses two routes answering the same paths, %s, naming both", (_what, defs) => {
+    const [a, b] = Object.keys(defs);
+    expect(() => defineRoutes(defs as never)).toThrow(
+      new TypeError(`routes ${a} and ${b} answer the same paths`),
+    );
   });
 
   it("answers the root path", () => {

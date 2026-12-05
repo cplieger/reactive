@@ -33,12 +33,16 @@ export type Loaded<T> =
       readonly reload: (() => Promise<boolean>) | null;
     };
 
+/** The router startRouter returns, following the address of the routes `R`. */
 export interface Router<R> {
+  /** The current route, which every move, link and Back or Forward updates. */
   readonly current: ReadonlySignal<Located<R>>;
   /**
    * Opens route at its canonical address, with `hash` as its fragment: a new
-   * history entry, or the current one replaced. A move to the current address
-   * does nothing. Resolves false when the move was not made.
+   * history entry, or the current one replaced. A document route is loaded in
+   * full with location.assign, or location.replace, after the same questions,
+   * and current stays as it is. A move to the current address does nothing.
+   * Resolves false when the move was not made.
    */
   go(route: R, opts?: { readonly replace?: boolean; readonly hash?: string }): Promise<boolean>;
   /**
@@ -78,7 +82,9 @@ export interface Router<R> {
   loadScreen<T>(load: () => Promise<T>): Promise<Loaded<T>>;
 }
 
+/** What startRouter follows and asks. */
 export interface RouterOptions<R> {
+  /** The table whose routes the router reads and writes. */
   readonly routes: Routes<R>;
   /**
    * Asked last before every move to another page with its address, and with
@@ -185,8 +191,8 @@ const fragment = (hash: string | undefined): string =>
   hash === undefined || hash === "" || hash === "#" ? "" : hash.startsWith("#") ? hash : `#${hash}`;
 
 /**
- * Follows the address: rewrites a non-canonical one in place on load and on
- * Back or Forward, numbers each history entry it reaches, reads Back and
+ * Follows the address: rewrites a non-canonical address of one of its routes
+ * in place on load and on Back or Forward, numbers each history entry it reaches, reads Back and
  * Forward into current, and opens a plain click on a same-origin link to one
  * of its routes with go, until signal aborts. A link to a document route, to
  * a path no route answers or to a fragment of the current page is left to the
@@ -297,6 +303,17 @@ export function startRouter<R extends { readonly name: string }>(
     };
   };
 
+  // The document that loads replaces this one, so only the left entry's place is kept.
+  const enter = (href: string, replace: boolean) => {
+    if (replace) {
+      location.replace(href);
+      return;
+    }
+    leave();
+    remember();
+    location.assign(href);
+  };
+
   const go = (route: R, o?: { readonly replace?: boolean; readonly hash?: string }) => {
     if (lifetime.aborted) {
       return Promise.resolve(false);
@@ -307,16 +324,24 @@ export function startRouter<R extends { readonly name: string }>(
       return Promise.resolve(true);
     }
     const replace = o?.replace === true;
+    const full = path !== page() && routes.isDocument(route);
+    const make = () => {
+      if (full) {
+        enter(path + hash, replace);
+      } else {
+        move(path + hash, hash, replace);
+      }
+    };
     // Without a question the move is made before go returns, as a link click expects.
     if (path === page() || !asks()) {
-      move(path + hash, hash, replace);
+      make();
       return Promise.resolve(true);
     }
     return allowed(new URL(path + hash, location.href)).then((yes) => {
       if (!yes || lifetime.aborted) {
         return false;
       }
-      move(path + hash, hash, replace);
+      make();
       return true;
     });
   };
@@ -368,6 +393,43 @@ export function startRouter<R extends { readonly name: string }>(
     }
   };
 
+  // Pops while a question waits are not asked about, so a yes for an entry
+  // the reader has since left decides again for the entry it is on.
+  const decide = (state: unknown) => {
+    if (stampFragment()) {
+      return;
+    }
+    const { route } = routes.parse(location.pathname, location.search);
+    if (!asks() || routes.href(route) === routes.href(current.peek().route)) {
+      arrive(state, "pop");
+      return;
+    }
+    const asked = location.href;
+    asking = true;
+    void allowed(new URL(asked))
+      .catch((error: unknown) => {
+        reportError(error);
+        return false;
+      })
+      .then((yes) => {
+        asking = false;
+        if (lifetime.aborted) {
+          return;
+        }
+        if (yes && location.href !== asked) {
+          decide(history.state);
+        } else if (yes) {
+          arrive(history.state, "pop");
+        } else {
+          restore();
+          // current did not change, so a dialog whose close made this Back is shown again here.
+          for (const sync of dialogs) {
+            sync();
+          }
+        }
+      });
+  };
+
   window.addEventListener(
     "popstate",
     (event) => {
@@ -376,35 +438,9 @@ export function startRouter<R extends { readonly name: string }>(
         restoring = false;
         return;
       }
-      if (asking || stampFragment()) {
-        return;
+      if (!asking) {
+        decide(event.state);
       }
-      const { route } = routes.parse(location.pathname, location.search);
-      if (!asks() || routes.href(route) === routes.href(current.peek().route)) {
-        arrive(event.state, "pop");
-        return;
-      }
-      asking = true;
-      void allowed(new URL(location.href))
-        .catch((error: unknown) => {
-          reportError(error);
-          return false;
-        })
-        .then((yes) => {
-          asking = false;
-          if (lifetime.aborted) {
-            return;
-          }
-          if (yes) {
-            arrive(history.state, "pop");
-          } else {
-            restore();
-            // current did not change, so a dialog whose close made this Back is shown again here.
-            for (const sync of dialogs) {
-              sync();
-            }
-          }
-        });
     },
     { signal: lifetime },
   );

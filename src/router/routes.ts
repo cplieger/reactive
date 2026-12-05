@@ -10,13 +10,17 @@ type CodecValue<C> = C extends Codec<infer T> ? T : never;
 
 /** A query key's codec and, when it has one, the value an absent or refused key reads as. */
 export interface QueryField<T, F extends boolean = boolean> {
+  /** Reads and writes the key's value. */
   readonly codec: Codec<T>;
+  /** The value an absent or refused key reads as, or null without one. */
   readonly fallback: F extends true ? T : null;
+  /** Whether the key has a fallback, which href leaves out. */
   readonly hasFallback: F;
 }
 
 /** Declares a query key: it reads `fallback` when absent or refused, else null, and `href` leaves the fallback out. */
 export function query<T>(c: Codec<T>): QueryField<T, false>;
+/** Declares a query key that reads `fallback` when absent or refused; `href` leaves it out. */
 export function query<T>(c: Codec<T>, fallback: T): QueryField<T, true>;
 export function query<T>(c: Codec<T>, ...rest: [] | [T]): QueryField<T> {
   return rest.length === 0
@@ -26,7 +30,9 @@ export function query<T>(c: Codec<T>, ...rest: [] | [T]): QueryField<T> {
 
 /** A repeatable query key's codec, which reads every value it takes. */
 export interface QueryAllField<T> {
+  /** Reads and writes each member. */
   readonly codec: Codec<T>;
+  /** Marks the key as repeatable. */
   readonly all: true;
 }
 
@@ -49,13 +55,19 @@ type Field = QueryField<unknown> | QueryAllField<unknown>;
  * the path is not-found.
  */
 export interface RouteDef {
+  /** The pattern, such as `/messages/:conversation?`. */
   readonly path: string;
+  /** One codec per path parameter, by name. */
   readonly params?: Readonly<Record<string, AnyCodec>>;
+  /** The query keys the route reads, by name. */
   readonly query?: Readonly<Record<string, Field>>;
+  /** Marks a route the browser loads in full. */
   readonly document?: true;
+  /** Reads a refused optional parameter as null instead of not-found. */
   readonly invalid?: "drop";
 }
 
+/** A route table: one RouteDef per route name. */
 export type RouteDefs = Readonly<Record<string, RouteDef>>;
 
 type Segments<P> = P extends `/${infer S}/${infer Rest}`
@@ -111,13 +123,15 @@ export interface Parsed<R> {
   readonly dropped: readonly string[];
 }
 
+/** A route table built by defineRoutes, reading and writing addresses of the routes `R`. */
 export interface Routes<R> {
   /** Reads an address; never throws, and a path no route answers, or one with a malformed escape, is not-found. */
   parse(pathname: string, search: string): Parsed<R>;
   /**
    * The canonical address: parse(href(r)).route deep-equals r while every path
-   * parameter formats to a segment other than "", "." and "..". Throws TypeError
-   * for a name the table does not hold.
+   * parameter formats to a segment other than "", ".", ".." and the literal a
+   * more specific route has in its place. Throws TypeError for a name the table
+   * does not hold.
    */
   href(route: R): string;
   /** Whether the table marks the route as a full document load. */
@@ -297,10 +311,31 @@ function match(r: Compiled, segments: readonly string[]): Match | null {
   return { params, dropped };
 }
 
-/** Builds a route table; throws TypeError for a pattern it cannot read or a parameter without exactly one codec. */
+/** The route's first n segments, a literal as "l<text>" and a parameter as "p". */
+const shape = (r: Compiled, n: number): string =>
+  r.segments
+    .slice(0, n)
+    .map((s) => (s.kind === "literal" ? `l${s.text}` : "p"))
+    .join("/");
+
+/**
+ * Builds a route table; throws TypeError for a pattern it cannot read, a
+ * parameter without exactly one codec, or two routes with literals in the same
+ * places and parameters elsewhere, since neither would outrank the other.
+ */
 export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf<D>> {
   const table = Object.entries(defs).map(([name, def]) => compile(name, def));
   const byName = new Map(table.map((r) => [r.name, r]));
+  const shapes = new Map<string, string>();
+  for (const r of table) {
+    for (let n = r.required; n <= r.segments.length; n++) {
+      const other = shapes.get(shape(r, n));
+      if (other !== undefined) {
+        throw new TypeError(`routes ${other} and ${r.name} answer the same paths`);
+      }
+      shapes.set(shape(r, n), r.name);
+    }
+  }
 
   const parse = (pathname: string, search: string): Parsed<Found | NotFound> => {
     const notFound: Parsed<NotFound> = {
@@ -311,12 +346,16 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
     if (segments === null) {
       return notFound;
     }
-    const matches = table.flatMap((r) => {
+    // A route that drops a parameter ranks last; then, at the first segment
+    // where two routes differ, a literal outranks a parameter.
+    const ranked = table.flatMap((r) => {
       const m = match(r, segments);
-      return m === null ? [] : [{ r, m }];
+      const kinds = r.segments.slice(0, segments.length).map((s) => (s.kind === "literal" ? 0 : 1));
+      return m === null
+        ? []
+        : [{ r, m, rank: `${m.dropped.length === 0 ? 0 : 1}${kinds.join("")}` }];
     });
-    // A route that takes every segment wins over an earlier one that drops a parameter.
-    const hit = matches.find(({ m }) => m.dropped.length === 0) ?? matches[0];
+    const hit = ranked.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0))[0];
     if (hit === undefined) {
       return notFound;
     }

@@ -30,7 +30,7 @@ export type Route = Parameters<typeof routes.href>[0];
 - A path is literal segments and `:name` parameters. Only the last parameter may be optional (`:name?`). Each parameter needs exactly one codec in `params`, and a table it cannot read throws `TypeError`.
 - `query(codec)` reads a key as its value or `null`. `query(codec, fallback)` reads an absent or refused key as `fallback`, and `href` leaves a value equal to the fallback out of the address.
 - `queryAll(codec)` reads a repeatable key, such as `?status=new&status=grabbed`, as a list of every value the codec takes, without repeats and ordered by formatted value, and an absent key as `[]`. `href` writes one `key=value` per member and nothing for `[]`.
-- `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. The router never takes a link to it.
+- `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. The router never takes a link to it, and `router.go` loads it in full.
 - `invalid: "drop"` reads a refused optional parameter as `null`. By default a refused parameter makes the address not-found.
 
 The route values are typed from the table: `{ name: "messages", params: { conversation: string | null }, query: { show: "all" | "unread"; problems: true | null } }`, and `{ name: "not-found", path }` for an address no route answers.
@@ -53,7 +53,9 @@ An app's own codec is any object with `parse` and `format`, such as one that rea
 
 `routes.parse(pathname, search)` returns `{ route, dropped }` and never throws. `dropped` lists what the table did not take: an unknown query key, a repeated key (or a repeated member of a `queryAll` key) and a refused value, as `key=value` or `key`, and a dropped parameter as `name value`. A path with a malformed escape (`%`, `%zz`, cut UTF-8) is not-found.
 
-`routes.href(route)` returns the canonical address, so `parse(href(r)).route` deep-equals `r`. It throws `TypeError` for a name the table does not hold.
+`routes.href(route)` returns the canonical address, so `parse(href(r)).route` deep-equals `r`, unless a path parameter's value is the literal a more specific route has in its place (below). It throws `TypeError` for a name the table does not hold.
+
+When more than one route matches a path, a route that reads every parameter outranks one that drops one, and then, at the first segment where the two differ, a literal outranks a parameter, whatever order the table declares them in: `/messages/new` beats `/messages/:id`. `defineRoutes` throws `TypeError`, naming both, for two routes with the same literals in the same places and parameters elsewhere, such as `/agents/:name?` beside `/agents`, because neither outranks the other.
 
 ## Starting the router
 
@@ -74,7 +76,7 @@ effect(() => {
 
 - `router.current` is a signal of `{ route, dropped, cause, scroll, focus, hash }`. `cause` is `"load"`, `"push"`, `"replace"` or `"pop"`.
 - On load, and on Back or Forward, a non-canonical address is replaced in place by the canonical one, so a refused query value never stays in the address bar. An address no route answers is left as it is.
-- `router.go(route, { replace, hash })` pushes the route, or replaces the entry with it. A move to the current address does nothing. It resolves `false` when a guard refused or the router ended.
+- `router.go(route, { replace, hash })` pushes the route, or replaces the entry with it. A document route is loaded in full with `location.assign`, or `location.replace` for `replace`, after the same questions, and `current` stays as it is. A move to the current address does nothing. It resolves `false` when a guard refused or the router ended.
 - The router takes a plain primary click on a same-origin link to one of its routes, including a link inside an open shadow root. It leaves to the browser a click with a modifier key or another button, a link with `download` or a `target` other than `_self`, another origin, a document route, a path no route answers and a fragment of the current page. It calls `preventDefault()` and never stops the click's propagation.
 - Aborting `signal` removes every listener, and `go` then resolves `false`.
 
