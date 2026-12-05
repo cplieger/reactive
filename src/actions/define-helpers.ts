@@ -72,7 +72,7 @@ export function resolveNotification<TArgs, TPayload>(
   if (typeof spec === "string") {
     return spec;
   }
-  return spec.call(self, args, payload);
+  return Reflect.apply(spec, self, [args, payload]);
 }
 
 /** "chat.delete" -> "Delete failed". */

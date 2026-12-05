@@ -179,7 +179,7 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   if (typeof given !== "function") {
     throw new TypeError(`[actions] apiAction "${def.name}" needs a request function`);
   }
-  const request = (args: TArgs): RequestSpec => given.call(def, args);
+  const request = (args: TArgs): RequestSpec => Reflect.apply(given, def, [args]);
   const decode = boundTo(callerField(def, "decode"), def);
   const decodeError = boundTo(callerField(def, "decodeError"), def);
   return createAction<TArgs, TResult, TOp>(

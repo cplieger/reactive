@@ -178,7 +178,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const cb = callerField(def, "onSuccess");
     if (cb) {
       safeInvoke(def.name, "def.onSuccess", () => {
-        cb.call(def, result, args);
+        Reflect.apply(cb, def, [result, args]);
       });
     }
   }
@@ -186,7 +186,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const cb = callerField(def, "onError");
     if (cb) {
       safeInvoke(def.name, "def.onError", () => {
-        cb.call(def, err, args);
+        Reflect.apply(cb, def, [err, args]);
       });
     }
   }
@@ -194,7 +194,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const cb = callerField(def, "onSettled");
     if (cb) {
       safeInvoke(def.name, "def.onSettled", () => {
-        cb.call(def, args);
+        Reflect.apply(cb, def, [args]);
       });
     }
   }
@@ -357,7 +357,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const scope = callerField(def, "scope");
     const scopeKey =
       typeof scope === "function"
-        ? scope.call(def, args)
+        ? Reflect.apply(scope, def, [args])
         : typeof scope === "string"
           ? scope
           : null;
@@ -489,7 +489,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     if (cfg === undefined || cfg === false) {
       return null;
     }
-    const argKey = typeof cfg === "function" ? cfg.call(def, args) : safeStringify(args);
+    const argKey =
+      typeof cfg === "function" ? Reflect.apply(cfg, def, [args]) : safeStringify(args);
     // Without the defId prefix, two same-named definitions would join each
     // other's in-flight promise and coerce a foreign result via `as TResult`.
     return `${String(defId)}::${def.name}::${argKey}`;
@@ -555,7 +556,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const idem = callerField(def, "idempotencyKey");
     const idemKey =
       typeof idem === "function"
-        ? idem.call(def, args)
+        ? Reflect.apply(idem, def, [args])
         : idem === true
           ? generateIdempotencyKey()
           : null;
@@ -576,7 +577,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const optimistic = callerField(def, "optimistic");
     if (optimistic !== undefined) {
       try {
-        optOp = optimistic.call(def, args);
+        optOp = Reflect.apply(optimistic, def, [args]);
       } catch (e) {
         const raw = toActionError(e);
         const err: ActionErrorLike =
@@ -634,7 +635,11 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         const rollback = callerField(def, "rollback");
         if (rollback !== undefined) {
           try {
-            rollback.call(def, args, optOp, { message: "cancelled", code: "cancelled" });
+            Reflect.apply(rollback, def, [
+              args,
+              optOp,
+              { message: "cancelled", code: "cancelled" },
+            ]);
           } catch (e) {
             console.error(`[actions] rollback (cancellation) for ${def.name} threw`, e);
           }
@@ -689,7 +694,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       if (rollback !== undefined) {
         try {
           const rbError = cancelled ? { message: "cancelled", code: "cancelled" } : err;
-          rollback.call(def, args, optOp, rbError);
+          Reflect.apply(rollback, def, [args, optOp, rbError]);
         } catch (rbCaught) {
           console.error(`[actions] rollback for ${def.name} threw`, rbCaught);
         }
@@ -719,7 +724,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     signal: AbortSignal,
     ctx: ActionContext,
   ): Promise<{ result: TResult; attempts: number }> {
-    const cfg = isSensitive() ? undefined : callerField(def, "retry");
+    const cfg = callerField(def, "retry");
     const maxAttempts = (cfg?.count ?? 0) + 1;
     const baseDelay = cfg?.delay;
     const factor = (cfg === undefined ? undefined : callerField(cfg, "factor")) ?? 2;
@@ -786,19 +791,17 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     }
   }
 
-  // Construction refuses retry and retryable on a sensitive definition; a
-  // dispatch ignores them too, for a definition that gains them later.
-  function isSensitive(): boolean {
-    return callerField(def, "sensitive") === true;
-  }
-
+  // Construction refuses retry and retryable on a sensitive definition; this
+  // check ignores them too, for a definition that gains them later. Both the
+  // automatic retry and the retry button go through it.
   function shouldRetry(err: ActionErrorLike): boolean {
-    const retryable = isSensitive() ? undefined : callerField(def, "retryable");
+    const retryable =
+      callerField(def, "sensitive") === true ? undefined : callerField(def, "retryable");
     if (retryable === undefined) {
       return false;
     }
     try {
-      return retryable.call(def, err);
+      return Reflect.apply(retryable, def, [err]);
     } catch {
       return false;
     }
@@ -834,7 +837,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       if (typeof spec === "string") {
         msg = `${spec}: ${err.message}`;
       } else if (typeof spec === "function") {
-        msg = spec.call(def, args, err);
+        msg = Reflect.apply(spec, def, [args, err]);
       } else {
         msg = fallbackMsg;
       }

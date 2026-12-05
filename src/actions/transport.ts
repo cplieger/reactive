@@ -69,7 +69,7 @@ export function transportAction<TArgs, TOp = unknown>(
   if (typeof given !== "function") {
     throw new TypeError(`[actions] transportAction "${def.name}" needs a command function`);
   }
-  const command = (args: TArgs): TransportCommand => given.call(def, args);
+  const command = (args: TArgs): TransportCommand => Reflect.apply(given, def, [args]);
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
   return createAction<TArgs, void, TOp>(
     def,

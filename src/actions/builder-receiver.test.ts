@@ -148,3 +148,55 @@ describe("transportAction with a class-defined definition", () => {
     }
   });
 });
+
+// A hook's own `call` property replaces Function.prototype.call when the
+// library reads it off the hook, so this one throws if it is ever used.
+function withOwnCall<F extends object>(fn: F): F {
+  Object.defineProperty(fn, "call", {
+    value: () => {
+      throw new Error("own call ran");
+    },
+  });
+  return fn;
+}
+
+describe("a hook with its own call property", () => {
+  it("still runs apiAction's request and onSuccess with the definition as this", async () => {
+    const fetchFn = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(new Response("{}", { status: 200 })),
+    );
+    configureApi({ fetchFn });
+    const def = {
+      name: "test.receiver.own-call.api",
+      error: false as const,
+      base: "/account",
+      seen: [] as string[],
+      request: withOwnCall(function (this: { base: string }, id: string): RequestSpec {
+        return { method: "GET", path: `${this.base}/${id}` };
+      }),
+      onSuccess: withOwnCall(function (this: { base: string; seen: string[] }): void {
+        this.seen.push(`success ${this.base}`);
+      }),
+    };
+    const outcome = await apiAction<string, unknown>(def).dispatch("7").outcome;
+    expect(outcome.status).toBe("success");
+    expect(String(fetchFn.mock.calls[0]?.[0])).toContain("/account/7");
+    expect(def.seen).toEqual(["success /account"]);
+  });
+
+  it("still runs transportAction's command with the definition as this", async () => {
+    const send = vi.fn(() => Promise.resolve({ ok: true, status: 202 }));
+    configureTransport(send);
+    const def = {
+      name: "test.receiver.own-call.transport",
+      error: false as const,
+      kind: "rename",
+      command: withOwnCall(function (this: { kind: string }, to: string): TransportCommand {
+        return { type: this.kind, to };
+      }),
+    };
+    const outcome = await transportAction<string>(def).dispatch("b").outcome;
+    expect(outcome.status).toBe("success");
+    expect(send).toHaveBeenCalledWith({ type: "rename", to: "b" }, expect.anything());
+  });
+});
