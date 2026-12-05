@@ -24,13 +24,13 @@ export interface FetchVerbs {
   apiPatch: WriteVerb;
   /** DELETE; returns the body, checked by `opts.decoder` when given, or `null` on any error. */
   apiDelete: ReadVerb;
-  /** GET with runtime validation; returns the decoded body or `null` on any error. */
+  /** GET checked by the positional `decoder`, which replaces any `opts.decoder`; returns the decoded body or `null` on any error. */
   apiGetTyped: <T>(
     path: string,
     decoder: Decoder<T>,
     opts?: RequestOptions<T>,
   ) => Promise<T | null>;
-  /** POST with runtime validation; returns the decoded body or `null` on any error. */
+  /** POST checked by the positional `decoder`, which replaces any `opts.decoder`; returns the decoded body or `null` on any error. */
   apiPostTyped: <T>(
     path: string,
     body: unknown,

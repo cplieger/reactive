@@ -4,6 +4,7 @@ import type {
   AnyRequestOptions,
   ApiErr,
   ApiResult,
+  Decoder,
   FailedRequest,
   HttpMethod,
   RedirectMode,
@@ -163,6 +164,12 @@ function mergeHeaders(target: Headers, source: Record<string, string> | Headers 
   }
 }
 
+/** A JSON body as sent under the final headers. fetch gives a string body
+ *  with no Content-Type `text/plain;charset=UTF-8`; bytes get none. */
+export function jsonPayload(encoded: string, headers: Headers): BodyInit {
+  return headers.has("Content-Type") ? encoded : new TextEncoder().encode(encoded);
+}
+
 /** The caller-aborted-wins envelope shared by both classifiers. */
 function cancelledErr(): ApiErr {
   return makeErr(0, "request cancelled", "cancelled");
@@ -217,15 +224,16 @@ function releaseQuietly(cancel: () => Promise<void> | undefined): void {
 /** Read a response body's bytes, refusing more than `max`: a `content-length`
  *  over the cap is rejected up front and the streamed body is aborted the
  *  moment it exceeds the cap, so an untrusted upstream cannot force unbounded
- *  buffering. */
+ *  buffering. A null body reads as empty whatever its declared length, since
+ *  a HEAD response advertises the GET's length with no body (RFC 9110 §9.3.2). */
 async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayBuffer>[]> {
-  const contentLength = res.headers.get("content-length");
-  if (contentLength !== null && Number(contentLength) > max) {
-    throw new Error(`response exceeds ${max} bytes`);
-  }
   const body = res.body;
   if (body === null) {
     return [];
+  }
+  const contentLength = res.headers.get("content-length");
+  if (contentLength !== null && Number(contentLength) > max) {
+    throw new Error(`response exceeds ${max} bytes`);
   }
   const reader = body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -325,35 +333,56 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
     let callerSignal: AbortSignal | undefined;
     let winner: () => AbortSource | undefined;
     let redirect: RedirectMode | undefined;
+    let as: unknown;
+    let decoder: Decoder<T> | undefined;
+    let ignoreBody: unknown;
 
     // --- Build phase ------------------------------------------------------
     // A throw here is a client-side "invalid" request (or "cancelled" if the
     // caller already aborted) — never hit the network.
-    const init: RequestInit = { method };
+    // fetch reads a RequestInit field the init lacks from its prototype.
+    const init = Object.create(null) as RequestInit;
+    init.method = method;
     let url: string;
     try {
+      // Every option is read once, before the hook can let a caller change it.
       callerSignal = opts?.signal;
-      const headers = new Headers();
-      if (opts?.rawBody !== undefined && opts.body != null) {
+      const body = opts?.body;
+      const rawBody = opts?.rawBody;
+      const optHeaders = ownField(opts, "headers");
+      const timeoutMs = opts?.timeoutMs;
+      redirect = ownField(opts, "redirect") ?? cfgRedirect;
+      // The option types refuse a Blob read with a decoder; a JavaScript caller can still pass it.
+      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } | undefined = opts;
+      as = loose?.as;
+      decoder = opts?.decoder;
+      ignoreBody = loose?.ignoreBody;
+      if (rawBody !== undefined && body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");
       }
-      // The option types refuse this pairing; a JavaScript caller can still pass it.
-      const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } | undefined = opts;
-      if (loose?.as === "blob" && (loose.decoder !== undefined || loose.ignoreBody === true)) {
+      if (as === "blob" && (decoder !== undefined || ignoreBody === true)) {
         throw new TypeError('as: "blob" excludes decoder and ignoreBody');
       }
+      const headers = new Headers();
       const sendsBody = method !== "GET" && method !== "HEAD";
-      if (sendsBody && opts?.rawBody !== undefined) {
-        init.body = opts.rawBody;
-      } else if (sendsBody && opts?.body != null) {
-        const encoded = JSON.stringify(opts.body) as string | undefined;
-        if (encoded === undefined) {
+      let encoded: string | undefined;
+      if (sendsBody && rawBody !== undefined) {
+        init.body = rawBody;
+      } else if (sendsBody && body != null) {
+        const json = JSON.stringify(body) as string | undefined;
+        if (json === undefined) {
           throw new TypeError("request body is not JSON-encodable");
         }
+        encoded = json;
         headers.set("Content-Type", JSON_CT);
-        init.body = encoded;
       }
-      mergeHeaders(headers, ownField(opts, "headers"));
+      mergeHeaders(headers, optHeaders);
+      if (cfg.credentials !== undefined) {
+        init.credentials = cfg.credentials;
+      }
+      if (redirect !== undefined) {
+        init.redirect = redirect === "error" ? "manual" : redirect;
+      }
 
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
@@ -363,16 +392,11 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         }
       }
       init.headers = effectiveHeaders;
-
-      if (cfg.credentials !== undefined) {
-        init.credentials = cfg.credentials;
-      }
-      redirect = ownField(opts, "redirect") ?? cfgRedirect;
-      if (redirect !== undefined) {
-        init.redirect = redirect === "error" ? "manual" : redirect;
+      if (encoded !== undefined) {
+        init.body = jsonPayload(encoded, effectiveHeaders);
       }
 
-      const composed = requestSignal(callerSignal, opts?.timeoutMs ?? API_TIMEOUT_MS);
+      const composed = requestSignal(callerSignal, timeoutMs ?? API_TIMEOUT_MS);
       init.signal = composed.signal;
       winner = composed.winner;
       url = joinUrl(baseUrl, path);
@@ -404,7 +428,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return await parseErrorResponse(res, cfg.maxResponseBytes);
       }
       const status = statusOf(res);
-      if (opts?.as === "blob") {
+      if (as === "blob") {
         const blob = await readBoundedBlob(res, cfg.maxResponseBytes);
         return { ok: true, status, data: blob as T, headers: res.headers };
       }
@@ -412,7 +436,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
 
-      if (opts?.ignoreBody === true) {
+      if (ignoreBody === true) {
         releaseQuietly(() => res.body?.cancel());
         return { ok: true, status, data: undefined as T, headers: res.headers };
       }
@@ -429,9 +453,9 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         return makeErr(status, `response not JSON: ${errMsg(e)}`, "decode", undefined, res.headers);
       }
 
-      if (opts?.decoder !== undefined) {
+      if (decoder !== undefined) {
         try {
-          return { ok: true, status, data: opts.decoder(parsed), headers: res.headers };
+          return { ok: true, status, data: decoder(parsed), headers: res.headers };
         } catch (e) {
           return makeErr(
             status,

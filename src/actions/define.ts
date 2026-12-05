@@ -3,13 +3,7 @@ import { toActionError } from "./error.js";
 import { record } from "./registry.js";
 import { sleep, waitForOnline, attachAttempts, readAttempts } from "./retry.js";
 import { _registerAction } from "./cleanup.js";
-import {
-  safeInvoke,
-  safeStringify,
-  _resetSymbols,
-  resolveNotification,
-  defaultErrorPrefix,
-} from "./define-helpers.js";
+import { safeInvoke, safeStringify, _resetSymbols, defaultErrorPrefix } from "./define-helpers.js";
 import type {
   Action,
   ActionContext,
@@ -101,24 +95,24 @@ type InstanceFields = Omit<ActionInstanceFields, "name"> & { readonly error?: Ac
 export function defineAction<TArgs, TResult, TOp = unknown>(
   def: ActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
-  return createAction(def, (args, signal, ctx) => def.run(args, signal, ctx));
+  const attempt: Attempt<TArgs, TResult, TOp> = (args, signal, ctx) => def.run(args, signal, ctx);
+  return createAction(def, () => attempt);
 }
 
-/** Binds a dispatch's context to state taken when `dispatch()` was called. */
-export type DispatchBinder = (ctx: ActionContext) => void;
+/** One attempt of a dispatch, as `ActionDefinition.run`. */
+type Attempt<TArgs, TResult, TOp> = ActionDefinition<TArgs, TResult, TOp>["run"];
 
 /**
- * `defineAction` with two seams for the action builders in this package:
- * `run` performs each attempt, so a builder's own definition stays every
- * hook's `this`. `onDispatch` runs synchronously at the top of every
- * `dispatch()`, before any definition callback, and the binder it returns
- * receives that dispatch's context before the first attempt. A dispatch that
- * joins another or is cancelled first never calls its binder.
+ * `defineAction` with one seam for the action builders in this package:
+ * `begin` runs synchronously at the top of every `dispatch()`, before any
+ * definition callback, and returns the function that performs each of that
+ * dispatch's attempts, so a builder can close it over state taken at
+ * `dispatch()` and its own definition stays every hook's `this`. A dispatch
+ * that joins another still calls `begin` but never its attempt.
  */
 export function createAction<TArgs, TResult, TOp = unknown>(
   def: Omit<ActionDefinition<TArgs, TResult, TOp>, "run">,
-  run: ActionDefinition<TArgs, TResult, TOp>["run"],
-  onDispatch?: () => DispatchBinder,
+  begin: () => Attempt<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
   if (def.sensitive === true && (def.retry !== undefined || def.retryable !== undefined)) {
     throw new TypeError(
@@ -324,7 +318,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     args: TArgs,
     opts: DispatchOptions<TArgs, TResult> = NO_OPTS,
   ): DispatchHandle<TResult> {
-    const bind = onDispatch?.();
+    const run = begin();
     // Kept OUT of the legacy promise chain so existing resolution timing is untouched.
     let resolveOutcome!: (o: ActionOutcome<TResult>) => void;
     const outcomePromise = new Promise<ActionOutcome<TResult>>((r) => {
@@ -384,12 +378,12 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         dedupeKey,
         dispatchedAt,
         resolveOutcome,
-        bind,
+        run,
       );
     } else {
       const prev = scopeChains.get(scopeKey) ?? Promise.resolve();
       const next = prev.then(() =>
-        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome, bind),
+        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome, run),
       );
       let tailResolve!: () => void;
       const tail = new Promise<void>((r) => {
@@ -502,7 +496,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     dedupeKey: string | null,
     dispatchedAt: number,
     resolveOutcome: (o: ActionOutcome<TResult>) => void,
-    bind: DispatchBinder | undefined,
+    run: Attempt<TArgs, TResult, TOp>,
   ): Promise<TResult | null> {
     started.add(id);
     if (!inFlight.has(id) && ac.signal.aborted) {
@@ -551,7 +545,6 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           : null;
     const ctx: ActionContext =
       idemKey !== null ? { instanceID: id, idempotencyKey: idemKey } : { instanceID: id };
-    bind?.(ctx);
 
     const runSignal =
       def.timeout !== undefined
@@ -601,7 +594,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     );
 
     try {
-      const { result, attempts } = await runWithRetry(args, runSignal, ctx);
+      const { result, attempts } = await runWithRetry(run, args, runSignal, ctx);
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async
       if (ac.signal.aborted) {
         evictDedupeSlot(dedupeKey, dedupeEntry);
@@ -698,6 +691,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
   }
 
   async function runWithRetry(
+    run: Attempt<TArgs, TResult, TOp>,
     args: TArgs,
     signal: AbortSignal,
     ctx: ActionContext,
@@ -792,11 +786,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       return;
     }
     try {
-      const msg =
-        typeof def.success === "function"
-          ? def.success(args, result)
-          : resolveNotification(def.success, args, result);
-      if (msg !== null) {
+      const msg = typeof def.success === "function" ? def.success(args, result) : def.success;
+      if (typeof msg === "string") {
         notifySuccess(msg);
       }
     } catch (e) {

@@ -4,7 +4,7 @@
 
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
-import { ownField } from "../fetch/request.js";
+import { jsonPayload, ownField } from "../fetch/request.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
@@ -55,24 +55,15 @@ interface ApiLayer {
 
 let apiLayer: ApiLayer = { fetch: createFetch(), config: {} };
 
-// The layer apiLayer held when each dispatch() was called, keyed by the
-// dispatch's context, which createAction passes unchanged to every attempt.
-let dispatchLayers = new WeakMap<ActionContext, ApiLayer>();
-
-// Every dispatch is bound before run; a miss is a context that
-// _resetApiConfigForTest dropped, and the undefined arm narrows run's ctx.
-function layerFor(ctx: ActionContext | undefined): ApiLayer {
-  return (ctx === undefined ? undefined : dispatchLayers.get(ctx)) ?? apiLayer;
-}
-
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
  *  once at app boot; a later call replaces the whole previous config for
  *  dispatches made after it. A dispatch keeps the config in force when
- *  `dispatch()` was called, across its queue, callbacks and retries.
+ *  `dispatch()` was called, across its queue, callbacks and retries, so
+ *  pass each call a fresh `config` instead of changing one already passed.
  *  `baseUrl` and `redirect` count only as `config`'s own properties, and
  *  `prepareHeaders` is called as a method of `config`. */
 export function configureApi(config: ApiConfig): void {
-  const fetchConfig: FetchConfig = {};
+  const fetchConfig = Object.create(null) as FetchConfig;
   const baseUrl = ownField(config, "baseUrl");
   if (baseUrl !== undefined) {
     fetchConfig.baseUrl = baseUrl;
@@ -94,7 +85,6 @@ export function configureApi(config: ApiConfig): void {
 /** Reset API config. @internal Test-only. */
 export function _resetApiConfigForTest(): void {
   apiLayer = { fetch: createFetch(), config: {} };
-  dispatchLayers = new WeakMap();
 }
 
 /** Context passed to the {@link ApiActionDefinition.decode} hook. */
@@ -164,19 +154,13 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
-  return createAction<TArgs, TResult, TOp>(
-    def,
-    async (args, signal, ctx) =>
-      executeRequest<TResult>(layerFor(ctx), def, def.request(args), signal, ctx),
+  return createAction<TArgs, TResult, TOp>(def, () => {
     // Taken when dispatch() is called, before any callback or scope queue, so
     // a configureApi call after it cannot change how this dispatch is sent.
-    () => {
-      const layer = apiLayer;
-      return (ctx) => {
-        dispatchLayers.set(ctx, layer);
-      };
-    },
-  );
+    const layer = apiLayer;
+    return async (args, signal, ctx) =>
+      executeRequest<TResult>(layer, def, def.request(args), signal, ctx);
+  });
 }
 
 async function executeRequest<T>(
@@ -186,7 +170,9 @@ async function executeRequest<T>(
   signal: AbortSignal,
   ctx?: ActionContext,
 ): Promise<T> {
-  const sent = spec.method !== "GET" && spec.method !== "HEAD" ? spec : undefined;
+  // The spec is read once, before prepareHeaders can let a caller change it.
+  const { method, path } = spec;
+  const sent = method !== "GET" && method !== "HEAD" ? spec : undefined;
   const body = sent?.body;
   const rawBody = sent?.rawBody;
   if (body != null && rawBody !== undefined) {
@@ -219,17 +205,17 @@ async function executeRequest<T>(
     }
   }
 
-  const opts: RequestOptions<T> = {
-    signal,
-    timeoutMs: API_TIMEOUT_MS,
-    headers: effectiveHeaders,
-  };
-  const payload = rawBody ?? encoded;
-  if (payload !== undefined) {
-    opts.rawBody = payload;
+  const opts = Object.create(null) as RequestOptions<T>;
+  opts.signal = signal;
+  opts.timeoutMs = API_TIMEOUT_MS;
+  opts.headers = effectiveHeaders;
+  if (rawBody !== undefined) {
+    opts.rawBody = rawBody;
+  } else if (encoded !== undefined) {
+    opts.rawBody = jsonPayload(encoded, effectiveHeaders);
   }
 
-  const result = await layer.fetch.requestRaw<T>(spec.method, spec.path, opts);
+  const result = await layer.fetch.requestRaw<T>(method, path, opts);
   if (result.ok) {
     if (hooks.decode !== undefined) {
       // A decode throw routes the dispatch to the error branch — the seam
@@ -240,11 +226,11 @@ async function executeRequest<T>(
     if (
       result.data === undefined &&
       result.status !== 204 &&
-      spec.method !== "DELETE" &&
-      spec.method !== "HEAD"
+      method !== "DELETE" &&
+      method !== "HEAD"
     ) {
       console.warn(
-        `[actions] ${spec.method} ${spec.path} returned empty body — callers expecting data will receive undefined`,
+        `[actions] ${method} ${path} returned empty body — callers expecting data will receive undefined`,
       );
     }
     return result.data;

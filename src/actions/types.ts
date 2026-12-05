@@ -240,7 +240,8 @@ export type RequestSpec =
       readonly rawBody?: undefined;
     })
   | (BodyRequest & {
-      readonly body?: undefined;
+      /** Absent, or `null`, which counts as absent. */
+      readonly body?: null;
       /** Pre-encoded request body, sent as-is with NO JSON encoding and NO
        *  automatic Content-Type — set the type via `headers` (e.g. a YAML
        *  document with `Content-Type: text/yaml`). The request() function is

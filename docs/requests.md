@@ -33,7 +33,7 @@ To change a setting, create a new instance, for example `createFetch({ ...oldCon
 
 ## Headers per request
 
-`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
+`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
 
 The request timeout starts after the hook returns, so it does not bound the hook. A hook that can hang, such as a token refresh over the network, needs its own time limit.
 
@@ -56,12 +56,12 @@ The hook's return value is ignored, and a throw or a rejected promise cannot rep
 
 ## Request options
 
-Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` to read the body with `as: "blob"`. `apiGetTyped` and `apiPostTyped` take `RequestOptions<T>` only. Every helper takes a `decoder` there, so `apiPut(path, body, { decoder })` validates a PUT's answer as `apiPostTyped` does a POST's. The `apiPost`, `apiPut` and `apiPatch` helpers take the body as their second argument.
+Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` to read the body with `as: "blob"`. `apiGetTyped` and `apiPostTyped` take `RequestOptions<T>` only. Options are plain data: a helper copies them with object spread, which drops a non-enumerable property. `apiGetTyped` and `apiPostTyped` run their positional decoder and ignore `opts.decoder`. Every other JSON helper, plain or raw, takes its `decoder` in the options, so `apiPut(path, body, { decoder })` validates a PUT's answer as `apiPostTyped` does a POST's. The `apiPost`, `apiPut` and `apiPatch` helpers take the body as their second argument.
 
 | Option | Description |
 | --- | --- |
 | `body` | Sent as JSON with `Content-Type: application/json`, on any method except GET and HEAD |
-| `rawBody` | A pre-encoded `BodyInit`, sent as it is on any method except GET and HEAD, with no `Content-Type`. Set the type in `headers`. Not allowed with `body` |
+| `rawBody` | A pre-encoded `BodyInit`, sent as it is on any method except GET and HEAD. The library adds no `Content-Type`, but `fetch` infers one when the headers have none, such as `text/plain;charset=UTF-8` for a string. Set the type in `headers`. Not allowed with `body` |
 | `signal` | Your `AbortSignal`, combined with the timeout |
 | `headers` | A plain object or `Headers`, merged before `prepareHeaders`. Read only as the options' own property |
 | `decoder` | Validates a 2xx body. See [Decoders](results.md#decoders) |

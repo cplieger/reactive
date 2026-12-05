@@ -2,13 +2,7 @@
 // defaultErrorPrefix transform, exercised only indirectly via dispatch today.
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
-import {
-  safeStringify,
-  symbolId,
-  _resetSymbols,
-  defaultErrorPrefix,
-  resolveNotification,
-} from "./define-helpers.js";
+import { safeStringify, symbolId, _resetSymbols, defaultErrorPrefix } from "./define-helpers.js";
 
 describe("safeStringify — primitive branches", () => {
   it("returns the literal 'undefined' for undefined", () => {
@@ -136,26 +130,6 @@ describe("defaultErrorPrefix", () => {
 
   it("handles an empty name without throwing", () => {
     expect(defaultErrorPrefix("")).toBe(" failed");
-  });
-});
-
-describe("resolveNotification", () => {
-  it("returns null when the spec is false (suppressed)", () => {
-    expect(resolveNotification(false, "args", "payload")).toBeNull();
-  });
-
-  it("returns the fallback (or null) when the spec is undefined", () => {
-    expect(resolveNotification(undefined, "args", "payload")).toBeNull();
-    expect(resolveNotification(undefined, "args", "payload", "fb")).toBe("fb");
-  });
-
-  it("returns a literal string spec as-is", () => {
-    expect(resolveNotification("Saved", "args", "payload")).toBe("Saved");
-  });
-
-  it("invokes a function spec with args and payload", () => {
-    const spec = (a: string, p: number): string => `${a}:${String(p)}`;
-    expect(resolveNotification(spec, "item", 7)).toBe("item:7");
   });
 });
 

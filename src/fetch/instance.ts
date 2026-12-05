@@ -26,7 +26,7 @@ export function createFetch(config: FetchConfig = {}): FetchInstance {
       `createFetch: maxResponseBytes must be a byte count of 0 or more (or Infinity for no cap), not ${String(max)}`,
     );
   }
-  const cfg: FetchConfig = Object.freeze({ ...config });
+  const cfg: FetchConfig = Object.freeze(Object.assign(Object.create(null) as FetchConfig, config));
   const requestRaw = makeRequestRaw(cfg);
   const request = makeRequest(requestRaw);
   const verbs = makeVerbs(request, requestRaw);

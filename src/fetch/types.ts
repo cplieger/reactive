@@ -114,10 +114,11 @@ export type ApiResult<T> = ApiOk<T> | ApiErr;
 
 /** The options every request takes, whatever its 2xx body is read as. */
 interface RequestOptionsBase {
-  /** JSON-encoded and sent on a non-GET request unless it is `null` or
-   *  `undefined`, so a JSON `null` body is never sent. Ignored on GET. */
+  /** JSON-encoded and sent on a request other than GET or HEAD unless it is
+   *  `null` or `undefined`, so a JSON `null` body is never sent. Ignored on
+   *  GET and HEAD. */
   body?: unknown;
-  /** Pre-encoded request body for non-GET requests, sent as-is with NO JSON
+  /** Pre-encoded request body for requests other than GET or HEAD, sent as-is with NO JSON
    *  encoding and NO automatic Content-Type — the caller owns the type via
    *  `headers`. Mutually exclusive with `body` (both set is a client-side
    *  `"invalid"` failure). */

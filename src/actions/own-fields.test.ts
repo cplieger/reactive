@@ -63,15 +63,17 @@ describe("configureApi settings a polluted Object.prototype cannot supply", () =
     expect(fetchFn.mock.calls[0]![0]).toBe("/items/1");
   });
 
-  // fetch itself reads a RequestInit field it lacks from Object.prototype, so
-  // the check is that the library sets no mode of its own.
-  it("takes no redirect mode the config omits", async () => {
-    const fetchFn = okFetch();
+  it("cannot set the mode fetch reads when the config has none", async () => {
+    const modes: RequestRedirect[] = [];
+    const fetchFn = vi.fn<typeof fetch>((url, init) => {
+      modes.push(new Request(url, init).redirect);
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
     await polluted("redirect", "error", async () => {
       configureApi({ fetchFn });
       return send({ method: "POST", path: "/items", body: { n: 1 } });
     });
-    expect(Object.hasOwn(fetchFn.mock.calls[0]![1], "redirect")).toBe(false);
+    expect(modes).toEqual(["follow"]);
   });
 
   it("sends no headers the request spec omits", async () => {

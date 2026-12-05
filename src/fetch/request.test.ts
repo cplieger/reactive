@@ -864,6 +864,16 @@ describe("requestRaw — maxResponseBytes", () => {
     expect(r).toEqual({ ok: true, status: 200, data: undefined, headers: expect.any(Headers) });
   });
 
+  it("reads a HEAD 200 that advertises a length over the cap but carries no body", async () => {
+    const fetchFn = stubFetch(
+      new Response(null, { status: 200, headers: { "content-length": "4096", "x-id": "h1" } }),
+    );
+    const fx = createFetch({ fetchFn, maxResponseBytes: 16 });
+    const r = await fx.requestRaw("HEAD", "/x");
+    expect(r).toEqual({ ok: true, status: 200, data: undefined, headers: expect.any(Headers) });
+    expect(r.ok && r.headers.get("x-id")).toBe("h1");
+  });
+
   it("accepts a body whose content-length exactly equals the cap", async () => {
     const fetchFn = stubFetch(
       new Response("[1,2]", { status: 200, headers: { "content-length": "5" } }),

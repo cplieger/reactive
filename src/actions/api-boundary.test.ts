@@ -42,9 +42,10 @@ describe("prepareHeaders has the last word on a JSON request's headers", () => {
       request: () => ({ method: "POST", path: "/items", body: { a: 1 } }),
     }).dispatch().outcome;
     expect(outcome.status).toBe("success");
-    const [, init] = fetchFn.mock.calls[0] ?? ["", {}];
-    expect([...new Headers(init.headers)]).toEqual([["authorization", "Bearer t"]]);
-    expect(init.body).toBe('{"a":1}');
+    const [url, init] = fetchFn.mock.calls[0] ?? ["", {}];
+    const sent = new Request(url, init);
+    expect([...sent.headers]).toEqual([["authorization", "Bearer t"]]);
+    expect(await sent.text()).toBe('{"a":1}');
   });
 
   it("still sees the JSON Content-Type it may keep", async () => {
@@ -79,11 +80,11 @@ describe("a request spec carries one body", () => {
   it("takes a null body as absent and sends rawBody", async () => {
     const fetchFn = okFetch();
     configureApi({ fetchFn });
-    const spec = { method: "POST", path: "/items", body: null, rawBody: "raw" };
+    const spec: RequestSpec = { method: "POST", path: "/items", body: null, rawBody: "raw" };
     const outcome = await apiAction<void, unknown>({
       name: "test.boundary.null-body-raw",
       error: false,
-      request: () => spec as unknown as RequestSpec,
+      request: () => spec,
     }).dispatch().outcome;
     expect(outcome.status).toBe("success");
     const [, init] = fetchFn.mock.calls[0] ?? ["", {}];

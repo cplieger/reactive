@@ -62,43 +62,41 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
 export function transportAction<TArgs, TOp = unknown>(
   def: TransportActionDefinition<TArgs, TOp>,
 ): Action<TArgs, void> {
-  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
-  return createAction<TArgs, void, TOp>(
-    def,
-    async (args: TArgs, signal: AbortSignal, ctx?: ActionContext) => {
-      if (_send === undefined) {
-        throw new ActionError("Transport not configured. Call configureTransport() at boot.", {
-          code: "transport_not_configured",
+  const attempt = async (args: TArgs, signal: AbortSignal, ctx?: ActionContext): Promise<void> => {
+    if (_send === undefined) {
+      throw new ActionError("Transport not configured. Call configureTransport() at boot.", {
+        code: "transport_not_configured",
+      });
+    }
+    const raw = def.command(args);
+    let cmd: TransportCommand;
+    if (ctx?.idempotencyKey !== undefined) {
+      cmd = { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: ctx.idempotencyKey };
+    } else {
+      cmd = raw;
+    }
+    const r = await _send(cmd, { signal });
+    if (!r.ok) {
+      if (signal.aborted || r.code === "cancelled") {
+        throw new ActionError("cancelled", { code: "cancelled" });
+      }
+      if (r.code === "timeout") {
+        throw new ActionError(r.error ?? "Request timed out", {
+          status: r.status,
+          code: "timeout",
         });
       }
-      const raw = def.command(args);
-      let cmd: TransportCommand;
-      if (ctx?.idempotencyKey !== undefined) {
-        cmd = { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: ctx.idempotencyKey };
-      } else {
-        cmd = raw;
+      if (r.code === "network") {
+        throw new ActionError(r.error ?? "network error", { status: r.status, code: "network" });
       }
-      const r = await _send(cmd, { signal });
-      if (!r.ok) {
-        if (signal.aborted || r.code === "cancelled") {
-          throw new ActionError("cancelled", { code: "cancelled" });
-        }
-        if (r.code === "timeout") {
-          throw new ActionError(r.error ?? "Request timed out", {
-            status: r.status,
-            code: "timeout",
-          });
-        }
-        if (r.code === "network") {
-          throw new ActionError(r.error ?? "network error", { status: r.status, code: "network" });
-        }
-        const errOpts: { status: number; code?: string } = { status: r.status };
-        if (r.code !== undefined) {
-          errOpts.code = r.code;
-        }
-        throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, errOpts);
+      const errOpts: { status: number; code?: string } = { status: r.status };
+      if (r.code !== undefined) {
+        errOpts.code = r.code;
       }
-      return undefined;
-    },
-  );
+      throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, errOpts);
+    }
+    return undefined;
+  };
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
+  return createAction<TArgs, void, TOp>(def, () => attempt);
 }

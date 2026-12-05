@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createFetch } from "./instance.js";
 import type { FetchInstance } from "./instance.js";
-import type { FetchConfig, RequestOptions } from "./types.js";
+import type { FetchConfig, RedirectMode, RequestOptions } from "./types.js";
 
 // vitest.config.ts's redirect fixture: /__redirect/from/<id> answers 307 to
 // /__redirect/to/<id>, which echoes its hit counts and the method and body it
@@ -88,6 +88,36 @@ describe("request redirect mode", () => {
     });
     expect(res).toEqual(REFUSED);
     expect(await r.hits()).toEqual(refusedAt());
+  });
+
+  it("sends a call under the mode its options held when it was made", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let first = true;
+    const api = createFetch({
+      prepareHeaders: async () => {
+        if (first) {
+          first = false;
+          await gate;
+        }
+        return undefined;
+      },
+    });
+    const refused = route();
+    const followed = route();
+    const opts: { body: unknown; redirect: RedirectMode } = {
+      body: { password: "x" },
+      redirect: "error",
+    };
+    const pending = api.requestRaw("POST", refused.from, opts);
+    opts.redirect = "follow";
+    const second = api.requestRaw<Hits>("POST", followed.from, opts);
+    release();
+    expect(await pending).toEqual(REFUSED);
+    expect(await refused.hits()).toEqual(refusedAt());
+    expect(await second).toMatchObject({ ok: true, status: 200, data: FOLLOWED });
   });
 
   it('returns a direct 200 under redirect: "error" with its decoded body', async () => {
@@ -295,13 +325,15 @@ describe("a polluted Object.prototype", () => {
     }
   });
 
-  // fetch itself reads a RequestInit field it lacks from Object.prototype, so
-  // the check is that the library sets no mode of its own.
-  it("supplies no instance redirect mode", async () => {
-    const fetchFn = vi.fn<typeof fetch>(() => Promise.resolve(new Response(null, { status: 204 })));
+  it("cannot set the mode fetch reads for a request that has none", async () => {
+    const modes: RequestRedirect[] = [];
+    const fetchFn = vi.fn<typeof fetch>((url, init) => {
+      modes.push(new Request(url, init).redirect);
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
     await withPolluted("redirect", "error", () =>
       createFetch({ fetchFn }).requestRaw("POST", "/x", { body }),
     );
-    expect(Object.hasOwn(fetchFn.mock.calls[0]![1]!, "redirect")).toBe(false);
+    expect(modes).toEqual(["follow"]);
   });
 });

@@ -119,6 +119,19 @@ describe("createFetch — prepareHeaders", () => {
     expect(headers.get("x-keep")).toBe("yes");
   });
 
+  it("sends a JSON body with no Content-Type when the hook removes it", async () => {
+    let sent: Request | undefined;
+    const fetchFn = vi.fn((url: string, init: RequestInit) => {
+      sent = new Request(url, init);
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    }) as unknown as typeof fetch;
+    const fx = createFetch({ fetchFn, prepareHeaders: () => new Headers() });
+    const r = await fx.requestRaw("POST", "/items", { body: { a: 1 } });
+    expect(r.ok).toBe(true);
+    expect(sent?.headers.get("content-type")).toBeNull();
+    expect(await sent?.text()).toBe('{"a":1}');
+  });
+
   it("classifies a prepareHeaders throw without calling fetch", async () => {
     const fetchFn = vi
       .fn()

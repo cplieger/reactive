@@ -17,7 +17,7 @@ With no `baseUrl`, `path` goes to `fetch()` unchanged. Your code then owns the w
 
 ## Response size cap
 
-`maxResponseBytes` caps the response body, read as JSON or as a `Blob`. It is unset by default, which means no limit, and `Infinity` means the same. With a cap, a response whose `content-length` is over it, or whose streamed body grows past it, is refused instead of buffered. This guards a server-side caller against a hostile upstream.
+`maxResponseBytes` caps the response body, read as JSON or as a `Blob`. It is unset by default, which means no limit, and `Infinity` means the same. With a cap, a response whose `content-length` is over it, or whose streamed body grows past it, is refused instead of buffered. A response with no body, such as a `HEAD` reply advertising the length of the matching `GET`, reads as empty whatever its `content-length`. This guards a server-side caller against a hostile upstream.
 
 A 2xx body over the cap gives `code: "network"` with `status` 0. An error body over the cap is dropped, and `error` falls back to `HTTP <status>`.
 
@@ -31,4 +31,8 @@ A server can send a `code` that matches one of the library's own, such as `timeo
 
 ## Settings objects
 
-The library trusts the code that calls it and the page's own JavaScript realm, a polluted `Object.prototype` included, with one exception. `baseUrl` and `redirect` count only as an object's own properties when `createFetch` or `configureApi` reads them, and so do a request's `headers`. A polluted `Object.prototype` therefore cannot send a request, or the credentials it carries, to another origin, add headers to it or change its redirect mode. Every other setting is read as a plain property.
+The library trusts the code that calls it and the page's own JavaScript realm, a polluted `Object.prototype` included, with one exception. `baseUrl` and `redirect` count only as an object's own properties when `createFetch` or `configureApi` reads them, and so do a request's `headers`. A polluted `Object.prototype` therefore cannot make the library send a request, or the credentials it carries, to another origin, add headers to it or change its redirect mode. Every other setting is read as a plain property.
+
+Settings, configs and request options are plain data: the library copies them with object spread, which keeps only own enumerable properties, so a non-enumerable property is dropped. Each `configureApi` call takes its config's values as they are at that call, so pass a fresh config object to each call instead of changing one a queued dispatch may still read.
+
+The guarantee covers the library's own reads. A `prepareHeaders` hook receives the original `spec` and the headers the library already merged, and a `Headers` object it returns is sent as it is. A hook that builds new headers should start from that `headers` argument, as in `(headers) => new Headers(headers)`. A hook that reads the original `spec.headers` itself applies the own-property rule itself, for example with `Object.entries`.
