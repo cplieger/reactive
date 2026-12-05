@@ -56,7 +56,7 @@
     "!src/**/*-setup.ts",
     "!src/**/test-helpers/**"
   ],
-  "description": "Build framework-free TypeScript browser apps from signals, keyed DOM rendering, typed JSON requests and server actions",
+  "description": "Build framework-free TypeScript browser apps from signals, keyed DOM rendering, typed JSON requests, server actions and a router",
   "license": "Apache-2.0",
   "types": "./src/index.ts",
   "publishConfig": {
@@ -81,6 +81,7 @@
     "store",
     "fetch",
     "actions",
+    "router",
     "optimistic-updates",
     "zero-dependency",
     "typescript"
