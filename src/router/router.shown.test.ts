@@ -209,11 +209,28 @@ describe("saved scroll and focus", () => {
     await frame();
 
     await back();
-    expect(router.current.value.scroll).toBe(1200);
+    expect(router.current.value.scroll).toEqual({ x: 0, y: 1200 });
     expect(router.current.value.focus).toBe("/agents/bob");
 
     router.shown({ root, title: "List" });
     expect(document.activeElement).toBe(agent);
+    expect(window.scrollY).toBe(1200);
+  });
+
+  it("restores both scroll coordinates of the entry Back returns to", async () => {
+    const router = start("/messages");
+    const root = screen('<h1>Wide</h1><div style="width: 5000px; height: 5000px"></div>');
+    window.scrollTo(600, 1200);
+
+    await router.go(messages(2));
+    window.scrollTo(0, 0);
+    await frame();
+    await frame();
+    await back();
+
+    expect(router.current.value.scroll).toEqual({ x: 600, y: 1200 });
+    router.shown({ root, title: "Wide" });
+    expect(window.scrollX).toBe(600);
     expect(window.scrollY).toBe(1200);
   });
 
@@ -229,7 +246,7 @@ describe("saved scroll and focus", () => {
     const reloaded = startRouter({ routes: grelot, signal: lifetime.signal });
 
     expect(reloaded.current.value.cause).toBe("load");
-    expect(reloaded.current.value.scroll).toBe(700);
+    expect(reloaded.current.value.scroll).toEqual({ x: 0, y: 700 });
   });
 
   it("forgets the saved place when the entry is replaced by another page", async () => {
@@ -243,6 +260,70 @@ describe("saved scroll and focus", () => {
 
     expect(state()?.scroll).toBeNull();
     expect(router.current.value.scroll).toBeNull();
+  });
+});
+
+const threads = {
+  name: "messages" as const,
+  params: { conversation: null },
+  query: { show: "threads" as const },
+};
+
+describe("shown in place", () => {
+  it.each([
+    ["replace", true],
+    ["push", false],
+  ])("keeps focus on the pressed control and the scroll after a %s", async (_, replace) => {
+    const router = start("/messages");
+    const root = screen(
+      '<h1>Messages</h1><button>Threads</button><div style="height: 5000px"></div>',
+    );
+    const filter = root.querySelector("button");
+    window.scrollTo(0, 900);
+    filter?.focus({ preventScroll: true });
+
+    await router.go(threads, { replace });
+    router.shown({ root, title: "Threads", inPlace: true });
+
+    expect(document.title).toBe("Threads");
+    expect(document.activeElement).toBe(filter);
+    expect(window.scrollY).toBe(900);
+  });
+
+  it("gives back a saved scroll on Back and moves focus nowhere else", async () => {
+    const router = start("/messages");
+    const root = screen(
+      '<h1>Messages</h1><button>Threads</button><div style="height: 5000px"></div>',
+    );
+    const filter = root.querySelector("button");
+    window.scrollTo(0, 800);
+    await router.go(threads);
+    window.scrollTo(0, 0);
+    filter?.focus();
+    await frame();
+    await frame();
+
+    await back();
+    router.shown({ root, title: "Messages", inPlace: true });
+
+    expect(document.activeElement).toBe(filter);
+    expect(window.scrollY).toBe(800);
+  });
+
+  it("gives back the saved focused link on Back", async () => {
+    const router = start("/messages");
+    const root = screen('<h1>Messages</h1><div style="height: 5000px"></div>');
+    const agent = link("/agents/bob");
+    agent.focus();
+    await router.go(threads);
+    agent.blur();
+    await frame();
+    await frame();
+
+    await back();
+    router.shown({ root, title: "Messages", inPlace: true });
+
+    expect(document.activeElement).toBe(agent);
   });
 });
 

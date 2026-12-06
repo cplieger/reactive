@@ -277,7 +277,7 @@ describe("go to a document route", () => {
     expect(stayed()).toBe(true);
     expect(router.current.value.route).toEqual(messages(1));
     expect(router.current.value.cause).toBe("load");
-    expect((history.state as { scroll?: unknown }).scroll).toBe(0);
+    expect((history.state as { scroll?: unknown }).scroll).toEqual({ x: 0, y: 0 });
   });
 
   it("replaces the page in full with replace", async () => {
@@ -304,7 +304,7 @@ describe("Back and Forward", () => {
       route: messages(3),
       dropped: [],
       cause: "pop",
-      scroll: 0,
+      scroll: { x: 0, y: 0 },
       focus: null,
       hash: "#m7",
     });

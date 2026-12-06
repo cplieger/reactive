@@ -9,7 +9,7 @@ export type Cause = "load" | "push" | "replace" | "pop";
 export interface Located<R> extends Parsed<R> {
   readonly cause: Cause;
   /** The window's scroll when the reader left this entry; null for a new one. */
-  readonly scroll: number | null;
+  readonly scroll: { readonly x: number; readonly y: number } | null;
   /** The href of the link that had focus when the reader left this entry. */
   readonly focus: string | null;
   /** The address's fragment with its `#`, or "". */
@@ -47,9 +47,10 @@ export interface Router<R> {
    * the links to this page with aria-current="page", and moves focus and
    * scroll. An entry with saved ones gets them back; otherwise focus goes to
    * the fragment's heading, or root's h1 (or root) after a move, given
-   * tabindex="-1" where it takes no focus.
+   * tabindex="-1" where it takes no focus. With inPlace, for a screen updated
+   * where it stands, only a saved place comes back and focus moves nowhere else.
    */
-  shown(opts: { readonly root: Element; readonly title: string }): void;
+  shown(opts: { readonly root: Element; readonly title: string; readonly inPlace?: boolean }): void;
   /**
    * Makes dialog a route, until lifetime aborts: it is shown as a modal while
    * open(current) holds and closed when that stops. When the reader closes it,
@@ -84,12 +85,16 @@ function indexOf(state: unknown): number | null {
 }
 
 /** Where the reader was on an entry, which the router writes into history.state. */
-function savedOf(state: unknown): { scroll: number | null; focus: string | null } {
+function savedOf(state: unknown): Pick<Located<unknown>, "scroll" | "focus"> {
   const own = typeof state === "object" && state !== null ? (state as Record<string, unknown>) : {};
   const scroll = Object.hasOwn(own, "scroll") ? own["scroll"] : null;
   const focus = Object.hasOwn(own, "focus") ? own["focus"] : null;
-  return typeof scroll === "number" && Number.isFinite(scroll)
-    ? { scroll, focus: typeof focus === "string" ? focus : null }
+  const at =
+    typeof scroll === "object" && scroll !== null ? (scroll as Record<string, unknown>) : {};
+  const x = Object.hasOwn(at, "x") ? at["x"] : null;
+  const y = Object.hasOwn(at, "y") ? at["y"] : null;
+  return typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)
+    ? { scroll: { x, y }, focus: typeof focus === "string" ? focus : null }
     : { scroll: null, focus: null };
 }
 
@@ -280,7 +285,10 @@ export function startRouter<R extends { readonly name: string }>(
   const remember = () => {
     const own: unknown = history.state;
     const kept = typeof own === "object" && own !== null ? own : {};
-    history.replaceState({ ...kept, scroll: window.scrollY, focus: focusedHref() }, "");
+    history.replaceState(
+      { ...kept, scroll: { x: window.scrollX, y: window.scrollY }, focus: focusedHref() },
+      "",
+    );
   };
   const record = () => {
     settle = undefined;
@@ -606,7 +614,7 @@ export function startRouter<R extends { readonly name: string }>(
     }
   };
 
-  const shown = ({ root, title }: { readonly root: Element; readonly title: string }) => {
+  const shown: Router<R>["shown"] = ({ root, title, inPlace }) => {
     document.title = title;
     markCurrent();
     const { cause, scroll, focus, hash } = current.peek();
@@ -615,11 +623,15 @@ export function startRouter<R extends { readonly name: string }>(
         ? undefined
         : [...document.querySelectorAll("a[href]")].find((a) => a.getAttribute("href") === focus);
     if (scroll !== null) {
-      const to = link ?? (cause === "load" ? null : (root.querySelector("h1") ?? root));
+      const to =
+        link ?? (cause === "load" || inPlace === true ? null : (root.querySelector("h1") ?? root));
       if (to !== null) {
         focusable(to)?.focus({ preventScroll: true });
       }
-      window.scrollTo(0, scroll);
+      window.scrollTo(scroll.x, scroll.y);
+      return;
+    }
+    if (inPlace === true) {
       return;
     }
     const target = hash === "" ? null : fragmentTarget(hash);
