@@ -44,15 +44,13 @@ function engines() {
   };
 }
 
-// Only a browser's network stack enforces fetch's redirect mode, so the tests
-// need a real redirect: /__redirect/from/<id> answers 307 to to/<id>, fail/<id>
-// a JSON 409, and hits/<id> reports the counts, methods and bodies, then
-// forgets the id. /__redirect/origin names a second origin serving from, to
-// and follow/<id> (a CORS-allowed 307); every response there allows CORS
-// except from's 307, so the browser rejects it before redirect handling.
-// sent lists the method and body of every from and follow hit on either
-// origin. <id> is a UUID, anything else a 404; MAX_IDS and MAX_SENT cap what
-// is kept.
+// Only a browser's network stack enforces fetch's redirect mode and cuts a
+// body, so the tests need a real server: /__redirect/<kind>/<id>, <id> a UUID
+// and anything else a 404. /__redirect/origin names a second origin whose
+// answers allow CORS except from's 307, so the browser rejects that one before
+// redirect handling. hits/<id> reports the counts (sent: the method and body of
+// every from, found, drop and follow hit on either origin), then forgets the
+// id; MAX_IDS and MAX_SENT cap what is kept.
 interface Received {
   method: string;
   body: string;
@@ -70,7 +68,11 @@ const BODY_CAP = 4096;
 const MAX_IDS = 256;
 const MAX_SENT = 16;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const KINDS = { local: ["from", "to", "hits", "fail"], cross: ["from", "follow", "to"] };
+const KINDS = {
+  local: ["from", "to", "hits", "fail", "found", "drop", "cut-sized", "cut-chunked", "page"],
+  cross: ["from", "follow", "to"],
+};
+const WIRE_VERSION = "0123456789abcdef";
 
 function receive(req: IncomingMessage, done: (received: Received) => void): void {
   let body = "";
@@ -129,6 +131,23 @@ function redirectFixture(): Plugin {
       hits.delete(id);
       return;
     }
+    if (kind === "page") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Wire-Version", WIRE_VERSION);
+      res.end("<!doctype html><title>Sign in</title>");
+      return;
+    }
+    if (kind === "cut-sized" || kind === "cut-chunked") {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Wire-Version", WIRE_VERSION);
+      if (kind === "cut-sized") {
+        res.setHeader("Content-Length", "64");
+      }
+      // The pause lets the head and first bytes reach the browser before the cut.
+      res.write('{"text":"');
+      setTimeout(() => res.destroy(), 50);
+      return;
+    }
     const count = countOf(id);
     if (kind === "to") {
       count.to++;
@@ -142,7 +161,11 @@ function redirectFixture(): Plugin {
     }
     count.from++;
     const redirect = () => {
-      res.statusCode = 307;
+      if (kind === "drop") {
+        res.destroy();
+        return;
+      }
+      res.statusCode = kind === "found" ? 302 : 307;
       res.setHeader("Location", `/__redirect/to/${id}`);
       res.end();
     };
