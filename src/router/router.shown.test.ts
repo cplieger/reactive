@@ -377,10 +377,10 @@ describe("the write throttle", () => {
     b.focus();
 
     // WebKit can run the pending write after a traversal changed the live entry and before its popstate.
-    history.pushState({ idx: 40 }, "", "/agents/ann");
+    history.pushState({ outside: true }, "", "/agents/ann");
     vi.advanceTimersByTime(300);
 
-    expect(history.state).toEqual({ idx: 40 });
+    expect(history.state).toEqual({ outside: true });
   });
 
   it("drops a pending write when Back leaves the entry", async () => {

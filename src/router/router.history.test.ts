@@ -21,7 +21,6 @@ const entry = (id: number, tab: "overview" | "releases" | "files" = "overview") 
 });
 
 const address = () => location.pathname + location.search + location.hash;
-const idx = (): unknown => (history.state as { idx?: unknown } | null)?.idx;
 
 /** Resolves after the next popstate, once the router's own listener has run. */
 function popped(): Promise<void> {
@@ -114,25 +113,21 @@ describe("startRouter on load", () => {
     expect(stayed()).toBe(true);
   });
 
-  it("stamps a new entry with index 0, and a later start on the same entry keeps its index", async () => {
-    start("/messages");
-    expect(idx()).toBe(0);
-
-    const first = startRouter({ routes: grelot, signal: lifetime.signal });
+  it("reads Back into the entries an earlier router on the same document pushed", async () => {
+    const first = start("/messages");
     await first.go(messages(1));
     await first.go(messages(2));
-    expect(idx()).toBe(2);
+    const left = markEntry();
     lifetime.abort();
 
     lifetime = new AbortController();
     const reloaded = startRouter({ routes: grelot, signal: lifetime.signal });
-    expect(idx()).toBe(2);
     await reloaded.go(messages(3));
-    expect(idx()).toBe(3);
 
     await back();
-    expect(idx()).toBe(2);
+    expect(left()).toBe(true);
     expect(reloaded.current.value.route).toEqual(messages(2));
+    expect(reloaded.current.value.cause).toBe("pop");
   });
 });
 
@@ -143,7 +138,6 @@ describe("go", () => {
     await expect(router.go(messages(3, "all"))).resolves.toBe(true);
 
     expect(address()).toBe("/messages/3");
-    expect(idx()).toBe(1);
     expect(router.current.value).toEqual({
       route: messages(3),
       dropped: [],
@@ -177,7 +171,6 @@ describe("go", () => {
 
     expect(stayed()).toBe(true);
     expect(router.current.value).toBe(before);
-    expect(idx()).toBe(0);
   });
 
   it("pushes the same route when the fragment differs", async () => {
@@ -201,7 +194,7 @@ describe("go", () => {
     expect(router.current.value).toBe(before);
   });
 
-  it("replaces the current entry, keeping its index", async () => {
+  it("replaces the current entry", async () => {
     const router = start("/messages");
     await router.go(messages(3));
     const stayed = markEntry();
@@ -210,7 +203,6 @@ describe("go", () => {
 
     expect(address()).toBe("/messages/3?show=threads");
     expect(stayed()).toBe(true);
-    expect(idx()).toBe(1);
     expect(router.current.value.cause).toBe("replace");
     expect(router.current.value.route).toEqual(messages(3, "threads"));
   });
@@ -312,11 +304,9 @@ describe("Back and Forward", () => {
       focus: null,
       hash: "#m7",
     });
-    expect(idx()).toBe(1);
 
     await back();
     expect(router.current.value.route).toEqual(messages(null));
-    expect(idx()).toBe(0);
 
     await forward();
     await forward();
@@ -326,20 +316,18 @@ describe("Back and Forward", () => {
       query: {},
     });
     expect(router.current.value.cause).toBe("pop");
-    expect(idx()).toBe(2);
   });
 
   it("replace an entry holding an invalid query with the canonical address", async () => {
     history.pushState(null, "", "/library/7");
     const router = startRouter({ routes: seadex, signal: lifetime.signal });
-    history.pushState({ idx: 1 }, "", "/library/7?tab=bogus");
+    history.pushState(null, "", "/library/7?tab=bogus");
     await router.go({ name: "activity", params: {}, query: { kind: null, entry: null } });
     const ahead = markEntry();
 
     await back();
 
     expect(address()).toBe("/library/7");
-    expect(idx()).toBe(1);
     expect(router.current.value.route).toEqual(entry(7));
     expect(router.current.value.dropped).toEqual(["tab=bogus"]);
     await forward();
@@ -348,7 +336,7 @@ describe("Back and Forward", () => {
 });
 
 describe("a fragment on an address no route answers", () => {
-  it("numbers the browser's fragment entry as the next one, with cause push", async () => {
+  it("reads the browser's fragment entry as a push", async () => {
     const router = start("/nowhere?x=1");
     const changed = new Promise<void>((resolve) => {
       window.addEventListener("hashchange", () => resolve(), { once: true });
@@ -358,7 +346,6 @@ describe("a fragment on an address no route answers", () => {
     await changed;
 
     expect(address()).toBe("/nowhere?x=1#m1");
-    expect(idx()).toBe(1);
     expect(router.current.value.cause).toBe("push");
     expect(router.current.value.hash).toBe("#m1");
   });
@@ -367,26 +354,26 @@ describe("a fragment on an address no route answers", () => {
 describe("a write the page cancels or that fails", () => {
   it("resolves false and publishes nothing when a navigate listener cancels the push", async () => {
     const router = start("/messages");
-    const first = idx() as number;
-    const nav = (globalThis as unknown as { readonly navigation: EventTarget }).navigation;
+    const left = markEntry();
     const cancel = (e: Event) => e.preventDefault();
-    nav.addEventListener("navigate", cancel);
+    navigation.addEventListener("navigate", cancel);
 
     const moved = router.go(messages(3));
     const replaced = router.go(messages(4), { replace: true });
-    nav.removeEventListener("navigate", cancel);
+    navigation.removeEventListener("navigate", cancel);
 
     await expect(moved).resolves.toBe(false);
     await expect(replaced).resolves.toBe(false);
     expect(address()).toBe("/messages");
     expect(router.current.value.route).toEqual(messages(null));
     await router.go(messages(3));
-    expect(idx()).toBe(first + 1);
+    await back();
+    expect(left()).toBe(true);
   });
 
-  it("rejects go when the push throws, and numbers the next push from the entry it left", async () => {
+  it("rejects go when the push throws, and the next push goes on from the entry it left", async () => {
     const router = start("/messages");
-    const first = idx() as number;
+    const left = markEntry();
     const fault = new DOMException("too many writes", "SecurityError");
     const push = vi.spyOn(history, "pushState").mockImplementation(() => {
       throw fault;
@@ -397,7 +384,8 @@ describe("a write the page cancels or that fails", () => {
     expect(router.current.value.route).toEqual(messages(null));
 
     await router.go(messages(3));
-    expect(idx()).toBe(first + 1);
+    await back();
+    expect(left()).toBe(true);
   });
 });
 
@@ -426,7 +414,7 @@ describe("a canonical address another route answers", () => {
   it("shows it on Back and on a click too", async () => {
     history.pushState(null, "", "/settings");
     const router = startRouter({ routes: shadowed, signal: lifetime.signal });
-    history.pushState({ idx: 1 }, "", "/settings/bad?q=1");
+    history.pushState(null, "", "/settings/bad?q=1");
     await router.go({ name: "item", params: { group: "a", id: 1 }, query: { q: null } });
 
     await back();

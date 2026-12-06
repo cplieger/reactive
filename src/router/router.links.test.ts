@@ -14,7 +14,6 @@ const messages = (conversation: number | null) => ({
 });
 
 const address = () => location.pathname + location.search + location.hash;
-const idx = (): unknown => (history.state as { idx?: unknown } | null)?.idx;
 
 const testPage = location.href;
 let lifetime: AbortController;
@@ -97,7 +96,6 @@ describe("link capture", () => {
 
     expect(address()).toBe("/messages/5");
     expect(left()).toBe(false);
-    expect(idx()).toBe(1);
     expect(router.current.value.route).toEqual(messages(5));
     expect(router.current.value.cause).toBe("push");
     await back();
@@ -331,31 +329,35 @@ describe("fragments", () => {
     },
   );
 
-  it("numbers the entries the browser makes for same-page fragments, and Back reads them", async () => {
+  it("reads the entries the browser makes for same-page fragments as pushes, and Back reads them", async () => {
     const router = start("/messages/3");
 
     let changed = hashchanged();
     link("#m7").click();
     await changed;
     expect(address()).toBe("/messages/3#m7");
-    expect(idx()).toBe(1);
+    expect(router.current.value.cause).toBe("push");
     expect(router.current.value.hash).toBe("#m7");
     expect(router.current.value.route).toEqual(messages(3));
+    const m7 = markEntry();
 
     changed = hashchanged();
     link("#m8").click();
     await changed;
-    expect(idx()).toBe(2);
+    expect(m7()).toBe(false);
+    expect(router.current.value.cause).toBe("push");
     expect(router.current.value.hash).toBe("#m8");
 
     changed = hashchanged();
     await back();
     await changed;
-    expect(idx()).toBe(1);
+    expect(m7()).toBe(true);
     expect(router.current.value.hash).toBe("#m7");
     expect(router.current.value.cause).toBe("pop");
 
     await router.go(messages(4));
-    expect(idx()).toBe(2);
+    expect(m7()).toBe(false);
+    await back();
+    expect(m7()).toBe(true);
   });
 });

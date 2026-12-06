@@ -76,15 +76,6 @@ export interface RouterOptions<R> {
   readonly signal: AbortSignal;
 }
 
-/** The entry's position in this tab's history, which the router writes into history.state. */
-function indexOf(state: unknown): number | null {
-  if (typeof state !== "object" || state === null || !Object.hasOwn(state, "idx")) {
-    return null;
-  }
-  const idx: unknown = (state as Record<string, unknown>)["idx"];
-  return typeof idx === "number" && Number.isSafeInteger(idx) && idx >= 0 ? idx : null;
-}
-
 /** Where the reader was on an entry, which the router writes into history.state. */
 function savedOf(state: unknown): Pick<Located<unknown>, "scroll" | "focus"> {
   const own = typeof state === "object" && state !== null ? (state as Record<string, unknown>) : {};
@@ -167,10 +158,10 @@ function fragmentTarget(hash: string): Element | null {
   return el === null || el.matches(HEADING) ? el : (el.querySelector(HEADING) ?? el);
 }
 
-function stamped(state: unknown, idx: number): Record<string, unknown> {
-  const own = typeof state === "object" && state !== null ? state : {};
-  return { ...own, idx };
-}
+const ownState = (): object => {
+  const own: unknown = history.state;
+  return typeof own === "object" && own !== null ? own : {};
+};
 
 // HTML's image map coordinate: whole CSS pixels, never negative.
 const point = (offset: number): number => Math.max(0, Math.trunc(offset));
@@ -180,8 +171,7 @@ const fragment = (hash: string | undefined): string =>
 
 /**
  * Follows the address until signal aborts: canonicalises it on load and on
- * Back or Forward, numbers each history entry, reads Back and Forward into
- * current, and takes a plain click on a same-origin link to a route as go
+ * Back or Forward, reads Back and Forward into current, and takes a plain click on a same-origin link to a route as go
  * does. Another http(s) link is followed after the same questions. With
  * confirmLeave, <html> carries data-router-links while it runs, for a link
  * guard to leave clicks to the router.
@@ -260,11 +250,8 @@ export function startRouter<R extends { readonly name: string }>(
 
   const root = document.documentElement;
   const restoration = history.scrollRestoration;
-  // The Navigation API names each entry's slot, which a replace keeps, so a
-  // refused Back or Forward returns by key; without it, by the router's numbers.
-  const nav = (globalThis as { readonly navigation?: Navigation }).navigation;
-  let committed = indexOf(history.state) ?? 0;
-  let key = nav?.currentEntry?.key;
+  // An entry's key survives a replace, so a refused Back or Forward returns to it by key.
+  let key = navigation.currentEntry?.key;
   // An already ended router writes nothing, since no abort would undo it.
   if (!lifetime.aborted) {
     // A link guard reading this mark lets a guard's no come before leavePage discards a form.
@@ -272,9 +259,6 @@ export function startRouter<R extends { readonly name: string }>(
       root.setAttribute("data-router-links", "");
     }
     history.scrollRestoration = "manual";
-    if (indexOf(history.state) === null) {
-      history.replaceState(stamped(history.state, committed), "");
-    }
   }
   const current = signal<Located<R>>({
     ...canonicalise(history.state),
@@ -292,10 +276,8 @@ export function startRouter<R extends { readonly name: string }>(
   let settle: ReturnType<typeof setTimeout> | undefined;
   let wrote = -Infinity;
   const remember = () => {
-    const own: unknown = history.state;
-    const kept = typeof own === "object" && own !== null ? own : {};
     history.replaceState(
-      { ...kept, scroll: { x: window.scrollX, y: window.scrollY }, focus: focusedHref() },
+      { ...ownState(), scroll: { x: window.scrollX, y: window.scrollY }, focus: focusedHref() },
       "",
     );
   };
@@ -303,7 +285,7 @@ export function startRouter<R extends { readonly name: string }>(
     settle = undefined;
     wrote = performance.now();
     // WebKit can fire this after a traversal moved the live entry and before its popstate.
-    if (indexOf(history.state) === committed) {
+    if (navigation.currentEntry?.key === key) {
       remember();
     }
   };
@@ -328,29 +310,17 @@ export function startRouter<R extends { readonly name: string }>(
   const move = (to: URL, replace: boolean, parsed: Parsed<R>) => {
     leave();
     turn += 1;
-    let next = committed;
     if (replace) {
-      history.replaceState(
-        { ...stamped(history.state, committed), scroll: null, focus: null },
-        "",
-        to.href,
-      );
+      history.replaceState({ ...ownState(), scroll: null, focus: null }, "", to.href);
     } else {
-      // Code outside the router may have pushed since: number its entry too,
-      // or a refused Back across it travels one entry short.
-      if (indexOf(history.state) === null) {
-        history.replaceState(stamped(history.state, committed + 1), "");
-      }
       remember();
-      next = (indexOf(history.state) ?? committed) + 1;
-      history.pushState({ ...stamped(null, next), from: page() }, "", to.href);
+      history.pushState({ from: page() }, "", to.href);
     }
     // A navigate listener can cancel the write without an error.
     if (location.href !== to.href) {
       return false;
     }
-    committed = next;
-    key = nav?.currentEntry?.key;
+    key = navigation.currentEntry?.key;
     current.value = {
       ...parsed,
       cause: replace ? "replace" : "push",
@@ -432,8 +402,7 @@ export function startRouter<R extends { readonly name: string }>(
 
   const arrive = (state: unknown, cause: Cause) => {
     turn += 1;
-    committed = indexOf(state) ?? committed;
-    key = nav?.currentEntry?.key;
+    key = navigation.currentEntry?.key;
     const parsed = canonicalise(state);
     current.value = {
       ...parsed,
@@ -443,50 +412,23 @@ export function startRouter<R extends { readonly name: string }>(
     };
   };
 
-  // A same-page fragment link makes an entry with null state and fires popstate:
-  // number it as the next one, or a later Back or Forward cannot tell how far it moved.
-  const stampFragment = () => {
-    if (indexOf(history.state) !== null || page() !== routes.href(current.peek().route)) {
-      return false;
-    }
-    history.replaceState(stamped(history.state, committed + 1), "");
-    arrive(history.state, "push");
-    return true;
-  };
-
   // The browser has already moved when popstate fires, so a refusal travels
   // back, and the popstate of that travel landing on the committed entry is swallowed.
   let restoring = false;
   const dialogs = new Set<() => void>();
   const restore = () => {
-    if (nav !== undefined && key !== undefined) {
-      if (nav.currentEntry?.key !== key) {
-        restoring = true;
-        const back = nav.traverseTo(key);
-        Promise.all([back.committed, back.finished]).catch(() => {
-          restoring = false;
-        });
-      }
-      return;
-    }
-    const left = indexOf(history.state);
-    if (left === null) {
-      // An entry pushed outside the router carries no index to travel back by.
-      committed += 1;
-      const { route, hash } = current.peek();
-      history.pushState(stamped(null, committed), "", at(routes.href(route) + hash).href);
-    } else if (left !== committed) {
+    if (key !== undefined && navigation.currentEntry?.key !== key) {
       restoring = true;
-      history.go(committed - left);
+      const back = navigation.traverseTo(key);
+      Promise.all([back.committed, back.finished]).catch(() => {
+        restoring = false;
+      });
     }
   };
 
   // Pops while a question waits are not asked about, so a yes for an entry
   // the reader has since left decides again for the entry it is on.
   const decide = (state: unknown) => {
-    if (stampFragment()) {
-      return;
-    }
     const { route } = routes.parse(location.pathname, location.search);
     if (!asks() || routes.href(route) === routes.href(current.peek().route)) {
       arrive(state, "pop");
@@ -518,32 +460,39 @@ export function startRouter<R extends { readonly name: string }>(
       });
   };
 
+  // currententrychange fires before popstate, so this names how the popped entry was reached.
+  let reached: NavigationType | null = null;
+  navigation.addEventListener(
+    "currententrychange",
+    (event) => {
+      reached = event.navigationType;
+    },
+    { signal: lifetime },
+  );
+
   window.addEventListener(
     "popstate",
     (event) => {
       leave();
-      const home =
-        key === undefined ? indexOf(event.state) === committed : nav?.currentEntry?.key === key;
       if (restoring) {
         restoring = false;
-        if (home) {
+        if (navigation.currentEntry?.key === key) {
           return;
         }
       }
       if (asking) {
         return;
       }
-      // Only a fragment replace fires popstate without leaving the entry's key; WebKit
-      // keeps the entry's state then, whose saved place is the one before the jump.
-      if (home && key !== undefined) {
-        history.replaceState(
-          { ...stamped(history.state, committed), scroll: null, focus: null },
-          "",
-        );
+      // Besides Back and Forward, only the browser's fragment navigation on this page fires
+      // popstate. WebKit keeps a replaced entry's state, whose saved place is from before it.
+      if (reached === "replace") {
+        history.replaceState({ ...ownState(), scroll: null, focus: null }, "");
         arrive(history.state, "replace");
-        return;
+      } else if (reached === "push") {
+        arrive(event.state, "push");
+      } else {
+        decide(event.state);
       }
-      decide(event.state);
     },
     { signal: lifetime },
   );
@@ -684,17 +633,13 @@ export function startRouter<R extends { readonly name: string }>(
     window.scrollTo(0, 0);
   };
 
-  // Back reaches the address the entry was pushed from only while that entry was not
-  // replaced since; the Navigation API shows it, and without it the router assumes so.
+  // Back reaches the address the entry was pushed from only while that entry was not replaced since.
   const backTo = (path: string): boolean => {
     if (fromOf(history.state) !== path) {
       return false;
     }
-    const entry = nav?.currentEntry ?? null;
-    if (nav === undefined || entry === null) {
-      return true;
-    }
-    const before = URL.parse(nav.entries()[entry.index - 1]?.url ?? "");
+    const index = navigation.currentEntry?.index ?? 0;
+    const before = URL.parse(navigation.entries()[index - 1]?.url ?? "");
     return before !== null && before.pathname + before.search === path;
   };
 
