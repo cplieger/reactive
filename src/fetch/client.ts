@@ -1,4 +1,4 @@
-import type { ErrorEnvelope } from "@cplieger/httpwire";
+import { decodeEnvelope, type ErrorEnvelope } from "@cplieger/httpwire";
 
 import { isStoppedRedirect, releaseQuietly } from "./request.js";
 import { API_TIMEOUT_MS, requestSignal } from "./timeout.js";
@@ -212,6 +212,9 @@ export interface Prepared {
   /** Sent with If-None-Match. */
   readonly conditional: boolean;
   readonly answers: ReadonlyMap<number, AnswerShape>;
+  readonly codes: ReadonlySet<string>;
+  readonly noEffect: ReadonlySet<string>;
+  readonly preLookup: ReadonlySet<string>;
 }
 
 type Fields<K extends string> = Partial<Readonly<Record<K, unknown>>>;
@@ -301,7 +304,8 @@ export function prepare(
   if (s === undefined || o === undefined) {
     return undefined;
   }
-  const { method, path, operation, route, setsAccount, ifNoneMatch } = s;
+  const { method, path, operation, route, setsAccount, ifNoneMatch, codes, noEffect, preLookup } =
+    s;
   const answers = ownCopy(s.answers);
   const body: Fields<"kind" | "value" | "type"> | undefined =
     s.body === undefined ? undefined : ownCopy(s.body);
@@ -319,9 +323,9 @@ export function prepare(
     rowHeaders === undefined ||
     (s.body !== undefined && body === undefined) ||
     (s.replay !== undefined && replay === undefined) ||
-    !isStrings(s.codes) ||
-    !isStrings(s.noEffect) ||
-    !isStrings(s.preLookup) ||
+    !isStrings(codes) ||
+    !isStrings(noEffect) ||
+    !isStrings(preLookup) ||
     (setsAccount !== undefined && setsAccount !== true) ||
     (signal !== undefined && !(signal instanceof AbortSignal)) ||
     (timeoutMs !== undefined &&
@@ -454,6 +458,9 @@ export function prepare(
     timeoutMs: typeof timeoutMs === "number" ? timeoutMs : API_TIMEOUT_MS,
     conditional: ifNoneMatch !== undefined,
     answers: shapes,
+    codes: new Set(codes),
+    noEffect: new Set(noEffect),
+    preLookup: new Set(preLookup),
   };
 }
 
@@ -499,7 +506,7 @@ export async function clientRequest<T, E extends string>(
     return noAnswer(source === "caller" ? "cancelled" : (source ?? "network"), true);
   }
   if (!(res instanceof Response)) {
-    return { ok: false, failure: "unexpected", status: 0, headers: new Headers() };
+    return unexpected(0, new Headers());
   }
   const answer = res;
   const release = () => {
@@ -507,7 +514,7 @@ export async function clientRequest<T, E extends string>(
   };
   if (isStoppedRedirect(answer)) {
     release();
-    return { ok: false, failure: "unexpected", status: 0, headers: answer.headers };
+    return unexpected(0, answer.headers);
   }
   // Two fields reach script joined as "a, b", which the pattern refuses.
   const version = answer.headers.get("Wire-Version");
@@ -519,33 +526,48 @@ export async function clientRequest<T, E extends string>(
   const { status, headers } = answer;
   if (!fromApi || (p.write && version !== cfg.wireVersion)) {
     release();
-    return { ok: false, failure: "unexpected", status, headers };
+    return unexpected(status, headers);
   }
   const decodeFailed = { ok: false, failure: "decode", status, headers } as const;
   if (status === 304) {
     release();
     return p.conditional ? { ok: true, status: 304, notModified: true, headers } : decodeFailed;
   }
-  const shape = p.answers.get(status);
+  const readFailed = (): ClientResult<never, never> => {
+    const source = winner();
+    if (source !== undefined) {
+      return noAnswer(source === "caller" ? "cancelled" : "timeout", true);
+    }
+    return { ok: false, failure: "truncated", status, headers, ...retryAfter(headers) };
+  };
   const type = mediaType(headers);
+  if (status >= 400) {
+    if (type !== "application/json") {
+      release();
+      return unexpected(status, headers);
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await answer.arrayBuffer();
+    } catch {
+      return readFailed();
+    }
+    return refusal(cfg, p, status, headers, bytes);
+  }
+  const shape = p.answers.get(status);
   if (
     shape === undefined ||
     (shape.body === "json" && type !== "application/json") ||
     (shape.body === "bytes" && !shape.types.some((t) => t.toLowerCase() === type))
   ) {
     release();
-    // Rule 7's envelope is not read yet: every 4xx or 5xx is rule 8's.
-    return status >= 400 ? { ok: false, failure: "unexpected", status, headers } : decodeFailed;
+    return decodeFailed;
   }
   let body: Blob | ArrayBuffer;
   try {
     body = shape.body === "bytes" ? await answer.blob() : await answer.arrayBuffer();
   } catch {
-    const source = winner();
-    if (source !== undefined) {
-      return noAnswer(source === "caller" ? "cancelled" : "timeout", true);
-    }
-    return { ok: false, failure: "truncated", status, headers };
+    return readFailed();
   }
   try {
     let data: T;
@@ -564,6 +586,71 @@ export async function clientRequest<T, E extends string>(
   } catch {
     return decodeFailed;
   }
+}
+
+/**
+ * Rules 7 and 8: a 4xx or 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its
+ * code, `refused` otherwise; any other body is `unexpected`. `onAuthLost` hears only these codes.
+ */
+function refusal<E extends string>(
+  cfg: Realm,
+  p: Prepared,
+  status: number,
+  headers: Headers,
+  bytes: ArrayBuffer,
+): ClientResult<never, E> {
+  let envelope: ErrorEnvelope | undefined;
+  try {
+    envelope = decodeEnvelope(parseJson(bytes));
+  } catch {
+    envelope = undefined;
+  }
+  if (envelope === undefined) {
+    return unexpected(status, headers);
+  }
+  const { code } = envelope;
+  if (cfg.authLostCodes.has(code)) {
+    callHook("onAuthLost", cfg.onAuthLost, code);
+  }
+  const retry = retryAfter(headers, envelope.retry_after_ms);
+  if (!p.codes.has(code)) {
+    return { ok: false, failure: "refused", status, code, envelope, headers, ...retry };
+  }
+  return {
+    ok: false,
+    failure: "http",
+    status,
+    // The row's union lists the code, and E is that union.
+    code: code as E,
+    noEffect: p.noEffect.has(code),
+    preLookup: p.preLookup.has(code),
+    envelope,
+    headers,
+    ...retry,
+  };
+}
+
+function unexpected(status: number, headers: Headers): ClientResult<never, never> {
+  return { ok: false, failure: "unexpected", status, headers, ...retryAfter(headers) };
+}
+
+/**
+ * The envelope's `retry_after_ms`, else the Retry-After header's delay-seconds or IMF-fixdate (a
+ * past date is 0), else absent.
+ */
+function retryAfter(headers: Headers, envelopeMs?: number): { retryAfterMs?: number } {
+  if (envelopeMs !== undefined) {
+    return { retryAfterMs: envelopeMs };
+  }
+  const v = headers.get("Retry-After") ?? "";
+  if (/^\d+$/.test(v)) {
+    return { retryAfterMs: Math.min(Number(v) * 1000, Number.MAX_SAFE_INTEGER) };
+  }
+  const at = Date.parse(v);
+  // toUTCString writes IMF-fixdate (ECMA-262 Date.prototype.toUTCString), so only that form round-trips.
+  return !Number.isNaN(at) && new Date(at).toUTCString() === v
+    ? { retryAfterMs: Math.max(0, at - Date.now()) }
+    : {};
 }
 
 /** The answer's media type, type and subtype lowercased, parameters dropped. */
