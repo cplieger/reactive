@@ -74,10 +74,10 @@ function click(target: Element, init: MouseEventInit = {}): boolean {
   return taken;
 }
 
-/** Lists the target and point of every click that reaches the window. */
-function clicks(): [EventTarget | undefined, number, number][] {
-  const seen: [EventTarget | undefined, number, number][] = [];
-  window.addEventListener("click", (e) => seen.push([e.composedPath()[0], e.clientX, e.clientY]), {
+/** Lists the target of every click that reaches the window. */
+function clicks(): (EventTarget | undefined)[] {
+  const seen: (EventTarget | undefined)[] = [];
+  window.addEventListener("click", (e) => seen.push(e.composedPath()[0]), {
     signal: lifetime.signal,
   });
   return seen;
@@ -420,7 +420,8 @@ describe("guard on a link the router does not take", () => {
     caught.stop();
 
     expect(first).toHaveBeenCalledTimes(1);
-    expect(followed).toEqual([[a, 0, 0]]);
+    expect(followed).toHaveLength(1);
+    expect(followed[0]).toBe(a);
     expect(address()).toBe("/messages/1");
   });
 
@@ -437,24 +438,24 @@ describe("guard on a link the router does not take", () => {
     caught.stop();
   });
 
-  it("follows a server-side image map's link from the image, at the pressed point", async () => {
+  it.each([
+    ["this origin", "/messages/2", "/messages/2?3,4"],
+    ["another origin", "https://example.com/map", "/map?3,4"],
+  ])("loads a server-side image map's link on %s with the pressed point", async (_, href, to) => {
     const leave = new Asker();
     start("/messages/1", leave.ask);
     const img = document.createElement("img");
     img.isMap = true;
     img.style.cssText = "display: block; width: 40px; height: 40px";
-    link("/messages/2").append(img);
+    link(href).append(img);
     const box = img.getBoundingClientRect();
-    const [x, y] = [Math.round(box.left) + 3, Math.round(box.top) + 4];
+    const caught = catchLoads();
 
-    expect(click(img, { clientX: x, clientY: y })).toBe(true);
-    const followed = clicks();
-    // Firefox follows no dispatched click on an image map, so the follow is checked, not the load.
-    window.addEventListener("click", (e) => e.preventDefault(), { signal: lifetime.signal });
+    expect(click(img, { clientX: box.left + 3.2, clientY: box.top + 4.2 })).toBe(true);
+    expect(leave.asked).toEqual([to]);
     leave.answer(true);
-    await settle();
-
-    expect(followed).toEqual([[img, x, y]]);
+    await vi.waitFor(() => expect(caught.loads).toEqual([`push ${to}`]));
+    caught.stop();
   });
 
   it.each(leaving)("leaves a link to %s to the browser when nothing is left to ask", (_, href) => {

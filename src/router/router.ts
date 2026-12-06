@@ -171,6 +171,9 @@ function stamped(state: unknown, idx: number): Record<string, unknown> {
   return { ...own, idx };
 }
 
+// HTML's image map coordinate: whole CSS pixels, never negative.
+const point = (offset: number): number => Math.max(0, Math.trunc(offset));
+
 const fragment = (hash: string | undefined): string =>
   hash === undefined || hash === "" || hash === "#" ? "" : hash.startsWith("#") ? hash : `#${hash}`;
 
@@ -178,9 +181,9 @@ const fragment = (hash: string | undefined): string =>
  * Follows the address until signal aborts: canonicalises it on load and on
  * Back or Forward, numbers each history entry, reads Back and Forward into
  * current, and takes a plain click on a same-origin link to a route as go
- * does. Another http(s) link is clicked again for the browser to follow after
- * the same questions. With confirmLeave, <html> carries data-router-links
- * while it runs, which tells ui's link guard to leave clicks to the router.
+ * does. Another http(s) link is followed after the same questions. With
+ * confirmLeave, <html> carries data-router-links while it runs, for a link
+ * guard to leave clicks to the router.
  */
 export function startRouter<R extends { readonly name: string }>(
   opts: RouterOptions<R>,
@@ -259,7 +262,7 @@ export function startRouter<R extends { readonly name: string }>(
   let committed = indexOf(history.state) ?? 0;
   // An already ended router writes nothing, since no abort would undo it.
   if (!lifetime.aborted) {
-    // ui's link guard reads this mark, so a guard's no comes before leavePage discards a form.
+    // A link guard reading this mark lets a guard's no come before leavePage discards a form.
     if (confirmLeave !== undefined) {
       root.setAttribute("data-router-links", "");
     }
@@ -543,14 +546,18 @@ export function startRouter<R extends { readonly name: string }>(
       const parsed = own ? routes.parse(url.pathname, url.search) : null;
       // composedPath, not target: target is retargeted to the shadow host at the document.
       const start = event.composedPath()[0];
-      // Only the browser's own following sends a ping and an image map's point.
-      const native =
-        link.hasAttribute("ping") || (start instanceof HTMLImageElement && start.isMap);
+      // HTML's "follow the hyperlink" adds the pressed point to an image map's link.
+      const to =
+        start instanceof HTMLImageElement && start.isMap
+          ? new URL(`${url.href}?${point(event.offsetX)},${point(event.offsetY)}`)
+          : url;
       if (
         parsed !== null &&
         parsed.route.name !== "not-found" &&
         !routes.isDocument(parsed.route) &&
-        !native
+        // Only the browser's own following sends a ping.
+        !link.hasAttribute("ping") &&
+        to === url
       ) {
         event.preventDefault();
         reach(parsed.route, url.hash, false, parsed.dropped).catch(reportError);
@@ -563,27 +570,23 @@ export function startRouter<R extends { readonly name: string }>(
       if (asking) {
         return;
       }
-      allowed(url)
+      allowed(to)
         .then((yes) => {
           if (!yes) {
+            return;
+          }
+          // Firefox follows no dispatched click on an image map, so the router loads it.
+          if (to !== url) {
+            enter(to, false);
             return;
           }
           leave();
           remember();
           approved = ++turn;
-          // Clicked again rather than loaded, so the link's referrer policy, ping and point apply.
+          // Clicked again rather than loaded, so the link's referrer policy and ping apply.
           passing = link;
-          const again = start instanceof Node && start.isConnected ? start : link;
-          again.dispatchEvent(
-            new MouseEvent("click", {
-              bubbles: true,
-              cancelable: true,
-              composed: true,
-              clientX: event.clientX,
-              clientY: event.clientY,
-              screenX: event.screenX,
-              screenY: event.screenY,
-            }),
+          link.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }),
           );
           passing = null;
         })
