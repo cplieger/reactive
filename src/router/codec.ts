@@ -53,6 +53,9 @@ function flag(): Codec<true> {
   };
 }
 
+/** A control character or backslash, which the URL parser strips or reads as "/". */
+const unsafe = /[\p{Cc}\\]/u;
+
 /**
  * A path on this page's origin, such as a sign-in's `next=`. The origin is read
  * from the parsed URL because the URL parser strips tab, LF and CR, which turns
@@ -61,7 +64,7 @@ function flag(): Codec<true> {
 function localPath(): Codec<string> {
   return {
     parse: (v) => {
-      if (!v.startsWith("/")) {
+      if (!v.startsWith("/") || unsafe.test(v)) {
         return undefined;
       }
       try {

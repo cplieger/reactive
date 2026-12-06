@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { codec, defineRoutes, query } from "./index.js";
+import { codec, defineRoutes, query, queryAll } from "./index.js";
 import { grelot, seadex } from "./test-helpers/fixtures.js";
 import type { statuses } from "./test-helpers/fixtures.js";
 
@@ -396,5 +396,151 @@ describe("defineRoutes refuses a table it cannot read", () => {
     ["a route named not-found", { "not-found": { path: "/x" } }],
   ])("%s", (_what, defs) => {
     expect(() => defineRoutes(defs as never)).toThrow(TypeError);
+  });
+});
+
+describe("href stays on the page's origin", () => {
+  it.each([
+    ["//evil.example/x", "/evil.example/x"],
+    ["/\\evil.example/x", "/evil.example/x"],
+    ["/\t/evil.example/x", "/evil.example/x"],
+    ["https://evil.example/x", "/https://evil.example/x"],
+    ["", "/"],
+  ])("writes the not-found path %j as the root-relative %j", (path, out) => {
+    expect(grelot.href({ name: "not-found", path })).toBe(out);
+    expect(new URL(grelot.href({ name: "not-found", path }), "https://app.example").origin).toBe(
+      "https://app.example",
+    );
+  });
+
+  it("keeps a double-slash not-found path as it was read", () => {
+    expect(grelot.parse("//evil.example/x", "").route).toEqual({
+      name: "not-found",
+      path: "//evil.example/x",
+    });
+  });
+
+  it.each(["", ".", ".."])("refuses to write a parameter that formats to %j", (value) => {
+    const routes = defineRoutes({
+      file: { path: "/:dir/:name", params: { dir: codec.text(), name: codec.text() } },
+    });
+    expect(() =>
+      routes.href({ name: "file", params: { dir: value, name: "x" }, query: {} }),
+    ).toThrow(TypeError);
+  });
+
+  it.each([".", ".."])("does not read a %j segment as a parameter", (segment) => {
+    const routes = defineRoutes({ file: { path: "/files/:name", params: { name: codec.text() } } });
+    expect(routes.parse(`/files/${segment}`, "").route.name).toBe("not-found");
+  });
+
+  it.each(["/a/./b", "/a/../b"])("refuses a %j literal in a pattern", (path) => {
+    expect(() => defineRoutes({ a: { path } })).toThrow(TypeError);
+  });
+});
+
+describe("a trailing parameter over several segments", () => {
+  const table = () =>
+    defineRoutes({
+      thread: { path: "/threads/:path*", params: { path: codec.text() } },
+      list: { path: "/threads" },
+      one: { path: "/threads/:id", params: { id: codec.int({ min: 1 }) } },
+      latest: { path: "/threads/latest" },
+    });
+  const thread = (path: string) => ({ name: "thread" as const, params: { path }, query: {} });
+
+  it("reads one or more segments joined by /", () => {
+    const routes = table();
+    expect(routes.parse("/threads/workspace/grelot/sub", "").route).toEqual(
+      thread("workspace/grelot/sub"),
+    );
+    expect(routes.parse("/threads/notes", "").route).toEqual(thread("notes"));
+    expect(routes.parse("/threads", "").route.name).toBe("list");
+  });
+
+  it("escapes each segment alone and round-trips", () => {
+    const routes = table();
+    const route = thread("work space/a%b/ü");
+    const href = routes.href(route);
+    expect(href).toBe("/threads/work%20space/a%25b/%C3%BC");
+    const url = new URL(href, "https://app.example");
+    expect(routes.parse(url.pathname, url.search)).toEqual({ route, dropped: [] });
+  });
+
+  it("ranks below a literal and a parameter in its place", () => {
+    const routes = table();
+    expect(routes.parse("/threads/latest", "").route.name).toBe("latest");
+    expect(routes.parse("/threads/7", "").route.name).toBe("one");
+    expect(routes.parse("/threads/7/x", "").route).toEqual(thread("7/x"));
+  });
+
+  it.each(["/a//b", "/a/./b", "/a/../b", "a/", "/"])(
+    "refuses to write a value with an empty or dot segment, %j",
+    (path) => {
+      expect(() => table().href(thread(path))).toThrow(TypeError);
+    },
+  );
+
+  it("does not read a dot segment", () => {
+    expect(table().parse("/threads/a/../b", "").route.name).toBe("not-found");
+  });
+
+  it("refuses a trailing parameter before the last segment", () => {
+    expect(() =>
+      defineRoutes({ a: { path: "/a/:x*/b", params: { x: codec.text() } } } as never),
+    ).toThrow(TypeError);
+  });
+
+  it("refuses two trailing parameters in the same place", () => {
+    expect(() =>
+      defineRoutes({
+        a: { path: "/a/:x*", params: { x: codec.text() } },
+        b: { path: "/a/:y*", params: { y: codec.int() } },
+      }),
+    ).toThrow(new TypeError("routes a and b answer the same paths"));
+  });
+});
+
+describe("a codec that throws", () => {
+  const throwing = {
+    parse: (v: string): string => {
+      if (v === "boom") {
+        throw new SyntaxError("bad value");
+      }
+      return v;
+    },
+    format: (v: string) => v,
+  };
+  const routes = defineRoutes({
+    item: {
+      path: "/items/:id?",
+      params: { id: throwing },
+      query: { q: query(throwing, "none"), tags: queryAll(throwing) },
+      invalid: "drop",
+    },
+    strict: { path: "/strict/:id", params: { id: throwing } },
+  });
+
+  it("reads as a refused value in a path or query position", () => {
+    expect(routes.parse("/items/boom", "?q=boom&tags=a&tags=boom")).toEqual({
+      route: { name: "item", params: { id: null }, query: { q: "none", tags: ["a"] } },
+      dropped: ["q=boom", "tags=boom", "id boom"],
+    });
+    expect(routes.parse("/strict/boom", "").route.name).toBe("not-found");
+  });
+});
+
+describe("a field named __proto__", () => {
+  it("round-trips as an own value", () => {
+    const routes = defineRoutes({
+      odd: { path: "/odd", query: { ["__proto__"]: query(codec.text()) } },
+    });
+    const { route } = routes.parse("/odd", "?__proto__=a");
+    if (route.name !== "odd") {
+      throw new Error(`parsed ${route.name}`);
+    }
+    expect(Object.getPrototypeOf(route.query)).toBe(Object.prototype);
+    expect(Object.hasOwn(route.query, "__proto__")).toBe(true);
+    expect(routes.href(route)).toBe("/odd?__proto__=a");
   });
 });

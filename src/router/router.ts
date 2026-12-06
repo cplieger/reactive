@@ -1,4 +1,3 @@
-import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import { signal, subscribe } from "../signal/signal.js";
 import type { ReadonlySignal } from "../signal/signal.js";
 import type { Parsed, Routes } from "./routes.js";
@@ -16,22 +15,6 @@ export interface Located<R> extends Parsed<R> {
   /** The address's fragment with its `#`, or "". */
   readonly hash: string;
 }
-
-/** A screen's loaded code, or why it failed and whether a reload is offered. */
-export type Loaded<T> =
-  | { readonly ok: true; readonly value: T }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-      /**
-       * Reloads the page after asking like a move, resolving false when
-       * refused or the router ended; null when the router cannot show that a
-       * newer build is deployed (no build-id meta on either side, the shell
-       * fetch failed, storage blocked) or this address was already reloaded
-       * once in this tab.
-       */
-      readonly reload: (() => Promise<boolean>) | null;
-    };
 
 /** The router startRouter returns, following the address of the routes `R`. */
 export interface Router<R> {
@@ -73,24 +56,14 @@ export interface Router<R> {
     opts: { readonly open: (route: R) => boolean; readonly close: (route: R) => R },
     lifetime: AbortSignal,
   ): void;
-  /**
-   * Runs load, as a screen's lazy import(), and never throws. A failure offers
-   * a reload only when this page's `<meta name="build-id">` differs from the
-   * one in a fresh fetch of its own address, so a deploy that removed the
-   * old chunks is picked up and a load that still fails is not retried.
-   */
-  loadScreen<T>(load: () => Promise<T>): Promise<Loaded<T>>;
 }
 
 /** What startRouter follows and asks. */
 export interface RouterOptions<R> {
   /** The table whose routes the router reads and writes. */
   readonly routes: Routes<R>;
-  /**
-   * Asked last before every move to another page with its address, and with
-   * none before a reload, which leaves whatever the address; ui's leavePage fits.
-   */
-  readonly confirmLeave?: ((to?: URL) => Promise<boolean>) | undefined;
+  /** Asked last before every move to another page, with its address; ui's leavePage fits. */
+  readonly confirmLeave?: ((to: URL) => Promise<boolean>) | undefined;
   /** Ends the router: its listeners go, and go resolves false. */
   readonly signal: AbortSignal;
 }
@@ -168,35 +141,6 @@ function stamped(state: unknown, idx: number): Record<string, unknown> {
   return { ...own, idx };
 }
 
-function buildOf(doc: Document): string | null {
-  const id = doc.querySelector<HTMLMetaElement>('meta[name="build-id"]')?.content ?? "";
-  return id === "" ? null : id;
-}
-
-const RELOADED = "@cplieger/reactive/router:reloaded:";
-
-// Storage the browser blocks throws: read as already reloaded, so no reload can loop.
-function reloadedAt(page: string): boolean {
-  try {
-    return sessionStorage.getItem(RELOADED + page) !== null;
-  } catch {
-    return true;
-  }
-}
-
-function markReloaded(page: string, reloaded: boolean): boolean {
-  try {
-    if (reloaded) {
-      sessionStorage.setItem(RELOADED + page, "1");
-    } else {
-      sessionStorage.removeItem(RELOADED + page);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const fragment = (hash: string | undefined): string =>
   hash === undefined || hash === "" || hash === "#" ? "" : hash.startsWith("#") ? hash : `#${hash}`;
 
@@ -215,13 +159,13 @@ export function startRouter<R extends { readonly name: string }>(
   const { routes, confirmLeave, signal: lifetime } = opts;
   const guards = new Set<(to: URL) => boolean | Promise<boolean>>();
   const asks = () => guards.size > 0 || confirmLeave !== undefined;
-  const allowed = async (to: URL, reloading = false): Promise<boolean> => {
+  const allowed = async (to: URL): Promise<boolean> => {
     for (const ask of [...guards]) {
       if (!(await ask(to))) {
         return false;
       }
     }
-    return confirmLeave === undefined || (reloading ? confirmLeave() : confirmLeave(to));
+    return confirmLeave === undefined || confirmLeave(to);
   };
   const page = () => location.pathname + location.search;
 
@@ -613,47 +557,5 @@ export function startRouter<R extends { readonly name: string }>(
     );
   };
 
-  const newBuild = async (at: string): Promise<boolean> => {
-    const mine = buildOf(document);
-    if (mine === null || reloadedAt(at)) {
-      return false;
-    }
-    try {
-      const shell = await fetch(at, {
-        cache: "no-store",
-        signal: AbortSignal.any([lifetime, AbortSignal.timeout(API_TIMEOUT_MS)]),
-      });
-      const theirs = buildOf(new DOMParser().parseFromString(await shell.text(), "text/html"));
-      return theirs !== null && theirs !== mine;
-    } catch {
-      return false;
-    }
-  };
-
-  const reload = (): Promise<boolean> =>
-    lifetime.aborted
-      ? Promise.resolve(false)
-      : allowed(new URL(location.href), true).then((yes) => {
-          if (!yes || lifetime.aborted || !markReloaded(page(), true)) {
-            return false;
-          }
-          leave();
-          remember();
-          // history.go(0) reloads as location.reload does (HTML, "traverse the history by a delta" with 0).
-          history.go(0);
-          return true;
-        });
-
-  const loadScreen = async <T>(load: () => Promise<T>): Promise<Loaded<T>> => {
-    const at = page();
-    try {
-      const value = await load();
-      markReloaded(at, false);
-      return { ok: true, value };
-    } catch (error: unknown) {
-      return { ok: false, error, reload: (await newBuild(at)) ? reload : null };
-    }
-  };
-
-  return { current, go, guard, shown, bindDialog, loadScreen };
+  return { current, go, guard, shown, bindDialog };
 }

@@ -49,7 +49,8 @@ type Field = QueryField<unknown> | QueryAllField<unknown>;
 
 /**
  * One route: `path` is literal segments and `:name` parameters, the last of
- * which may be optional (`:name?`), each decoded by its `params` codec.
+ * which may be optional (`:name?`) or take one or more segments joined by "/"
+ * (`:name*`), each decoded by its `params` codec.
  * `document` marks a route the browser loads in full. `invalid: "drop"` reads
  * a refused optional parameter as null and names it in `dropped`; by default
  * the path is not-found.
@@ -75,7 +76,13 @@ type Segments<P> = P extends `/${infer S}/${infer Rest}`
   : P extends `/${infer S}`
     ? S
     : never;
-type ParamKey<S> = S extends `:${infer N}?` ? N : S extends `:${infer N}` ? N : never;
+type ParamKey<S> = S extends `:${infer N}?`
+  ? N
+  : S extends `:${infer N}*`
+    ? N
+    : S extends `:${infer N}`
+      ? N
+      : never;
 type OptionalKey<S> = S extends `:${infer N}?` ? N : never;
 
 type ParamsOf<D extends RouteDef> = {
@@ -128,10 +135,11 @@ export interface Routes<R> {
   /** Reads an address; never throws, and a path no route answers, or one with a malformed escape, is not-found. */
   parse(pathname: string, search: string): Parsed<R>;
   /**
-   * The canonical address: parse(href(r)).route deep-equals r while every path
-   * parameter formats to a segment other than "", ".", ".." and the literal a
-   * more specific route has in its place. Throws TypeError for a name the table
-   * does not hold.
+   * The canonical address, a root-relative path that never names another
+   * origin: parse(href(r)).route deep-equals r for a canonical r, unless a path
+   * parameter's value is the literal a more specific route has in its place.
+   * Throws TypeError for a name the table does not hold or a parameter that
+   * writes an empty, "." or ".." segment.
    */
   href(route: R): string;
   /** Whether the table marks the route as a full document load. */
@@ -144,6 +152,7 @@ type Segment =
       readonly kind: "param";
       readonly name: string;
       readonly optional: boolean;
+      readonly rest: boolean;
       readonly codec: AnyCodec;
     };
 
@@ -151,6 +160,7 @@ interface Compiled {
   readonly name: string;
   readonly segments: readonly Segment[];
   readonly required: number;
+  readonly rest: boolean;
   readonly query: readonly (readonly [string, Field])[];
   readonly drop: boolean;
   readonly document: boolean;
@@ -180,19 +190,22 @@ function compile(name: string, def: RouteDef): Compiled {
   const seen = new Set<string>();
   const segments = parts.map((part, i): Segment => {
     if (!part.startsWith(":")) {
-      return { kind: "literal", text: part };
+      return dot(part)
+        ? fail(`path ${def.path} has a "." or ".." segment`)
+        : { kind: "literal", text: part };
     }
     const optional = part.endsWith("?");
-    const key = part.slice(1, optional ? -1 : undefined);
+    const rest = part.endsWith("*");
+    const key = part.slice(1, optional || rest ? -1 : undefined);
     const c = codecs.get(key);
     if (key === "" || seen.has(key) || c === undefined) {
       return fail(`parameter "${key}" is empty, repeated or has no codec`);
     }
-    if (optional && i !== parts.length - 1) {
-      fail(`optional parameter ${key} is not the last segment`);
+    if ((optional || rest) && i !== parts.length - 1) {
+      fail(`parameter ${key} with ? or * is not the last segment`);
     }
     seen.add(key);
-    return { kind: "param", name: key, optional, codec: c };
+    return { kind: "param", name: key, optional, rest, codec: c };
   });
   for (const key of codecs.keys()) {
     if (!seen.has(key)) {
@@ -203,10 +216,23 @@ function compile(name: string, def: RouteDef): Compiled {
     name,
     segments,
     required: segments.filter((s) => s.kind === "literal" || !s.optional).length,
+    rest: segments.some((s) => s.kind === "param" && s.rest),
     query: Object.entries<Field>(def.query ?? {}),
     drop: def.invalid === "drop",
     document: def.document === true,
   };
+}
+
+/** A segment the URL parser folds out of a path, so a parameter never reads or writes one. */
+const dot = (s: string): boolean => s === "." || s === "..";
+
+/** Calls a codec, reading a throw as a refused value. */
+function safely<A, T>(f: (a: A) => T, a: A): T | undefined {
+  try {
+    return f(a);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Splits a pathname into decoded segments, or null when an escape is malformed. */
@@ -247,9 +273,9 @@ function readQuery(
       continue;
     }
     if (isAll(field)) {
-      const v = field.codec.parse(value);
+      const v = safely((x) => field.codec.parse(x), value);
       const members = sets.get(key) ?? new Map<string, unknown>();
-      const s = v === undefined ? undefined : field.codec.format(v);
+      const s = v === undefined ? undefined : safely((x) => field.codec.format(x), v);
       if (s === undefined || members.has(s)) {
         dropped.push(`${key}=${value}`);
         continue;
@@ -257,22 +283,24 @@ function readQuery(
       sets.set(key, members.set(s, v));
       continue;
     }
-    const v = read.has(key) ? undefined : field.codec.parse(value);
+    const v = read.has(key) ? undefined : safely((x) => field.codec.parse(x), value);
     if (v === undefined) {
       dropped.push(`${key}=${value}`);
       continue;
     }
     read.set(key, v);
   }
-  const out: Record<string, unknown> = {};
-  for (const [key, field] of fields) {
-    if (isAll(field)) {
-      out[key] = ordered(sets.get(key) ?? new Map<string, unknown>());
-    } else {
-      out[key] = read.has(key) ? read.get(key) : field.fallback;
-    }
-  }
-  return out;
+  // fromEntries defines own properties, so a key such as __proto__ stays a value.
+  return Object.fromEntries(
+    fields.map(([key, field]) => [
+      key,
+      isAll(field)
+        ? ordered(sets.get(key) ?? new Map<string, unknown>())
+        : read.has(key)
+          ? read.get(key)
+          : field.fallback,
+    ]),
+  );
 }
 
 interface Match {
@@ -281,42 +309,59 @@ interface Match {
 }
 
 function match(r: Compiled, segments: readonly string[]): Match | null {
-  if (segments.length < r.required || segments.length > r.segments.length) {
+  if (segments.length < r.required || (!r.rest && segments.length > r.segments.length)) {
     return null;
   }
-  const params: Record<string, unknown> = {};
+  const params: [string, unknown][] = [];
   const dropped: string[] = [];
   for (const [i, s] of r.segments.entries()) {
-    const value = segments[i];
     if (s.kind === "literal") {
-      if (value !== s.text) {
+      if (segments[i] !== s.text) {
         return null;
       }
       continue;
     }
-    if (value === undefined) {
-      params[s.name] = null;
+    const taken = s.rest ? segments.slice(i) : segments.slice(i, i + 1);
+    if (taken.length === 0) {
+      params.push([s.name, null]);
       continue;
     }
-    const v = s.codec.parse(value);
+    const value = taken.join("/");
+    const v = taken.some(dot) ? undefined : safely((x) => s.codec.parse(x), value);
     if (v !== undefined) {
-      params[s.name] = v;
+      params.push([s.name, v]);
     } else if (s.optional && r.drop) {
-      params[s.name] = null;
+      params.push([s.name, null]);
       dropped.push(`${s.name} ${value}`);
     } else {
       return null;
     }
   }
-  return { params, dropped };
+  return { params: Object.fromEntries(params), dropped };
 }
 
-/** The route's first n segments, a literal as "l<text>" and a parameter as "p". */
+/** The route's first n segments, a literal as "l<text>", a parameter as "p" and a trailing one as "s". */
 const shape = (r: Compiled, n: number): string =>
   r.segments
     .slice(0, n)
-    .map((s) => (s.kind === "literal" ? `l${s.text}` : "p"))
+    .map((s) => (s.kind === "literal" ? `l${s.text}` : s.rest ? "s" : "p"))
     .join("/");
+
+/**
+ * How specific a match is, lower first: one that drops a parameter ranks last;
+ * then, at the first segment where two differ, a literal outranks a parameter,
+ * which outranks a trailing one.
+ */
+const rankOf = (r: Compiled, m: Match, n: number): string =>
+  (m.dropped.length === 0 ? "0" : "1") +
+  r.segments
+    .slice(0, n)
+    .map((s) => (s.kind === "literal" ? "0" : s.rest ? "2" : "1"))
+    .join("");
+
+/** A not-found pathname as root-relative path data: the leading "//" or "/\\" an authority needs is folded to "/". */
+const pathData = (path: string): string =>
+  `/${path.replaceAll(/[\t\n\r]/g, "").replace(/^[/\\]+/, "")}`;
 
 /**
  * Builds a route table; throws TypeError for a pattern it cannot read, a
@@ -346,16 +391,14 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
     if (segments === null) {
       return notFound;
     }
-    // A route that drops a parameter ranks last; then, at the first segment
-    // where two routes differ, a literal outranks a parameter.
-    const ranked = table.flatMap((r) => {
+    let hit: { r: Compiled; m: Match; rank: string } | undefined;
+    for (const r of table) {
       const m = match(r, segments);
-      const kinds = r.segments.slice(0, segments.length).map((s) => (s.kind === "literal" ? 0 : 1));
-      return m === null
-        ? []
-        : [{ r, m, rank: `${m.dropped.length === 0 ? 0 : 1}${kinds.join("")}` }];
-    });
-    const hit = ranked.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0))[0];
+      const rank = m === null ? "" : rankOf(r, m, segments.length);
+      if (m !== null && (hit === undefined || rank < hit.rank)) {
+        hit = { r, m, rank };
+      }
+    }
     if (hit === undefined) {
       return notFound;
     }
@@ -367,7 +410,7 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
 
   const href = (loose: Loose): string => {
     if (loose.name === "not-found") {
-      return (loose as NotFound).path;
+      return pathData((loose as NotFound).path);
     }
     const r = byName.get(loose.name);
     if (r === undefined) {
@@ -384,7 +427,14 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
       if (v === null || v === undefined) {
         break;
       }
-      parts.push(encodeURIComponent(s.codec.format(v as never)));
+      const written = s.codec.format(v as never);
+      const pieces = s.rest ? written.split("/") : [written];
+      if (pieces.some((p) => p === "" || dot(p))) {
+        throw new TypeError(
+          `route ${r.name}: parameter ${s.name} writes an empty, "." or ".." segment`,
+        );
+      }
+      parts.push(...pieces.map(encodeURIComponent));
     }
     const q = new URLSearchParams();
     for (const [key, field] of r.query) {

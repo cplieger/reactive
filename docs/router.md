@@ -2,7 +2,7 @@
 
 This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere, except `codec.localPath`, which needs a page's `location`; `startRouter` needs a browser.
 
-In 2.6.0-dev, `loadScreen` and the codec set may still change.
+In 2.6.0-dev, the codec set may still change.
 
 ## Declaring routes
 
@@ -27,7 +27,7 @@ export const routes = defineRoutes({
 export type Route = Parameters<typeof routes.href>[0];
 ```
 
-- A path is literal segments and `:name` parameters. Only the last parameter may be optional (`:name?`). Each parameter needs exactly one codec in `params`, and a table it cannot read throws `TypeError`.
+- A path is literal segments and `:name` parameters. Only the last parameter may be optional (`:name?`) or trailing (`:name*`). A trailing parameter takes one or more segments, and its codec reads them joined by `/`, so `/threads/:path*` reads `/threads/workspace/grelot/sub` as `workspace/grelot/sub`, and `href` escapes each segment alone. Each parameter needs exactly one codec in `params`, and a table it cannot read throws `TypeError`, as does a `.` or `..` literal.
 - `query(codec)` reads a key as its value or `null`. `query(codec, fallback)` reads an absent or refused key as `fallback`, and `href` leaves a value equal to the fallback out of the address.
 - `queryAll(codec)` reads a repeatable key, such as `?status=new&status=grabbed`, as a list of every value the codec takes, without repeats and ordered by formatted value, and an absent key as `[]`. `href` writes one `key=value` per member and nothing for `[]`.
 - `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. A link to it, and `router.go`, load it in full after the guards say yes.
@@ -37,7 +37,7 @@ The route values are typed from the table: `{ name: "messages", params: { conver
 
 ## Codecs
 
-A codec's `parse` returns `undefined` for a value it refuses, and its `format` writes what `parse` reads back.
+A codec's `parse` returns `undefined` for a value it refuses, and its `format` writes what `parse` reads back. A codec that throws reads as refusing the value.
 
 | Codec | Takes |
 | --- | --- |
@@ -45,7 +45,7 @@ A codec's `parse` returns `undefined` for a value it refuses, and its `format` w
 | `codec.text({ max, pattern })` | a string of at most `max` UTF-16 code units that `pattern` matches. A `g` or `y` flag is ignored |
 | `codec.int({ min, max })` | a safe integer in canonical decimal (`7`, `-3`, never `07` or `+7`), within `min` and `max` inclusive |
 | `codec.flag()` | `"1"` only, so the field reads `true` or `null` |
-| `codec.localPath()` | a path on this page's origin, such as a `next=` value. `//host`, `\\host` and `/\t/host` are refused. Needs a page's `location`: elsewhere it refuses every value |
+| `codec.localPath()` | a path on this page's origin, such as a `next=` value. `//host`, `\\host`, `/\t/host`, a backslash and a control character anywhere are refused. Needs a page's `location`: elsewhere it refuses every value |
 
 An app's own codec is any object with `parse` and `format`, such as one that reads a comma list (`kind=pass,grab`) as a set and formats it in one order.
 
@@ -53,9 +53,9 @@ An app's own codec is any object with `parse` and `format`, such as one that rea
 
 `routes.parse(pathname, search)` returns `{ route, dropped }` and never throws. `dropped` lists what the table did not take: an unknown query key, a repeated key (or a repeated member of a `queryAll` key) and a refused value, as `key=value` or `key`, and a dropped parameter as `name value`. A path with a malformed escape (`%`, `%zz`, cut UTF-8) is not-found.
 
-`routes.href(route)` returns the canonical address, so `parse(href(r)).route` deep-equals `r`, unless a path parameter's value is the literal a more specific route has in its place (below). It throws `TypeError` for a name the table does not hold.
+`routes.href(route)` returns the canonical address, a root-relative path that never names another origin. For a canonical route value, `parse(href(r)).route` deep-equals `r`, unless a path parameter's value is the literal a more specific route has in its place (below). A `queryAll` list is canonical without repeats and in formatted order: `href` writes `status: ["unknown", "grabbed", "unknown"]` as `?status=grabbed&status=unknown`, which reads back as `["grabbed", "unknown"]`. A not-found route's path is written with a leading `//` or `/\` folded to `/`. `href` throws `TypeError` for a name the table does not hold, or for a parameter that writes an empty, `.` or `..` segment, since the browser would drop or fold it; `parse` never reads a `.` or `..` segment as a parameter.
 
-When more than one route matches a path, a route that reads every parameter outranks one that drops one, and then, at the first segment where the two differ, a literal outranks a parameter, whatever order the table declares them in: `/messages/new` beats `/messages/:id`. `defineRoutes` throws `TypeError`, naming both, for two routes with the same literals in the same places and parameters elsewhere, such as `/agents/:name?` beside `/agents`, because neither outranks the other.
+When more than one route matches a path, a route that reads every parameter outranks one that drops one, and then, at the first segment where the two differ, a literal outranks a parameter, which outranks a trailing one, whatever order the table declares them in: `/messages/new` beats `/messages/:id`. `defineRoutes` throws `TypeError`, naming both, for two routes with the same literals in the same places and parameters elsewhere, such as `/agents/:name?` beside `/agents`, because neither outranks the other.
 
 ## Starting the router
 
@@ -115,16 +115,6 @@ router.bindDialog(
 
 The dialog is shown with `showModal()` while `open(current)` holds and closed when it stops, so a deep link, a link and Back all drive it. When the reader closes it, the router goes Back if the router pushed the entry from `close(route)`'s address in this tab, and otherwise replaces the entry with `close(route)`. A refused or failed move shows the dialog again. The router writes no dialog markup.
 
-## Loading a screen's code
-
-`router.loadScreen(() => import("./screens/settings.js"))` resolves `{ ok: true, value }` or `{ ok: false, error, reload }`, and never throws. The current screen stays mounted while the load runs, so its draft is kept.
-
-A failed load offers `reload` only when a newer build is deployed: the router fetches its own address with `cache: "no-store"` and a 30-second timeout, and compares that shell's `<meta name="build-id" content="...">` with its own page's. The server's shell must carry that meta, with an id that changes whenever the bundle does. Wire-Version plays no part, because a deploy that changes only the bundle keeps it.
-
-- `reload()` asks each guard with the current address, then `confirmLeave` with no address, because a reload leaves the page whatever the address: ui's `leavePage` then asks every form with unsaved changes. It reloads the page after saving the reader's place, and resolves `false` when refused or the router ended.
-- Each address is reloaded at most once per tab, recorded in `sessionStorage`. A load that still fails offers `reload: null`, so the app shows a recoverable error. A later success at that address clears the record.
-- With no meta on either side, a failed or timed-out fetch, the router's end or blocked storage, `reload` is `null`.
-
 ## Redirects and event streams
 
 A wire row that redirects or opens an event stream names a URL to open, not a screen. Send it with `location.assign`, or with a link whose route is marked `document: true`. The router never shows such a URL as a route: it asks the guards, then loads it in full.
@@ -133,4 +123,4 @@ A wire row that redirects or opens an event stream names a URL to open, not a sc
 
 - A path prefix for an app served below `/`.
 - Restoring a page from the back-forward cache.
-- A check that a path parameter's value is not empty, `.` or `..`. The router drops an empty segment and the browser folds `.` and `..` out of the path, so `href` does not read back. Give those parameters a codec that refuses them, such as `codec.text` with a `pattern`.
+- Loading a screen's code lazily, and offering a reload when a newer build is deployed. No app has a lazy screen yet.

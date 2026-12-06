@@ -109,6 +109,11 @@ describe("codec.localPath", () => {
       "\\/evil.example/",
       "javascript:alert(1)",
       "//[",
+      "%2F%2Fevil.example/",
+      "/a\\b",
+      "/a\u0000b",
+      "/a\u001fb",
+      "/a\u007fb",
     ]) {
       expect(c.parse(v), JSON.stringify(v)).toBeUndefined();
     }
