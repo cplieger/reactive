@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 
 import { startRouter } from "./index.js";
 import type { Router } from "./index.js";
@@ -60,6 +61,30 @@ async function closeByReader(dialog: HTMLDialogElement): Promise<void> {
   const fired = new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
   dialog.close();
   await fired;
+}
+
+/**
+ * A stand-in for ui's dialog guard: in the document's capture phase it holds
+ * a cancel and closes the dialog once leavePage says yes, unless the dialog is
+ * a route's.
+ */
+function uiDialogGuard(leavePage: () => Promise<boolean>): void {
+  document.addEventListener(
+    "cancel",
+    (e) => {
+      const d = e.target;
+      if (!(d instanceof HTMLDialogElement) || d.hasAttribute("data-router-dialog")) {
+        return;
+      }
+      e.preventDefault();
+      void leavePage().then((yes) => {
+        if (yes) {
+          d.close();
+        }
+      });
+    },
+    { capture: true, signal: lifetime.signal },
+  );
 }
 
 const testPage = location.href;
@@ -348,5 +373,108 @@ describe("bindDialog", () => {
 
     expect(address()).toBe("/statistics?problems=refused");
     expect(same()).toBe(true);
+  });
+});
+
+describe("bindDialog and the reader's close request", () => {
+  it("marks the dialog while it is bound, and only then", () => {
+    const binding = new AbortController();
+    bind(start("/statistics"), binding.signal);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(true);
+
+    binding.abort();
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
+  });
+
+  it("keeps a dialog's draft that confirmLeave would discard when a guard refuses Escape", async () => {
+    let draft = "edited";
+    const leavePage = () => {
+      draft = "";
+      return Promise.resolve(true);
+    };
+    uiDialogGuard(leavePage);
+    const router = start("/statistics?problems=push", leavePage);
+    router.guard(() => false, lifetime.signal);
+    bind(router);
+    dialog.append(document.createElement("input"));
+    dialog.querySelector("input")?.focus();
+
+    await userEvent.keyboard("{Escape}");
+    await settle();
+
+    expect(draft).toBe("edited");
+    expect(dialog.open).toBe(true);
+    expect(address()).toBe("/statistics?problems=push");
+  });
+
+  it("holds the dialog open while Escape's move is asked about, and closes it on a yes", async () => {
+    const leave = new Asker();
+    const router = start("/statistics?problems=push", leave.ask);
+    bind(router);
+
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    expect(leave.asked).toEqual(["/statistics"]);
+    expect(dialog.open).toBe(true);
+
+    leave.answer(true);
+    await settle();
+    expect(address()).toBe("/statistics");
+    expect(dialog.open).toBe(false);
+  });
+
+  it("holds a press outside a closedby=any dialog while it asks, and a no keeps it open", async () => {
+    const leave = new Asker();
+    const router = start("/statistics?problems=push", leave.ask);
+    dialog.setAttribute("closedby", "any");
+    bind(router);
+
+    await userEvent.click(document.body, { position: { x: 2, y: 2 }, force: true });
+    await settle();
+    expect(leave.asked).toEqual(["/statistics"]);
+    expect(dialog.open).toBe(true);
+
+    leave.answer(false);
+    await settle();
+    expect(address()).toBe("/statistics?problems=push");
+    expect(dialog.open).toBe(true);
+  });
+
+  it("holds a close command while it asks, and a no keeps it open", async () => {
+    const leave = new Asker();
+    const router = start("/statistics?problems=push", leave.ask);
+    dialog.id = "problems";
+    const button = document.createElement("button");
+    button.setAttribute("commandfor", "problems");
+    button.setAttribute("command", "close");
+    button.textContent = "Close";
+    dialog.append(button);
+    bind(router);
+
+    await userEvent.click(button);
+    await settle();
+    expect(leave.asked).toEqual(["/statistics"]);
+    expect(dialog.open).toBe(true);
+
+    leave.answer(false);
+    await settle();
+    expect(address()).toBe("/statistics?problems=push");
+    expect(dialog.open).toBe(true);
+  });
+
+  it("leaves a close request another listener held to it", async () => {
+    const leave = new Asker();
+    const router = start("/statistics?problems=push", leave.ask);
+    document.addEventListener("cancel", (e) => e.preventDefault(), {
+      capture: true,
+      signal: lifetime.signal,
+    });
+    bind(router);
+
+    await userEvent.keyboard("{Escape}");
+    await settle();
+
+    expect(leave.asked).toEqual([]);
+    expect(dialog.open).toBe(true);
   });
 });

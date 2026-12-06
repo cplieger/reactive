@@ -53,10 +53,11 @@ export interface Router<R> {
   shown(opts: { readonly root: Element; readonly title: string; readonly inPlace?: boolean }): void;
   /**
    * Makes dialog a route, until lifetime aborts: it is shown as a modal while
-   * open(current) holds and closed when that stops. When the reader closes it,
-   * the router goes Back if the entry was pushed from close(route)'s address,
-   * and otherwise replaces the entry with close(route); a refused or failed
-   * move shows it again.
+   * open(current) holds and closed when that stops, and carries
+   * data-router-dialog. The reader's close request is held while the router
+   * asks, and a close is followed: Back if the entry was pushed from
+   * close(route)'s address, else a replace with close(route). A refused or
+   * failed move leaves it open, or shows it again.
    */
   bindDialog(
     dialog: HTMLDialogElement,
@@ -702,7 +703,10 @@ export function startRouter<R extends { readonly name: string }>(
     if (bound.aborted) {
       return;
     }
+    // The reader's close is being decided: a move, or its refusal, ends it through sync.
+    let closing = false;
     const sync = () => {
+      closing = false;
       const wanted = open(current.peek().route);
       if (wanted && !dialog.open) {
         dialog.showModal();
@@ -712,36 +716,63 @@ export function startRouter<R extends { readonly name: string }>(
     };
     dialogs.add(sync);
     const stop = subscribe(current, sync);
+    dialog.setAttribute("data-router-dialog", "");
     bound.addEventListener(
       "abort",
       () => {
         stop();
         dialogs.delete(sync);
+        dialog.removeAttribute("data-router-dialog");
       },
       { once: true },
     );
+    // The move asks the guards and confirmLeave, and closes the dialog through sync on a yes.
+    const leaveRoute = () => {
+      closing = true;
+      const to = close(current.peek().route);
+      if (backTo(routes.href(to))) {
+        history.back();
+        return;
+      }
+      void go(to, { replace: true })
+        .catch((error: unknown) => {
+          reportError(error);
+        })
+        .then(() => {
+          if (!bound.aborted) {
+            sync();
+          }
+        });
+    };
+    // Escape, light dismiss and a close command are held while the dialog is open, so a
+    // refusal leaves it and its form as they were. A request another listener took is its own.
+    const request = (event: Event) => {
+      if (event.defaultPrevented || !dialog.open || !open(current.peek().route)) {
+        return;
+      }
+      event.preventDefault();
+      if (!closing) {
+        leaveRoute();
+      }
+    };
+    dialog.addEventListener("cancel", request, { signal: bound });
+    dialog.addEventListener(
+      "command",
+      (event) => {
+        if ((event as Event & { readonly command?: string }).command === "close") {
+          request(event);
+        }
+      },
+      { signal: bound },
+    );
+    // A close nothing could hold moves the same way: a form's submit, dialog.close(), and a
+    // second Escape with no user activation between, whose cancel HTML makes uncancelable.
     dialog.addEventListener(
       "close",
       () => {
-        const { route } = current.peek();
-        if (dialog.open || !open(route)) {
-          return;
+        if (!dialog.open && open(current.peek().route) && !closing) {
+          leaveRoute();
         }
-        const to = close(route);
-        if (backTo(routes.href(to))) {
-          history.back();
-          return;
-        }
-        void go(to, { replace: true })
-          .catch((error: unknown) => {
-            reportError(error);
-            return false;
-          })
-          .then((yes) => {
-            if (!yes && !bound.aborted) {
-              sync();
-            }
-          });
       },
       { signal: bound },
     );
