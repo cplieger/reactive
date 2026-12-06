@@ -230,8 +230,8 @@ function isStrings(v: unknown): v is readonly string[] {
   return Array.isArray(v) && v.every((s) => typeof s === "string");
 }
 
-/** `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
-function sfString(s: string): string | undefined {
+/** @internal `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
+export function sfString(s: string): string | undefined {
   return /^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : undefined;
 }
 

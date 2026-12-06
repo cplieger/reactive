@@ -125,9 +125,9 @@ switch (outcome.status) {
 
 ## Idempotency keys
 
-`idempotencyKey: true` generates a key once per dispatch, and every retry of that dispatch reuses it. A function returns the key from the arguments. `run()` reads it as `ctx.idempotencyKey`.
+`idempotencyKey: true` generates a key once per dispatch, a random UUIDv4, and every retry of that dispatch reuses it. A function returns the key from the arguments. `run()` reads it as `ctx.idempotencyKey`.
 
-- `apiAction` sends it in the `Idempotency-Key` header, exported as `IDEMPOTENCY_HEADER`.
+- `apiAction` sends it in the `Idempotency-Key` header, exported as `IDEMPOTENCY_HEADER`, as an RFC 9651 String: `"<key>"`. A key holding a character outside printable ASCII fails the dispatch with code `invalid`, and nothing is sent.
 - `transportAction` adds it to the command as `idempotency_key`, exported as `IDEMPOTENCY_COMMAND_FIELD`.
 
 Import the two constants in a custom `run()` instead of copying the strings.

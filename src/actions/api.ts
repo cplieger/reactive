@@ -4,6 +4,7 @@
 
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
+import { sfString } from "../fetch/client.js";
 import { jsonPayload, ownField } from "../fetch/request.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
@@ -189,7 +190,11 @@ async function executeRequest<T>(
     headers.set("Content-Type", JSON_CT);
   }
   if (ctx?.idempotencyKey !== undefined) {
-    headers.set(IDEMPOTENCY_HEADER, ctx.idempotencyKey);
+    const key = sfString(ctx.idempotencyKey);
+    if (key === undefined) {
+      throw new ActionError("idempotency key is not printable ASCII", { code: "invalid" });
+    }
+    headers.set(IDEMPOTENCY_HEADER, key);
   }
   if (specHeaders !== undefined) {
     for (const [k, v] of Object.entries(specHeaders)) {

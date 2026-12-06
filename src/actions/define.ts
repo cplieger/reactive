@@ -1,3 +1,5 @@
+import { newIdempotencyKey } from "../fetch/action.js";
+
 import { notifyError, notifySuccess } from "./notifier.js";
 import { toActionError } from "./error.js";
 import { record } from "./registry.js";
@@ -43,17 +45,6 @@ function nextInstanceID(name: string): string {
 
 /** Header name used by apiAction when an idempotency key is generated. */
 export const IDEMPOTENCY_HEADER = "Idempotency-Key";
-
-function generateIdempotencyKey(): string {
-  const ts = Date.now().toString(36);
-  const buf = new Uint8Array(10);
-  crypto.getRandomValues(buf);
-  let rnd = "";
-  for (const b of buf) {
-    rnd += b.toString(36).padStart(2, "0");
-  }
-  return `${ts}-${rnd.slice(0, 14)}`;
-}
 
 const scopeChains = new Map<string, Promise<unknown>>();
 
@@ -541,7 +532,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       typeof def.idempotencyKey === "function"
         ? def.idempotencyKey(args)
         : def.idempotencyKey === true
-          ? generateIdempotencyKey()
+          ? newIdempotencyKey()
           : null;
     const ctx: ActionContext =
       idemKey !== null ? { instanceID: id, idempotencyKey: idemKey } : { instanceID: id };

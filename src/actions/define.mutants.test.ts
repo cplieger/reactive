@@ -79,7 +79,7 @@ describe("dispatch instance identity", () => {
     expect(seq[1]).toBe((seq[0] ?? 0) + 1);
   });
 
-  it("generates an idempotency key of a base36 timestamp plus a 14-character random suffix", async () => {
+  it("generates an idempotency key that is a canonical lowercase UUIDv4", async () => {
     const keys: string[] = [];
     const action = defineAction<void, string>({
       name: "identity.idempotency",
@@ -93,7 +93,9 @@ describe("dispatch instance identity", () => {
 
     await action.dispatch();
 
-    expect(keys[0]).toMatch(/^[0-9a-z]+-[0-9a-z]{14}$/);
+    expect(keys[0]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
   });
 });
 

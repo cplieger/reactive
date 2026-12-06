@@ -1,0 +1,119 @@
+import type { ClientResult } from "./client.js";
+
+/**
+ * What a Keyed write's answers settle about its effect: `done` it ran, `notRun` it did not and a
+ * same-key resend cannot change that, `mayHaveRun` only the server's record of the key knows.
+ */
+export type KeyedOutcome = "done" | "notRun" | "mayHaveRun";
+
+/** One persisted intent of a Keyed row: one key, every send of it a person's. */
+export interface KeyedAction {
+  readonly key: string;
+  /** What the answered sends settled so far; `undefined` before any copy may have been sent. */
+  readonly outcome: KeyedOutcome | undefined;
+  /**
+   * Whether `send` would send: nothing in flight, and either no copy sent yet or the outcome
+   * `mayHaveRun` within `windowMs` of the first send, where the server replays rather than runs.
+   */
+  canSend(): boolean;
+  /**
+   * Call `request` with the key and answer its result, or `invalid` with nothing sent when
+   * {@link canSend} is false. A result that sent nothing (`invalid`, `sent: false`) changes no
+   * state; a throw from `request` is rethrown and counts as `mayHaveRun`.
+   */
+  send<R extends ClientResult<unknown, string>>(
+    request: (key: string) => Promise<R>,
+  ): Promise<R | ClientResult<never, never>>;
+}
+
+/** Codes whose `http` result leaves the effect unknown: the key's state, or a handler that may still commit. */
+const MAY_HAVE_RUN_CODES = new Set([
+  "internal_error",
+  "timeout",
+  "outcome_unknown",
+  "store_unavailable",
+  "idempotency_in_flight",
+  "idempotency_key_reused",
+  "idempotency_credential_changed",
+]);
+
+const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
+
+/** A random UUIDv4, canonical lowercase; `crypto.getRandomValues` works outside a secure context. */
+export function newIdempotencyKey(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
+  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** What one result settles, or `undefined` when nothing was sent. */
+function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
+  if (r.ok) {
+    return "done";
+  }
+  switch (r.failure) {
+    case "invalid":
+      return undefined;
+    case "network":
+    case "timeout":
+    case "cancelled":
+      return r.sent ? "mayHaveRun" : undefined;
+    case "http":
+      if (MAY_HAVE_RUN_CODES.has(r.code) || r.preLookup) {
+        return "mayHaveRun";
+      }
+      return r.noEffect ? "notRun" : "done";
+    case "refused":
+    case "unexpected":
+    case "decode":
+    case "truncated":
+      return "mayHaveRun";
+  }
+}
+
+/**
+ * Start one intent of a Keyed row whose spec has `replay.windowMs` of `windowMs`; a changed
+ * request is a new intent. Throws a `TypeError` unless `windowMs` is a positive safe integer.
+ */
+export function keyedAction(windowMs: number): KeyedAction {
+  if (!Number.isSafeInteger(windowMs) || windowMs <= 0) {
+    throw new TypeError("keyedAction: windowMs must be a positive safe integer");
+  }
+  const key = newIdempotencyKey();
+  let outcome: KeyedOutcome | undefined;
+  let firstSentAt: number | undefined;
+  let inFlight = false;
+  const canSend = (): boolean =>
+    !inFlight &&
+    (firstSentAt === undefined ||
+      (outcome === "mayHaveRun" && Date.now() - firstSentAt < windowMs));
+  return {
+    key,
+    get outcome() {
+      return outcome;
+    },
+    canSend,
+    async send(request) {
+      if (!canSend()) {
+        return INVALID;
+      }
+      inFlight = true;
+      const at = Date.now();
+      let now: KeyedOutcome | undefined = "mayHaveRun";
+      try {
+        const result = await request(key);
+        now = settled(result);
+        return result;
+      } finally {
+        // A throwing `request` may have sent a copy first.
+        if (now !== undefined) {
+          outcome = now;
+          firstSentAt ??= at;
+        }
+        inFlight = false;
+      }
+    },
+  };
+}

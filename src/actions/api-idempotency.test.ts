@@ -38,8 +38,10 @@ describe("apiAction — idempotency key", () => {
     await action.dispatch({ id: "abc" });
     const [, opts] = mockFetch.mock.calls[0]!;
     const idemKey = (opts.headers as Headers).get(IDEMPOTENCY_HEADER);
-    expect(idemKey).toEqual(expect.any(String));
-    expect((idemKey ?? "").length).toBeGreaterThan(5);
+    // RFC 9651 String around a canonical UUIDv4, the form httpwire accepts.
+    expect(idemKey).toMatch(
+      /^"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/,
+    );
   });
 
   it("does NOT send Idempotency-Key when not configured", async () => {
@@ -64,7 +66,35 @@ describe("apiAction — idempotency key", () => {
     });
     await action.dispatch({ id: "xyz" });
     const [, opts] = mockFetch.mock.calls[0]!;
-    expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).toBe("custom-xyz");
+    expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).toBe('"custom-xyz"');
+  });
+
+  it("escapes a function key's quote and backslash as an RFC 9651 String", async () => {
+    mockFetch.mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
+    const action = apiAction<undefined>({
+      name: "test.idem_escape",
+      request: () => ({ method: "POST", path: "/api/x", body: {} }),
+      idempotencyKey: () => 'a"b\\c',
+      error: "Failed",
+    });
+    await action.dispatch(undefined);
+    const [, opts] = mockFetch.mock.calls[0]!;
+    expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).toBe('"a\\"b\\\\c"');
+  });
+
+  it("fails a key outside printable ASCII as invalid, sending nothing", async () => {
+    const action = apiAction<undefined>({
+      name: "test.idem_nonascii",
+      request: () => ({ method: "POST", path: "/api/x", body: {} }),
+      idempotencyKey: () => "clé",
+      error: false,
+    });
+    const handle = action.dispatch(undefined);
+    await expect(handle.outcome).resolves.toMatchObject({
+      status: "error",
+      error: { code: "invalid" },
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 
