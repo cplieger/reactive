@@ -803,6 +803,37 @@ describe("guard on Back and Forward", () => {
     expect(router.current.value.route).toEqual(messages(1));
   });
 
+  it("publishes nothing for a popstate a script dispatches without a move, so a waiting go still moves", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const shown = router.current.value;
+
+    const moved = router.go(messages(2));
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await settle();
+    expect(router.current.value).toBe(shown);
+    leave.answer(true);
+
+    await expect(moved).resolves.toBe(true);
+    expect(address()).toBe("/messages/2");
+  });
+
+  it("writes the committed address back when a popstate a script dispatches after replacing the entry is refused", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const first = markEntry();
+    history.replaceState(history.state, "", "/messages/9");
+
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(leave.asked).toEqual(["/messages/9"]);
+    leave.answer(false);
+    await settle();
+
+    expect(address()).toBe("/messages/1");
+    expect(first()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(1));
+  });
+
   it("counts a fragment the browser replaced as the same entry, so a refused Back returns to it", async () => {
     const leave = new Asker();
     const { router } = await twoEntries(leave);

@@ -416,6 +416,7 @@ export function startRouter<R extends { readonly name: string }>(
   // back, and the popstate of that travel landing on the committed entry is swallowed.
   let restoring = false;
   const dialogs = new Set<() => void>();
+  const shownAt = () => routes.href(current.peek().route) + current.peek().hash;
   const restore = () => {
     if (key !== undefined && navigation.currentEntry?.key !== key) {
       restoring = true;
@@ -423,6 +424,9 @@ export function startRouter<R extends { readonly name: string }>(
       Promise.all([back.committed, back.finished]).catch(() => {
         restoring = false;
       });
+    } else if (page() + location.hash !== shownAt()) {
+      // A script replaced the committed entry's address, which keeps its key.
+      history.replaceState(history.state, "", at(shownAt()).href);
     }
   };
 
@@ -475,7 +479,6 @@ export function startRouter<R extends { readonly name: string }>(
     (event) => {
       // A popstate a script dispatches has no currententrychange of its own, so reached is stale.
       const how = event.isTrusted ? reached : null;
-      reached = null;
       leave();
       if (restoring) {
         restoring = false;
@@ -484,6 +487,14 @@ export function startRouter<R extends { readonly name: string }>(
         }
       }
       if (asking) {
+        return;
+      }
+      // A script's popstate that moved nothing leaves the shown screen, its place and a waiting go alone.
+      if (
+        !event.isTrusted &&
+        navigation.currentEntry?.key === key &&
+        page() + location.hash === shownAt()
+      ) {
         return;
       }
       // Besides Back and Forward, only the browser's fragment navigation on this page fires
