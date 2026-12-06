@@ -84,11 +84,14 @@ describe("apiAction — idempotency key", () => {
   });
 
   it.each([
-    ["a minted key", true],
-    ["a key function's key", () => "k-1"],
+    ["a minted key", false],
+    ["a key function's key", true],
   ] as const)(
     "resends %s unchanged when the error notification's retry is clicked",
-    async (_name, idempotencyKey) => {
+    async (_name, fromFunction) => {
+      let n = 0;
+      // A new key per call, so the retry must carry the failed dispatch's key to send `k-1` again.
+      const idempotencyKey = fromFunction ? () => `k-${String(++n)}` : true;
       vi.mocked(notifyError).mockClear();
       mockFetch
         .mockRejectedValueOnce(new TypeError("connection reset"))
@@ -112,6 +115,9 @@ describe("apiAction — idempotency key", () => {
       );
       expect(keys[0]).not.toBeNull();
       expect(keys[1]).toBe(keys[0]);
+      if (fromFunction) {
+        expect(keys[0]).toBe('"k-1"');
+      }
     },
   );
 

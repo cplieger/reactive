@@ -369,8 +369,9 @@ export function prepare(
     return undefined;
   }
 
-  // A row path only: a scheme or an authority, `\` read as `/`, is a URL.
-  if (!/^\/(?![/\\])/.test(path)) {
+  // A row path only: a scheme or an authority, `\` read as `/`, is a URL, and URL parsing
+  // drops a tab or a newline, so `/\t/host` would be one too.
+  if (!/^\/(?![/\\])[^\t\n\r]*$/.test(path)) {
     return undefined;
   }
   const page = (globalThis as { location?: Location }).location;

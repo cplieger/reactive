@@ -106,7 +106,18 @@ describe("keyedAction settles", () => {
     const action = keyedAction(WINDOW);
     await action.send(() => Promise.resolve(result));
     expect(action.outcome).toBeUndefined();
+    expect(action.firstSentAt).toBeUndefined();
     expect(action.canSend()).toBe(true);
+  });
+
+  it.each(NOTHING_SENT)("nothing on %s after a copy may have run", async (_name, result) => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
+    now.mockReturnValue(1_000_100);
+    await action.send(() => Promise.resolve(result));
+    expect(action.outcome).toBe("mayHaveRun");
+    expect(action.firstSentAt).toBe(1_000_000);
   });
 
   it("a throwing request as mayHaveRun, rethrowing it", async () => {
@@ -223,6 +234,26 @@ describe("keyedAction restored", () => {
     await restored.send((key) => (seen.push(key), Promise.resolve(OK)));
     expect(seen).toEqual([first.key]);
     expect(restored.outcome).toBe("done");
+  });
+
+  it("from what the intent exposes while its first copy is in flight", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const first = keyedAction(WINDOW);
+    let saved: unknown;
+    const pending = first.send(() => {
+      expect(first.outcome).toBe("mayHaveRun");
+      expect(first.canSend()).toBe(false);
+      saved = JSON.parse(JSON.stringify({ key: first.key, firstSentAt: first.firstSentAt }));
+      return new Promise<never>(() => {});
+    });
+    expect(saved).toEqual({ key: first.key, firstSentAt: 1_000_000 });
+    const restored = keyedAction(WINDOW, saved as { key: string; firstSentAt: number });
+    expect(restored.canSend()).toBe(true);
+    const seen: string[] = [];
+    await restored.send((key) => (seen.push(key), Promise.resolve(OK)));
+    expect(seen).toEqual([first.key]);
+    expect(restored.outcome).toBe("done");
+    void pending;
   });
 
   it("past the saved window as not sendable", async () => {

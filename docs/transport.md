@@ -2,7 +2,7 @@
 
 This page covers `clientRequest`, `configureClient` and `keyedAction` from `@cplieger/reactive/fetch`, for a developer whose front end calls a Go API built on [httpwire](https://github.com/cplieger/go/tree/dev/httpwire). A typed client that [wiregen](https://github.com/cplieger/go/blob/dev/wiregen/docs/http-client.md) generates calls `clientRequest` for every operation, and you can also write a request's spec by hand. `createFetch` stays the way to call any other JSON API.
 
-This part of the library is new in 2.6 and follows a contract that is still settling. [What may still change](#what-may-still-change) lists the parts that can move before 2.6.0.
+This part of the library is new in 2.5.0-dev and follows a contract that is still settling. [What may still change](#what-may-still-change) lists the parts that can move before 2.5.0.
 
 ## Setting up
 
@@ -113,7 +113,7 @@ On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and 
 
 A request answers `invalid`, with nothing sent, when:
 
-- the path does not start with a single `/`, as a URL or a scheme-relative path does, or does not match `route` once resolved. A HEAD request matches its GET route
+- the path does not start with a single `/`, as a URL or a scheme-relative path does, holds a tab or a newline, or does not match `route` once resolved. A HEAD request matches its GET route
 - the method is unknown, a GET or HEAD request has a body, the JSON body cannot be serialized, or an upload body is not a `Blob` with a type
 - a header name or value is refused, a header is named twice, or it is one the library sets
 - `ifNoneMatch` is on another method than GET, or an answer status is outside 2xx
@@ -134,12 +134,12 @@ if (intent.outcome === "mayHaveRun" && intent.canSend()) offerResend();
 ```
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
-- `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It stays `undefined` until a copy may have been sent.
+- `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
 - `canSend()` is true when nothing is in flight and either nothing was sent yet, or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window the server no longer replays, so a resend could run the write twice.
-- `firstSentAt` is the `Date.now()` of the first copy that may have been sent, `undefined` before it.
+- `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
-An intent that outlives the page, such as a draft kept across reloads, saves `key` and `firstSentAt` once `outcome` is `mayHaveRun`. `keyedAction(windowMs, saved)` restores it as `mayHaveRun`, so the person's resend carries the same key and `canSend()` still ends at the saved window. A saved key that is not 22 to 255 letters, digits, `-` and `_`, or a `firstSentAt` that is not a finite number, throws a `TypeError`.
+An intent that outlives the page, such as a draft kept across reloads, saves `key` and `firstSentAt` as soon as `firstSentAt` is set. `send` sets it before it calls your callback, so a reload during the send still restores the same key. `keyedAction(windowMs, saved)` restores it as `mayHaveRun`, so the person's resend carries the same key and `canSend()` still ends at the saved window. A saved key that is not 22 to 255 letters, digits, `-` and `_`, or a `firstSentAt` that is not a finite number, throws a `TypeError`.
 
 ```typescript
 localStorage.setItem("draft-intent", JSON.stringify({ key: intent.key, firstSentAt: intent.firstSentAt }));
@@ -161,7 +161,7 @@ Another `http` result is `notRun` when `noEffect` lists its code, and `done` oth
 
 ## The account
 
-A write that must run only as the account its screen shows passes `expect`, the account hint the page last received. Every answer names its account in the `Account-Hint` header as an RFC 9651 String. `accountHintOf(res.headers)` reads it unquoted, the form `expect` takes, and gives `undefined` when the header is absent or malformed. Passing the raw header quotes it twice, and the server refuses every write.
+A write that must run only as the account its screen shows passes `expect`, the account hint the page last received. Most answers name their account in the `Account-Hint` header as an RFC 9651 String (a Cacheable row's cached answers do not). `accountHintOf(res.headers)` reads it unquoted, the form `expect` takes, and gives `undefined` when the header is absent or malformed. Passing the raw header quotes it twice, and the server refuses every write.
 
 ```typescript
 import { accountHintOf } from "@cplieger/reactive/fetch";
@@ -173,7 +173,7 @@ The server refuses a write with `account_mismatch` when another account is signe
 
 ## What may still change
 
-The 2.6 dev releases follow httpwire's client contract while it settles. These parts can change before 2.6.0:
+The 2.5.0-dev releases follow httpwire's client contract while it settles. These parts can change before 2.5.0:
 
 - the `EndpointSpec` fields `route`, `setsAccount`, `preLookup` and `replay`, until wiregen generates them
 - the result arms and fields beyond `ok`, `http`, `unexpected`, `decode` and the no-answer arms: `refused`, `truncated`, `sent`, `noEffect`, `preLookup` and `retryAfterMs`

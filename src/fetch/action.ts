@@ -6,7 +6,7 @@ import { KEY, type ClientResult } from "./client.js";
  */
 export type KeyedOutcome = "done" | "notRun" | "mayHaveRun";
 
-/** What an app saves of a `mayHaveRun` intent to restore it after a reload. */
+/** What an app saves of a `mayHaveRun` intent, in flight or settled, to restore it on reload. */
 export interface KeyedSaved {
   readonly key: string;
   readonly firstSentAt: number;
@@ -15,9 +15,9 @@ export interface KeyedSaved {
 /** One persisted intent of a Keyed row: one key, every send of it a person's. */
 export interface KeyedAction {
   readonly key: string;
-  /** What the answered sends settled so far; `undefined` before any copy may have been sent. */
+  /** What the sends settled so far, `mayHaveRun` while one is in flight; `undefined` before any. */
   readonly outcome: KeyedOutcome | undefined;
-  /** The `Date.now()` of the first copy that may have been sent, `undefined` before it. */
+  /** The `Date.now()` at which the first copy that may have been sent was started. */
   readonly firstSentAt: number | undefined;
   /**
    * Whether `send` would send: nothing in flight, and either no copy sent yet or the outcome
@@ -26,8 +26,9 @@ export interface KeyedAction {
   canSend(): boolean;
   /**
    * Call `request` with the key and answer its result, or `invalid` with nothing sent when
-   * {@link canSend} is false. A result that sent nothing (`invalid`, `sent: false`) changes no
-   * state; a throw from `request` is rethrown and counts as `mayHaveRun`.
+   * {@link canSend} is false. `outcome` and `firstSentAt` are set before `request` is called, so
+   * they can be saved during the send; a result that sent nothing (`invalid`, `sent: false`) puts
+   * them back. A throw from `request` is rethrown and counts as `mayHaveRun`.
    */
   send<R extends ClientResult<unknown, string>>(
     request: (key: string) => Promise<R>,
@@ -119,18 +120,19 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
         return INVALID;
       }
       inFlight = true;
-      const at = Date.now();
-      let now: KeyedOutcome | undefined = "mayHaveRun";
+      const before = { outcome, firstSentAt };
+      outcome = "mayHaveRun";
+      firstSentAt ??= Date.now();
       try {
         const result = await request(key);
-        now = settled(result);
+        const now = settled(result);
+        if (now === undefined) {
+          ({ outcome, firstSentAt } = before);
+        } else {
+          outcome = now;
+        }
         return result;
       } finally {
-        // A throwing `request` may have sent a copy first.
-        if (now !== undefined) {
-          outcome = now;
-          firstSentAt ??= at;
-        }
         inFlight = false;
       }
     },
