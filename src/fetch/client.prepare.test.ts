@@ -100,7 +100,7 @@ describe("prepare builds", () => {
       credentials: "same-origin",
     });
     expect(Object.getPrototypeOf(init)).toBeNull();
-    expect(headersOf(read)).toEqual({});
+    expect(headersOf(read)).toEqual({ accept: "application/json" });
   });
 
   it("a write with its row headers, JSON body and wire version", () => {
@@ -108,6 +108,7 @@ describe("prepare builds", () => {
     expect(write).toBe(true);
     expect(init.body).toBe('{"text":"second"}');
     expect(headersOf(save)).toEqual({
+      accept: "application/json",
       "content-type": "application/json",
       "if-match": '"0123456789abcdef.7"',
       "wire-version": WIRE,
@@ -116,25 +117,43 @@ describe("prepare builds", () => {
 
   it("a Keyed write's key and the expected account as sf-strings", () => {
     expect(headersOf(register, { key: KEY, expect: "AAAAAAAAAAAAAAAAAAAAAA" })).toEqual({
+      accept: "application/json",
       "content-type": "application/json",
       "wire-version": WIRE,
       "idempotency-key": `"${KEY}"`,
       "account-expect": '"AAAAAAAAAAAAAAAAAAAAAA"',
     });
-    expect(headersOf(read, { expect: "" })).toEqual({ "account-expect": '""' });
+    expect(headersOf(read, { expect: "" })["account-expect"]).toBe('""');
     expect(headersOf(read, { expect: 'a"b\\c' })["account-expect"]).toBe('"a\\"b\\\\c"');
   });
 
   it("a conditional GET's validator, the query kept", () => {
     const { url } = ok(cover);
     expect(new URL(url).search).toBe("?size=small");
-    expect(headersOf(cover)).toEqual({ "if-none-match": '"v1"' });
+    expect(headersOf(cover)).toEqual({
+      accept: "image/png, application/json",
+      "if-none-match": '"v1"',
+    });
   });
 
   it("a bytes body with its declared type", () => {
     const { init } = ok(upload);
     expect(init.body).toBeInstanceOf(Blob);
     expect(headersOf(upload)["content-type"]).toBe("text/plain");
+  });
+
+  it("an Accept naming each declared media type and the error envelope's", () => {
+    const answers = {
+      200: { body: "bytes", types: ["text/csv", "application/json"] },
+      206: { body: "bytes", types: ["text/csv"] },
+      204: { body: "none" },
+    } as const;
+    expect(headersOf({ ...read, answers })["accept"]).toBe("text/csv, application/json");
+    expect(headersOf(upload)["accept"]).toBe("application/json");
+  });
+
+  it("a timeout of zero, which answers before any send", () => {
+    expect(ok(read, { timeoutMs: 0 }).timeoutMs).toBe(0);
   });
 
   it("a HEAD against its GET row's route", () => {
@@ -240,7 +259,8 @@ describe("prepare refuses, so nothing is sent,", () => {
     ["an expected account outside printable ASCII", read, { expect: "caf\u00e9" }],
     ["an expected account that is not a string", read, { expect: null as never }],
     ["a signal that is not an AbortSignal", read, { signal: {} as never }],
-    ["a timeout of zero", read, { timeoutMs: 0 }],
+    ["a negative timeout", read, { timeoutMs: -1 }],
+    ["a row Accept header", { ...read, headers: { Accept: "text/html" } }],
     ["a fractional timeout", read, { timeoutMs: 1.5 }],
     ["a spec that is not an object", null as never],
     ["options that are not an object", read, 1 as never],

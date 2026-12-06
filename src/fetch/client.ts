@@ -1,5 +1,8 @@
 import type { ErrorEnvelope } from "@cplieger/httpwire";
 
+import { releaseQuietly } from "./request.js";
+import { API_TIMEOUT_MS, requestSignal } from "./timeout.js";
+
 /** What a declared success status's body is. A `types` entry carries no parameters. */
 export type AnswerShape =
   | { readonly body: "none" }
@@ -110,7 +113,7 @@ export type ClientResult<T, E extends string, S extends number = number> =
 /** One call's options. */
 export interface ClientOpts {
   readonly signal?: AbortSignal;
-  /** The transport's own timeout for this call. */
+  /** The transport's own timeout for this call, {@link API_TIMEOUT_MS} by default; 0 has already fired. */
   readonly timeoutMs?: number;
   /** A Keyed call's idempotency key, required exactly when the spec has `replay`. */
   readonly key?: string;
@@ -181,6 +184,7 @@ export function _resetClientForTest(): void {
 
 /** Header names a spec's `headers` may not carry: the transport sets or owns each. */
 const TRANSPORT_HEADERS = new Set([
+  "accept",
   "content-type",
   "if-none-match",
   "idempotency-key",
@@ -200,6 +204,8 @@ export interface Prepared {
   readonly init: RequestInit;
   /** Every method but GET and HEAD. */
   readonly write: boolean;
+  readonly signal: AbortSignal | undefined;
+  readonly timeoutMs: number;
 }
 
 type Fields<K extends string> = Partial<Readonly<Record<K, unknown>>>;
@@ -308,7 +314,7 @@ export function prepare(
     (setsAccount !== undefined && setsAccount !== true) ||
     (signal !== undefined && !(signal instanceof AbortSignal)) ||
     (timeoutMs !== undefined &&
-      !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs > 0)) ||
+      !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 0)) ||
     (expect !== undefined && typeof expect !== "string")
   ) {
     return undefined;
@@ -385,6 +391,16 @@ export function prepare(
     } else if (body !== undefined) {
       return undefined;
     }
+    // The declared media types, then the error envelope's, so a proxy can tell what the page reads.
+    const accept = new Set<string>();
+    for (const [, shape] of answerShapes) {
+      const { body: kind, types }: Fields<"body" | "types"> = ownCopy(shape) ?? {};
+      if (kind === "bytes" && isStrings(types)) {
+        types.forEach((t) => accept.add(t));
+      }
+    }
+    accept.add("application/json");
+    headers.set("Accept", [...accept].join(", "));
     if (write) {
       headers.set("Wire-Version", wireVersion);
     }
@@ -414,7 +430,13 @@ export function prepare(
     redirect: "manual",
     credentials: "same-origin",
   } satisfies RequestInit);
-  return { url: url.href, init, write };
+  return {
+    url: url.href,
+    init,
+    write,
+    signal: signal instanceof AbortSignal ? signal : undefined,
+    timeoutMs: typeof timeoutMs === "number" ? timeoutMs : API_TIMEOUT_MS,
+  };
 }
 
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
@@ -433,10 +455,42 @@ export function clientRequest<T, E extends string, S extends number = number>(
   decode: (value: unknown, status: number) => T,
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E, S> | NotModified>;
-export function clientRequest<T, E extends string>(
-  _spec: EndpointSpec | ConditionalSpec,
+export async function clientRequest<T, E extends string>(
+  spec: EndpointSpec | ConditionalSpec,
   _decode: (value: unknown, status: number) => T,
-  _opts?: ClientOpts,
+  opts?: ClientOpts,
 ): Promise<ClientResult<T, E> | NotModified> {
-  return Promise.resolve(INVALID);
+  const cfg = realm;
+  const p = cfg === undefined ? undefined : prepare(spec, opts, cfg.wireVersion);
+  if (cfg === undefined || p === undefined) {
+    return INVALID;
+  }
+  if (p.signal?.aborted === true) {
+    return noAnswer("cancelled", false);
+  }
+  // AbortSignal.timeout(0) fires on a later task, after fetch was called.
+  if (p.timeoutMs === 0) {
+    return noAnswer("timeout", false);
+  }
+  const { signal, winner } = requestSignal(p.signal, p.timeoutMs);
+  let res: unknown;
+  try {
+    res = await (cfg.fetchFn ?? fetch)(p.url, Object.assign(p.init, { signal }));
+  } catch {
+    const source = winner();
+    return noAnswer(source === "caller" ? "cancelled" : (source ?? "network"), true);
+  }
+  if (!(res instanceof Response)) {
+    return { ok: false, failure: "unexpected", status: 0, headers: new Headers() };
+  }
+  // Rules 3 to 9 read the answer; until then it is not this API's.
+  releaseQuietly(() => res.body?.cancel());
+  return { ok: false, failure: "unexpected", status: res.status, headers: res.headers };
+}
+
+function noAnswer(
+  failure: "network" | "timeout" | "cancelled",
+  sent: boolean,
+): ClientResult<never, never> {
+  return { ok: false, failure, status: 0, sent };
 }

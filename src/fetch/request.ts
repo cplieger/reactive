@@ -212,8 +212,8 @@ function isStoppedRedirect(res: Response): boolean {
 
 /** Start releasing a body the decided result no longer reads, without
  *  waiting: a cancel that throws, rejects or never settles cannot replace or
- *  hold that result. */
-function releaseQuietly(cancel: () => Promise<void> | undefined): void {
+ *  hold that result. @internal */
+export function releaseQuietly(cancel: () => Promise<void> | undefined): void {
   try {
     void cancel()?.catch(() => undefined);
   } catch {
