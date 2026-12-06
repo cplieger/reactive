@@ -151,6 +151,31 @@ describe("apiAction, a write whose reply is lost", () => {
   });
 });
 
+describe("apiAction, a write answered outcome_unknown", () => {
+  it.each([
+    ["unkeyed", undefined],
+    ["keyed", true],
+  ] as const)("is sent once, %s, and kept as may have run", async (_name, idempotencyKey) => {
+    const fetchFn = vi.fn<typeof fetch>(() =>
+      json(
+        { error: "e", code: "outcome_unknown", message: "m", remediation: "r", request_id: "q" },
+        502,
+      ),
+    );
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const rollback = vi.fn();
+    const outcome = await write({ idempotencyKey, optimistic: () => "op", rollback }).dispatch("n1")
+      .outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { status: 502, code: "outcome_unknown", mayHaveRun: true },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(rollback).not.toHaveBeenCalled();
+    expect(retryOf(0) !== undefined).toBe(idempotencyKey === true);
+  });
+});
+
 describe("apiAction, the notification's Retry", () => {
   it("resends the prepared request to the backend that failed, never the one configured since", async () => {
     const fetchA = vi.fn<typeof fetch>(lost);

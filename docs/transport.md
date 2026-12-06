@@ -96,7 +96,7 @@ An answer counts as the API's own only when it carries one `Wire-Version` of 16 
 
 A 304 counts as `notModified` only on a conditional GET, and is `decode` anywhere else. A 3xx other than a redirect is `decode` too.
 
-On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and `refused` all leave unknown whether the write ran.
+On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and `refused` all leave unknown whether the write ran. So does an `http` result with the code `outcome_unknown` on any write, keyed or not: the server cannot tell whether its handler committed. `noEffect` never lists that code. The library never resends a write on its own, and an unkeyed one has no key a resend could replay under, so read what the write did before the person sends it again.
 
 ## Bodies
 

@@ -77,6 +77,39 @@ const rfc850 = (d: Date) =>
 const asctime = (d: Date) =>
   `${(DAYS[d.getUTCDay()] ?? "").slice(0, 3)} ${MONTHS[d.getUTCMonth()] ?? ""} ${String(d.getUTCDate()).padStart(2, " ")} ${clock(d)} ${String(d.getUTCFullYear())}`;
 
+describe("clientRequest, an unkeyed write answered outcome_unknown", () => {
+  it("is http with no effect claimed, and sent once", async () => {
+    const fetchFn = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(envelope("outcome_unknown")), {
+          status: 502,
+          headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+        }),
+      ),
+    );
+    configureClient({ wireVersion: WIRE, fetchFn });
+    const post: EndpointSpec = {
+      method: "POST",
+      path: "/api/notes",
+      operation: "notes.create",
+      route: "POST /api/notes",
+      body: { kind: "json", value: {} },
+      answers: { 201: { body: "json" } },
+      codes: ["outcome_unknown"],
+      noEffect: [],
+      preLookup: [],
+    };
+    const r = await clientRequest(post, identity);
+    expect(r).toMatchObject({
+      ok: false,
+      failure: "http",
+      code: "outcome_unknown",
+      noEffect: false,
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("clientRequest reads an error envelope", () => {
   it.each([
     ["account_mismatch", true, true],

@@ -347,15 +347,16 @@ async function sendCall<T>(
 /** Appended to a failure that leaves a write's effect unknown. */
 const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
 
-/** Whether `err` leaves a write's effect unknown: sent with no answer read, a refused redirect, or
- *  an answer that is not this API's or does not parse. Lifted codes carry a body or a 4xx/5xx. */
+/** Whether `err` leaves a write's effect unknown: sent with no answer read, a refused redirect, an
+ *  answer that is not this API's or does not parse, or httpwire's `outcome_unknown`. */
 function leavesUnknown(err: ApiErr): boolean {
   const { status, code } = err;
   return (
     err.sent === true ||
     (status === 0 && code === "redirect") ||
     (code === "unexpected" && err.body === undefined) ||
-    (code === "decode" && status >= 200 && status < 300)
+    (code === "decode" && status >= 200 && status < 300) ||
+    (code === "outcome_unknown" && status > 0)
   );
 }
 

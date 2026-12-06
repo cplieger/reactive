@@ -126,7 +126,7 @@ switch (outcome.status) {
 
 ## Writes that may have run
 
-An `apiAction` write may have run when it was sent and no answer was read (a lost connection, a timeout, a cancellation after `fetch` was called, a body cut off), when a redirect was refused, or when the answer was not the API's or did not parse. Its error carries `mayHaveRun: true` and its message ends "it may already be saved; check before sending it again".
+An `apiAction` write may have run when it was sent and no answer was read (a lost connection, a timeout, a cancellation after `fetch` was called, a body cut off), when a redirect was refused, when the answer was not the API's or did not parse, or when the server answered `outcome_unknown`, keyed or not. Its error carries `mayHaveRun: true` and its message ends "it may already be saved; check before sending it again".
 
 - `rollback` does not run, so the optimistic state stays on screen.
 - No automatic retry runs. On a keyed dispatch the error notification's retry button is the person's resend, under the same key; without a key the notification has no retry button.
