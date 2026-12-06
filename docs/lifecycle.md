@@ -125,7 +125,7 @@ switch (outcome.status) {
 
 ## Idempotency keys
 
-`idempotencyKey: true` generates a key once per dispatch, a random UUIDv4, and every retry of that dispatch reuses it. So does the error notification's retry button: its new dispatch sends the failed dispatch's key, so a server that may have run the write replays its answer rather than running it again. A function returns the key from the arguments. `run()` reads it as `ctx.idempotencyKey`.
+`idempotencyKey: true` generates a key once per dispatch, a random UUIDv4, and every retry of that dispatch reuses it. So does the error notification's retry button: its new dispatch sends the failed dispatch's key. Within the row's replay window, a server that may have run the write replays its answer rather than running it again. After the window, an httpwire server answers `idempotency_record_expired` and runs nothing; with `idempotency_record_stale` it also runs nothing. On either code the dispatch fails with that code and the message "it may already be saved; check before sending it again", no retry runs, and the notification has no retry button. No new key is minted on its own: a write the person sends again after checking is a new dispatch. A function returns the key from the arguments. `run()` reads it as `ctx.idempotencyKey`.
 
 - `apiAction` sends it in the `Idempotency-Key` header, exported as `IDEMPOTENCY_HEADER`, as an RFC 9651 String: `"<key>"`. A key holding a character outside printable ASCII fails the dispatch with code `invalid`, and nothing is sent.
 - `transportAction` adds it to the command as `idempotency_key`, exported as `IDEMPOTENCY_COMMAND_FIELD`.

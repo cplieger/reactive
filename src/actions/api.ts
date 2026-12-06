@@ -2,6 +2,7 @@
 // instances-only), fully isolated from any instance a consuming app builds,
 // and maps fetch's ApiResult envelope onto ActionError.
 
+import { KEY_ENDED_CODES } from "../fetch/action.js";
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
 import { jsonPayload, ownField, sfString } from "../fetch/request.js";
@@ -320,6 +321,9 @@ function actionErrorFromApiErr(err: ApiErr): ActionError {
   const opts: { status: number; code?: string } = { status };
   if (code !== undefined) {
     opts.code = code;
+  }
+  if (code !== undefined && KEY_ENDED_CODES.has(code)) {
+    return new ActionError("it may already be saved; check before sending it again", opts);
   }
   return new ActionError(error, opts);
 }

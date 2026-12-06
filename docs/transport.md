@@ -123,7 +123,7 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key gets that record, and the write does not run again. `keyedAction(windowMs)` holds one intent, the thing the person asked for once:
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record. After it, for 30 days (httpwire's `SlotGrace`), the server answers `idempotency_record_expired`. The write does not run again either way. `keyedAction(windowMs)` holds one intent, the thing the person asked for once, and takes a `windowMs` of at most 30 days:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
@@ -135,7 +135,7 @@ if (intent.outcome === "mayHaveRun" && intent.canSend()) offerResend();
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
 - `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
-- `canSend()` is true when nothing is in flight and either nothing was sent yet, or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window the server no longer replays, so a resend could run the write twice.
+- `canSend()` is true when nothing is in flight, no answer was `idempotency_record_expired` or `idempotency_record_stale`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window the server no longer replays the answer: it answers `idempotency_record_expired` and runs nothing. Either code leaves the outcome `mayHaveRun` for good, so read what the write did before the person acts again.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
@@ -153,7 +153,7 @@ These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
 - an `http` result whose code is in `preLookup`
-- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
+- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
 
 Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
 

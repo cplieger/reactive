@@ -1,4 +1,4 @@
-import { newIdempotencyKey } from "../fetch/action.js";
+import { KEY_ENDED_CODES, newIdempotencyKey } from "../fetch/action.js";
 
 import { notifyError, notifySuccess } from "./notifier.js";
 import { toActionError } from "./error.js";
@@ -770,7 +770,11 @@ export function createAction<TArgs, TResult, TOp = unknown>(
   // check ignores them too, for a definition that gains them later. Both the
   // automatic retry and the retry button go through it.
   function shouldRetry(err: ActionErrorLike): boolean {
-    if (def.sensitive === true || def.retryable === undefined) {
+    if (
+      def.sensitive === true ||
+      def.retryable === undefined ||
+      (err.code !== undefined && KEY_ENDED_CODES.has(err.code))
+    ) {
       return false;
     }
     try {

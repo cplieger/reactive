@@ -20,8 +20,9 @@ export interface KeyedAction {
   /** The `Date.now()` at which the first copy that may have been sent was started. */
   readonly firstSentAt: number | undefined;
   /**
-   * Whether `send` would send: nothing in flight, and either no copy sent yet or the outcome
-   * `mayHaveRun` within `windowMs` of the first send, where the server replays rather than runs.
+   * Whether `send` would send: nothing in flight, no answer `idempotency_record_expired` or
+   * `idempotency_record_stale` yet, and either no copy sent or the outcome `mayHaveRun` within
+   * `windowMs` of the first send, where the server replays rather than runs.
    */
   canSend(): boolean;
   /**
@@ -44,7 +45,21 @@ const MAY_HAVE_RUN_CODES = new Set([
   "idempotency_in_flight",
   "idempotency_key_reused",
   "idempotency_credential_changed",
+  "idempotency_record_expired",
+  "idempotency_record_stale",
 ]);
+
+/**
+ * @internal Codes on which the server no longer holds the key's answer and runs nothing under
+ * it: a resend under the key gets the same refusal, and only reading the outcome tells.
+ */
+export const KEY_ENDED_CODES: ReadonlySet<string> = new Set([
+  "idempotency_record_expired",
+  "idempotency_record_stale",
+]);
+
+/** httpwire's `SlotGrace`: the server remembers a key this long past its window, then forgets it. */
+const SLOT_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
 
@@ -85,11 +100,12 @@ function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
 /**
  * Start one intent of a Keyed row whose spec has `replay.windowMs` of `windowMs`, or restore a
  * `saved` one as `mayHaveRun`; a changed request is a new intent. Throws a `TypeError` unless
- * `windowMs` is a positive safe integer and a `saved` key is a key and its time a finite number.
+ * `windowMs` is a positive integer of at most 30 days, under httpwire's `SlotGrace` so no key the
+ * server has forgotten is sent again, and a `saved` key is a key and its time a finite number.
  */
 export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
-  if (!Number.isSafeInteger(windowMs) || windowMs <= 0) {
-    throw new TypeError("keyedAction: windowMs must be a positive safe integer");
+  if (!Number.isSafeInteger(windowMs) || windowMs <= 0 || windowMs > SLOT_GRACE_MS) {
+    throw new TypeError("keyedAction: windowMs must be a positive integer of at most 30 days");
   }
   const restored = saved === undefined ? undefined : { key: saved.key, at: saved.firstSentAt };
   if (
@@ -102,8 +118,10 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
   let outcome: KeyedOutcome | undefined = restored && "mayHaveRun";
   let firstSentAt: number | undefined = restored?.at;
   let inFlight = false;
+  let ended = false;
   const canSend = (): boolean =>
     !inFlight &&
+    !ended &&
     (firstSentAt === undefined ||
       (outcome === "mayHaveRun" && Date.now() - firstSentAt < windowMs));
   return {
@@ -131,6 +149,7 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
         } else {
           outcome = now;
         }
+        ended ||= "code" in result && KEY_ENDED_CODES.has(result.code);
         return result;
       } finally {
         inFlight = false;

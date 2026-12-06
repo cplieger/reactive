@@ -12,6 +12,7 @@ import { IDEMPOTENCY_HEADER, _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { notifyError } from "./notifier.js";
+import { keyedRow } from "../fetch/test-helpers/keyed-row.js";
 
 const mockFetch = vi.fn();
 
@@ -135,6 +136,59 @@ describe("apiAction — idempotency key", () => {
     });
     expect(mockFetch).not.toHaveBeenCalled();
   });
+});
+
+describe("apiAction over a Keyed row", () => {
+  const WINDOW = 90_000;
+  const keyedWrite = () =>
+    apiAction<undefined>({
+      name: "test.idem_keyed_row",
+      request: () => ({ method: "POST", path: "/api/notes", body: {} }),
+      idempotencyKey: true,
+      retryable: () => true,
+      error: "Failed",
+    });
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+
+  it("replays a lost reply when the retry is clicked within the window", async () => {
+    vi.mocked(notifyError).mockClear();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true });
+    vi.stubGlobal("fetch", row.fetchFn);
+    await keyedWrite().dispatch(undefined);
+    now.mockReturnValue(1_000_000 + WINDOW - 1);
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(row.keys).toHaveLength(2);
+    });
+    expect(row.runs()).toBe(1);
+    expect(row.keys[1]).toBe(row.keys[0]);
+  });
+
+  it.each([
+    ["past the window, as idempotency_record_expired", false, WINDOW],
+    ["on an unconfirmed record, as idempotency_record_stale", true, 1],
+  ])(
+    "reports a retry answered %s as may already be saved, with no further retry",
+    async (_name, unconfirmed, later) => {
+      vi.mocked(notifyError).mockClear();
+      const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+      const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true, unconfirmed });
+      vi.stubGlobal("fetch", row.fetchFn);
+      await keyedWrite().dispatch(undefined);
+      now.mockReturnValue(1_000_000 + later);
+      retryOf(0)?.onClick();
+      await vi.waitFor(() => {
+        expect(notifyError).toHaveBeenCalledTimes(2);
+      });
+      expect(row.runs()).toBe(1);
+      expect(row.keys).toEqual([row.keys[0], row.keys[0]]);
+      expect(vi.mocked(notifyError).mock.calls[1]?.[0]).toBe(
+        "Failed: it may already be saved; check before sending it again",
+      );
+      expect(retryOf(1)).toBeUndefined();
+    },
+  );
 });
 
 describe("apiAction — response edge cases", () => {

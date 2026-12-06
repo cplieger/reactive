@@ -8,9 +8,12 @@ import {
   type ClientResult,
   type EndpointSpec,
 } from "./client.js";
+import { keyedRow } from "./test-helpers/keyed-row.js";
 
 const WIRE = "0123456789abcdef";
 const WINDOW = 60_000;
+/** httpwire's SlotGrace: how long past its window the server remembers a key. */
+const SLOT_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
 afterEach(() => {
   _resetClientForTest();
@@ -56,6 +59,8 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
       http("idempotency_credential_changed", true, false),
       "mayHaveRun",
     ],
+    ["idempotency_record_expired", http("idempotency_record_expired", true, false), "mayHaveRun"],
+    ["idempotency_record_stale", http("idempotency_record_stale", true, false), "mayHaveRun"],
     [
       "refused",
       {
@@ -94,12 +99,12 @@ describe("newIdempotencyKey", () => {
 });
 
 describe("keyedAction settles", () => {
-  it.each(ACTION_FIXTURE)("%s as its outcome", async (_name, result, want) => {
+  it.each(ACTION_FIXTURE)("%s as its outcome", async (name, result, want) => {
     const action = keyedAction(WINDOW);
     expect(action.outcome).toBeUndefined();
     await expect(action.send(() => Promise.resolve(result))).resolves.toBe(result);
     expect(action.outcome).toBe(want);
-    expect(action.canSend()).toBe(want === "mayHaveRun");
+    expect(action.canSend()).toBe(want === "mayHaveRun" && !name.startsWith("idempotency_record"));
   });
 
   it.each(NOTHING_SENT)("nothing on %s", async (_name, result) => {
@@ -205,7 +210,7 @@ describe("keyedAction sends", () => {
     expect(action.canSend()).toBe(true);
   });
 
-  it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
+  it.each([0, -1, 1.5, Number.NaN, SLOT_GRACE_MS + 1, Number.MAX_SAFE_INTEGER + 1])(
     "refuses a window of %s",
     (windowMs) => {
       expect(() => keyedAction(windowMs)).toThrow(TypeError);
@@ -265,6 +270,15 @@ describe("keyedAction restored", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("a key older than httpwire's SlotGrace as never sendable, whatever the window", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000 + SLOT_GRACE_MS);
+    const restored = keyedAction(SLOT_GRACE_MS, { key: SAVED_KEY, firstSentAt: 1_000_000 });
+    expect(restored.canSend()).toBe(false);
+    const request = vi.fn(() => Promise.resolve(OK));
+    await expect(restored.send(request)).resolves.toMatchObject({ failure: "invalid" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["a short key", { key: "abc", firstSentAt: 1 }],
     ["a key with a quote", { key: `${SAVED_KEY}"`, firstSentAt: 1 }],
@@ -316,5 +330,32 @@ describe("keyedAction over clientRequest", () => {
     await expect(send()).resolves.toMatchObject({ ok: true, status: 200 });
     expect(action.outcome).toBe("done");
     expect(sent).toEqual([`"${action.key}"`, `"${action.key}"`]);
+  });
+
+  it.each([
+    ["past the window, as idempotency_record_expired", false, WINDOW],
+    ["on an unconfirmed record, as idempotency_record_stale", true, 1],
+  ])("a resend answered %s runs nothing and ends the intent", async (_name, unconfirmed, later) => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const row = keyedRow({
+      windowMs: WINDOW,
+      wireVersion: WIRE,
+      loseFirstReply: true,
+      unconfirmed,
+    });
+    configureClient({ wireVersion: WIRE, fetchFn: row.fetchFn });
+    // The client's window is shorter than the server's, as when the clock moved between sends.
+    const action = keyedAction(WINDOW + 1);
+    const send = () => action.send((key) => clientRequest(save, (v) => v, { key }));
+    await expect(send()).resolves.toMatchObject({ failure: "network", sent: true });
+    now.mockReturnValue(1_000_000 + later);
+    expect(action.canSend()).toBe(true);
+    await send();
+    expect(row.runs()).toBe(1);
+    expect(action.outcome).toBe("mayHaveRun");
+    expect(action.canSend()).toBe(false);
+    const request = vi.fn(() => Promise.resolve(OK));
+    await expect(action.send(request)).resolves.toMatchObject({ failure: "invalid" });
+    expect(request).not.toHaveBeenCalled();
   });
 });
