@@ -259,7 +259,11 @@ export function startRouter<R extends { readonly name: string }>(
 
   const root = document.documentElement;
   const restoration = history.scrollRestoration;
+  // The Navigation API names each entry's slot, which a replace keeps, so a
+  // refused Back or Forward returns by key; without it, by the router's numbers.
+  const nav = (globalThis as { readonly navigation?: Navigation }).navigation;
   let committed = indexOf(history.state) ?? 0;
+  let key = nav?.currentEntry?.key;
   // An already ended router writes nothing, since no abort would undo it.
   if (!lifetime.aborted) {
     // A link guard reading this mark lets a guard's no come before leavePage discards a form.
@@ -345,6 +349,7 @@ export function startRouter<R extends { readonly name: string }>(
       return false;
     }
     committed = next;
+    key = nav?.currentEntry?.key;
     current.value = {
       ...parsed,
       cause: replace ? "replace" : "push",
@@ -427,6 +432,7 @@ export function startRouter<R extends { readonly name: string }>(
   const arrive = (state: unknown, cause: Cause) => {
     turn += 1;
     committed = indexOf(state) ?? committed;
+    key = nav?.currentEntry?.key;
     const parsed = canonicalise(state);
     current.value = {
       ...parsed,
@@ -448,10 +454,20 @@ export function startRouter<R extends { readonly name: string }>(
   };
 
   // The browser has already moved when popstate fires, so a refusal travels
-  // back by the index difference, and that travel's own popstate is swallowed.
+  // back, and the popstate of that travel landing on the committed entry is swallowed.
   let restoring = false;
   const dialogs = new Set<() => void>();
   const restore = () => {
+    if (nav !== undefined && key !== undefined) {
+      if (nav.currentEntry?.key !== key) {
+        restoring = true;
+        const back = nav.traverseTo(key);
+        Promise.all([back.committed, back.finished]).catch(() => {
+          restoring = false;
+        });
+      }
+      return;
+    }
     const left = indexOf(history.state);
     if (left === null) {
       // An entry pushed outside the router carries no index to travel back by.
@@ -505,13 +521,28 @@ export function startRouter<R extends { readonly name: string }>(
     "popstate",
     (event) => {
       leave();
+      const home =
+        key === undefined ? indexOf(event.state) === committed : nav?.currentEntry?.key === key;
       if (restoring) {
         restoring = false;
+        if (home) {
+          return;
+        }
+      }
+      if (asking) {
         return;
       }
-      if (!asking) {
-        decide(event.state);
+      // Only a fragment replace fires popstate without leaving the entry's key; WebKit
+      // keeps the entry's state then, whose saved place is the one before the jump.
+      if (home && key !== undefined) {
+        history.replaceState(
+          { ...stamped(history.state, committed), scroll: null, focus: null },
+          "",
+        );
+        arrive(history.state, "replace");
+        return;
       }
+      decide(event.state);
     },
     { signal: lifetime },
   );
@@ -652,6 +683,20 @@ export function startRouter<R extends { readonly name: string }>(
     window.scrollTo(0, 0);
   };
 
+  // Back reaches the address the entry was pushed from only while that entry was not
+  // replaced since; the Navigation API shows it, and without it the router assumes so.
+  const backTo = (path: string): boolean => {
+    if (fromOf(history.state) !== path) {
+      return false;
+    }
+    const entry = nav?.currentEntry ?? null;
+    if (nav === undefined || entry === null) {
+      return true;
+    }
+    const before = URL.parse(nav.entries()[entry.index - 1]?.url ?? "");
+    return before !== null && before.pathname + before.search === path;
+  };
+
   const bindDialog: Router<R>["bindDialog"] = (dialog, { open, close }, life) => {
     const bound = AbortSignal.any([lifetime, life]);
     if (bound.aborted) {
@@ -683,7 +728,7 @@ export function startRouter<R extends { readonly name: string }>(
           return;
         }
         const to = close(route);
-        if (fromOf(history.state) === routes.href(to)) {
+        if (backTo(routes.href(to))) {
           history.back();
           return;
         }

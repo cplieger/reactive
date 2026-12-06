@@ -5,6 +5,7 @@ import type { Router } from "./index.js";
 import { markEntry } from "./test-helpers/entry.js";
 import { grelot } from "./test-helpers/fixtures.js";
 import { catchLoads } from "./test-helpers/loads.js";
+import { hideNavigation } from "./test-helpers/navigation.js";
 
 type GrelotRoute = Parameters<typeof grelot.href>[0];
 
@@ -722,22 +723,88 @@ describe("guard on Back and Forward", () => {
     expect(router.current.value.route).toEqual(messages(2));
   });
 
-  it("restores a refused Forward to an entry pushed outside the router by pushing the left address", async () => {
+  it("restores a refused Forward to an entry pushed outside the router, returning to the entry it left", async () => {
     const leave = new Asker();
     const router = start("/messages/1", leave.ask);
     const first = idx() as number;
     history.pushState(null, "", "/messages/9");
     await travel(-1);
     expect(leave.asked).toEqual([]);
+    const left = markEntry();
 
     await travel(1);
     expect(leave.asked.at(-1)).toBe("/messages/9");
+    const restored = popped();
     leave.answer(false);
+    await restored;
     await settle();
 
     expect(address()).toBe("/messages/1");
-    expect(idx()).toBe(first + 1);
+    expect(left()).toBe(true);
+    expect(idx()).toBe(first);
     expect(router.current.value.route).toEqual(messages(1));
+  });
+
+  it("restores a refused jump across two entries pushed outside the router", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    history.pushState(null, "", "/messages/9");
+    history.pushState(null, "", "/messages/8");
+    const going = router.go(messages(2));
+    leave.answer(true);
+    await going;
+    const stayed = markEntry();
+
+    await travel(-3);
+    expect(leave.asked.at(-1)).toBe("/messages/1");
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/2");
+    expect(stayed()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(2));
+    expect(leave.asked).toHaveLength(2);
+  });
+
+  it("counts a fragment the browser replaced as the same entry, so a refused Back returns to it", async () => {
+    const leave = new Asker();
+    const { router, first } = await twoEntries(leave);
+
+    const replaced = popped();
+    location.replace("#m1");
+    await replaced;
+    await settle();
+    expect(router.current.value.cause).toBe("replace");
+    expect(router.current.value.scroll).toBeNull();
+    expect(idx()).toBe(first + 1);
+    const stayed = markEntry();
+
+    await travel(-1);
+    expect(leave.asked).toEqual(["/messages/1"]);
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/2#m1");
+    expect(stayed()).toBe(true);
+  });
+
+  it("asks about the next Back when the entry a refused one would return to is gone", async () => {
+    const leave = new Asker();
+    const { router } = await twoEntries(leave);
+
+    await travel(-1);
+    history.pushState(null, "", "/messages/9");
+    leave.answer(false);
+    await settle();
+    expect(address()).toBe("/messages/9");
+    expect(router.current.value.route).toEqual(messages(2));
+
+    await travel(-1);
+    expect(leave.asked.at(-1)).toBe("/messages/1");
   });
 
   it("asks nothing for a pop between fragments of the same page", async () => {
@@ -817,6 +884,76 @@ describe("guard on Back and Forward", () => {
     await settle();
 
     expect(address()).toBe("/messages/1");
+    expect(router.current.value.route).toEqual(messages(2));
+  });
+});
+
+describe("guard on Back and Forward without the Navigation API", () => {
+  let restoreNavigation: () => void;
+  beforeEach(() => {
+    restoreNavigation = hideNavigation();
+  });
+  afterEach(() => {
+    restoreNavigation();
+  });
+
+  it("restores a refused Back by the entries the router numbered", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const going = router.go(messages(2));
+    leave.answer(true);
+    await going;
+    const left = markEntry();
+
+    await travel(-1);
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/2");
+    expect(left()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(2));
+  });
+
+  it("restores a refused Forward to an entry pushed outside the router by pushing the left address", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const first = idx() as number;
+    history.pushState(null, "", "/messages/9");
+    await travel(-1);
+
+    await travel(1);
+    expect(leave.asked.at(-1)).toBe("/messages/9");
+    leave.answer(false);
+    await settle();
+
+    expect(address()).toBe("/messages/1");
+    expect(idx()).toBe(first + 1);
+    expect(router.current.value.route).toEqual(messages(1));
+  });
+
+  it("asks about the entry a return across two entries pushed outside the router stopped at", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    history.pushState(null, "", "/messages/9");
+    history.pushState(null, "", "/messages/8");
+    const going = router.go(messages(2));
+    leave.answer(true);
+    await going;
+
+    await travel(-3);
+    const short = popped();
+    leave.answer(false);
+    await short;
+    await settle();
+    expect(leave.asked.at(-1)).toBe("/messages/8");
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/2");
     expect(router.current.value.route).toEqual(messages(2));
   });
 });

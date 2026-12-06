@@ -4,6 +4,7 @@ import { startRouter } from "./index.js";
 import type { Router } from "./index.js";
 import { markEntry } from "./test-helpers/entry.js";
 import { grelot } from "./test-helpers/fixtures.js";
+import { hideNavigation } from "./test-helpers/navigation.js";
 
 type GrelotRoute = Parameters<typeof grelot.href>[0];
 type Problem = "refused" | "push" | "nudges";
@@ -169,6 +170,43 @@ describe("bindDialog", () => {
 
     expect(address()).toBe("/statistics?range=6h");
     expect(same()).toBe(true);
+  });
+
+  it("replaces when the entry Back reaches was replaced by another view since the dialog opened", async () => {
+    const router = start("/statistics?range=6h");
+    bind(router);
+    await router.go(statistics("push", "6h"));
+    await travel(-1);
+    await router.go(statistics(null, "72h"), { replace: true });
+    await travel(1);
+    expect(dialog.open).toBe(true);
+    const same = markEntry();
+
+    await closeByReader(dialog);
+    await settle();
+
+    expect(address()).toBe("/statistics?range=6h");
+    expect(same()).toBe(true);
+    expect(router.current.value.cause).toBe("replace");
+  });
+
+  it("goes back on close without the Navigation API when the entry was pushed from close's address", async () => {
+    const restoreNavigation = hideNavigation();
+    try {
+      const router = start("/statistics?range=6h");
+      const before = markEntry();
+      bind(router);
+      await router.go(statistics("push", "6h"));
+
+      const back = popped();
+      await closeByReader(dialog);
+      await back;
+
+      expect(address()).toBe("/statistics?range=6h");
+      expect(before()).toBe(true);
+    } finally {
+      restoreNavigation();
+    }
   });
 
   it("closes the dialog when Back leaves the route, and moves nowhere on its close event", async () => {

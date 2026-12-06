@@ -88,7 +88,7 @@ Pass ui's `leavePage` as `confirmLeave`, so a form with unsaved changes asks onc
 
 One move is decided at a time. A newer `go` or link makes an older one's answer `false`, so an approval that comes late never moves the reader away from a newer screen. While a Back or Forward question waits, `go` resolves `false` and a link click is dropped, so nothing writes history before that answer. A guard whose lifetime ends during a question is skipped, and a question still waiting when the router ends counts as no.
 
-A refused Back or Forward returns to the entry the reader left with `history.go`, so no entry is added and Forward still works. A guard that throws rejects `go`; for a link or Back the error goes to `reportError` and the move is not made.
+A refused Back or Forward returns to the entry the reader left, so no entry is added and Forward still works. Where the browser has the Navigation API, the router returns with `navigation.traverseTo` to that entry's key, so entries a widget or an iframe added in between are crossed too, and a fragment the browser replaced in place counts as the same entry. If that return does not land on the entry (the entry is gone, or the page cancelled the travel), the next Back or Forward is asked about as usual. Without the Navigation API it returns with `history.go` by the entries the router numbered: an entry pushed outside the router between two of its own is counted as one, so a return across two such entries can stop short, and that stop is asked about again. A guard that throws rejects `go`; for a link or Back the error goes to `reportError` and the move is not made.
 
 A guard cannot answer for a move the router never sees: Back out of the app's first entry, a reload, closing the tab. For those, pass `pending`: `router.guard(ask, lifetime, { pending: () => uploading })`. While any guard's `pending()` returns `true`, the router asks for the browser's own leave prompt on `beforeunload`, except for a load its guards have just approved. The browser chooses the prompt's wording, and may show it only once the reader has interacted with the page.
 
@@ -119,7 +119,7 @@ router.bindDialog(
 );
 ```
 
-The dialog is shown with `showModal()` while `open(current)` holds and closed when it stops, so a deep link, a link and Back all drive it. When the reader closes it, the router goes Back if the router pushed the entry from `close(route)`'s address in this tab, and otherwise replaces the entry with `close(route)`. A refused or failed move shows the dialog again. The router writes no dialog markup.
+The dialog is shown with `showModal()` while `open(current)` holds and closed when it stops, so a deep link, a link and Back all drive it. When the reader closes it, the router goes Back if the router pushed the entry from `close(route)`'s address in this tab and the entry before it still holds that address, and otherwise replaces the entry with `close(route)`. Where the browser has no Navigation API, the entry before cannot be read, so the router goes Back whenever the entry was pushed from that address. A refused or failed move shows the dialog again. The router writes no dialog markup.
 
 ## Redirects and event streams
 
