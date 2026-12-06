@@ -205,8 +205,8 @@ function classifyThrown(e: unknown, winner: AbortSource | undefined): ApiErr {
 
 /** Whether a response fetched under `"manual"` is the redirect it stopped at:
  *  a browser's opaque-redirect response, or the 3xx itself from a runtime,
- *  such as Node's, that does not filter it. */
-function isStoppedRedirect(res: Response): boolean {
+ *  such as Node's, that does not filter it. @internal */
+export function isStoppedRedirect(res: Response): boolean {
   return res.type === "opaqueredirect" || REDIRECT_STATUSES.has(statusOf(res));
 }
 

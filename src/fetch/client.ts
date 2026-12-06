@@ -1,6 +1,6 @@
 import type { ErrorEnvelope } from "@cplieger/httpwire";
 
-import { releaseQuietly } from "./request.js";
+import { isStoppedRedirect, releaseQuietly } from "./request.js";
 import { API_TIMEOUT_MS, requestSignal } from "./timeout.js";
 
 /** What a declared success status's body is. A `types` entry carries no parameters. */
@@ -141,6 +141,8 @@ interface Realm {
   readonly onAuthLost: ((code: string) => void) | undefined;
   readonly authLostCodes: ReadonlySet<string>;
   readonly fetchFn: typeof fetch | undefined;
+  /** Every other version `onWireChanged` was called with. */
+  readonly announced: Set<string>;
 }
 
 const WIRE_VERSION = /^[0-9a-f]{16}$/;
@@ -174,6 +176,7 @@ export function configureClient(config: ClientConfig): void {
     onAuthLost: own.onAuthLost,
     authLostCodes: new Set(authLostCodes),
     fetchFn: own.fetchFn,
+    announced: new Set(),
   };
 }
 
@@ -483,9 +486,37 @@ export async function clientRequest<T, E extends string>(
   if (!(res instanceof Response)) {
     return { ok: false, failure: "unexpected", status: 0, headers: new Headers() };
   }
-  // Rules 3 to 9 read the answer; until then it is not this API's.
-  releaseQuietly(() => res.body?.cancel());
-  return { ok: false, failure: "unexpected", status: res.status, headers: res.headers };
+  const answer = res;
+  const release = () => {
+    releaseQuietly(() => answer.body?.cancel());
+  };
+  if (isStoppedRedirect(answer)) {
+    release();
+    return { ok: false, failure: "unexpected", status: 0, headers: answer.headers };
+  }
+  // Two fields reach script joined as "a, b", which the pattern refuses.
+  const version = answer.headers.get("Wire-Version");
+  const fromApi = version !== null && WIRE_VERSION.test(version);
+  if (fromApi && version !== cfg.wireVersion && !cfg.announced.has(version)) {
+    cfg.announced.add(version);
+    callHook("onWireChanged", cfg.onWireChanged, version);
+  }
+  if (!fromApi || (p.write && version !== cfg.wireVersion)) {
+    release();
+    return { ok: false, failure: "unexpected", status: answer.status, headers: answer.headers };
+  }
+  // Rules 5 to 9 do not read the body yet: an answer from this API is decode.
+  release();
+  return { ok: false, failure: "decode", status: answer.status, headers: answer.headers };
+}
+
+/** Call an app's hook, reporting a throw with `console.error` so it cannot change the result. */
+function callHook<A>(name: string, hook: ((arg: A) => void) | undefined, arg: A): void {
+  try {
+    hook?.(arg);
+  } catch (e) {
+    console.error(`clientRequest: ${name} threw`, e);
+  }
 }
 
 function noAnswer(
