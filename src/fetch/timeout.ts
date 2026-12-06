@@ -41,7 +41,15 @@ export function requestSignal(
   };
   record();
   signal.addEventListener("abort", record);
-  return { signal, winner: () => winner };
+  // Also read on demand: WebKit can fire a Request's own follower signal, and so settle a
+  // fetch or body read, before this signal's abort event (both follow the timeout's signal).
+  return {
+    signal,
+    winner: () => {
+      record();
+      return winner;
+    },
+  };
 }
 
 /** `AbortSignal.any` for the runtimes without it (Chrome before 116, Safari
