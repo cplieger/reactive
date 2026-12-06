@@ -20,6 +20,8 @@ export interface ActionErrorLike {
   readonly mayHaveRun?: boolean;
   /** A resend would get the same answer, so neither a retry nor the notification's Retry runs. */
   readonly final?: boolean;
+  /** No automatic retry resends it; only the notification's Retry, a person's resend. */
+  readonly manualRetry?: boolean;
 }
 
 /** @internal The lifecycle fields every action-log record carries, sensitive
@@ -261,6 +263,9 @@ interface ReadRequest<M extends "GET" | "HEAD"> extends RequestFields {
 
 interface BodyRequest extends RequestFields {
   readonly method: "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+  /** The row's replay window, as `EndpointSpec.replay`: a keyed write that may have run is resent
+   *  under its key only within `windowMs` of its first send. */
+  readonly replay?: { readonly windowMs: number };
 }
 
 interface RequestFields {

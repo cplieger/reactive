@@ -156,6 +156,22 @@ describe("requestRaw and an answer not from this API", () => {
     expect(r).toMatchObject(unexpected(426));
   });
 
+  it("lifts a write's 409 wire_mismatch under another version, reporting the version", async () => {
+    const onWireChanged = vi.fn();
+    const r = await answer(
+      "POST",
+      { status: 409, body: '{"code":"wire_mismatch"}', wire: OTHER },
+      { onWireChanged },
+    );
+    expect(r).toMatchObject({ ok: false, status: 409, code: "wire_mismatch" });
+    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith(OTHER);
+  });
+
+  it("fails a write's other 409 under another version", async () => {
+    const r = await answer("POST", { status: 409, body: '{"code":"conflict"}', wire: OTHER });
+    expect(r).toMatchObject(unexpected(409));
+  });
+
   it("keeps a read's answer under another version", async () => {
     const onWireChanged = vi.fn();
     const r = await answer("GET", { wire: OTHER }, { onWireChanged });

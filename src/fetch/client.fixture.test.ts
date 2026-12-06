@@ -53,6 +53,8 @@ const NOT_RUN: Readonly<Record<string, string>> = {
   "a read after a lost sign-in meets account_mismatch and is superseded": REWRITTEN,
   "a read after its own session was revoked moves to signed out": REWRITTEN,
   "a throwing onAccountChanged is reported and the account still moves": GENERATIONS,
+  "a write's wire_mismatch under another version is unexpected":
+    "the fixture tag answers it http, as refused before anything ran",
 };
 
 const isNoneRealm = (c: TransportCase) => c.opts?.account?.mode === "none";

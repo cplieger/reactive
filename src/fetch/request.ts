@@ -514,6 +514,17 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         wireVersion !== undefined &&
         !fromApi(res.headers, write, wireVersion, announced, onWireChanged)
       ) {
+        // A write's wire_mismatch under another version is httpwire's refusal before anything ran.
+        if (
+          write &&
+          statusOf(res) === 409 &&
+          WIRE_VERSION.test(res.headers.get("Wire-Version") ?? "")
+        ) {
+          const err = await parseErrorResponse(res, cfg.maxResponseBytes);
+          if (err.code === "wire_mismatch") {
+            return err;
+          }
+        }
         releaseQuietly(() => res.body?.cancel());
         return makeErr(
           statusOf(res),

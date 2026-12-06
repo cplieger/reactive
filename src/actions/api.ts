@@ -11,7 +11,7 @@ import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
 import { createAction, IDEMPOTENCY_HEADER } from "./define.js";
-import { ActionError } from "./error.js";
+import { ActionError, toActionError } from "./error.js";
 import type { Action, ActionDefinition, ActionErrorLike, RequestSpec } from "./types.js";
 
 const JSON_CT = "application/json";
@@ -189,15 +189,40 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
     let keyed: Promise<Call<TResult>> | undefined;
     return async (args, signal, ctx) => {
       const key = ctx?.idempotencyKey;
-      const call =
-        key === undefined
-          ? prepareCall<TResult>(layer, def.request(args), undefined)
-          : (keyed ??= prepareCall<TResult>(layer, def.request(args), key).catch((e: unknown) => {
-              // Nothing was sent, so the next attempt builds the request again.
-              keyed = undefined;
-              throw e;
-            }));
-      return sendCall(layer, def, await call, signal);
+      const call = await (key === undefined
+        ? prepareCall<TResult>(layer, def.request(args), undefined)
+        : (keyed ??= prepareCall<TResult>(layer, def.request(args), key).catch((e: unknown) => {
+            // Nothing was sent, so the next attempt builds the request again.
+            keyed = undefined;
+            throw e;
+          })));
+      const { sends, windowMs } = call;
+      // Past the row's window the server no longer knows the key and would run the write again.
+      if (
+        sends.uncertain &&
+        (windowMs === undefined || Date.now() - (sends.firstAt ?? 0) >= windowMs)
+      ) {
+        throw new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true });
+      }
+      sends.firstAt ??= Date.now();
+      try {
+        return await sendCall(layer, def, call, signal);
+      } catch (e) {
+        const err = toActionError(e);
+        sends.uncertain ||= err.mayHaveRun === true;
+        if (!layer.httpwire || call.method === "GET" || call.method === "HEAD") {
+          throw e;
+        }
+        // An httpwire write is resent only by the person, from the notification's Retry.
+        throw new ActionError(err.message, {
+          ...(err.status !== undefined && { status: err.status }),
+          ...(err.code !== undefined && { code: err.code }),
+          ...(err.cause !== undefined && { cause: err.cause }),
+          ...(err.mayHaveRun === true && { mayHaveRun: true }),
+          ...(err.final === true && { final: true }),
+          manualRetry: true,
+        });
+      }
     };
   });
 }
@@ -209,6 +234,10 @@ interface Call<T> {
   readonly path: string;
   readonly opts: RequestOptions<T>;
   readonly keyed: boolean;
+  /** The spec's `replay.windowMs`. */
+  readonly windowMs: number | undefined;
+  /** When the first copy was sent, and whether a copy may have run. */
+  readonly sends: { firstAt?: number; uncertain: boolean };
 }
 
 async function prepareCall<T>(
@@ -221,6 +250,10 @@ async function prepareCall<T>(
   const sent = method !== "GET" && method !== "HEAD" ? spec : undefined;
   const body = sent?.body;
   const rawBody = sent?.rawBody;
+  const windowMs: unknown = sent?.replay?.windowMs;
+  if (windowMs !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
+    throw new ActionError("replay.windowMs must be a positive integer", { code: "invalid" });
+  }
   if (body != null && rawBody !== undefined) {
     throw new ActionError("body and rawBody are mutually exclusive", { code: "invalid" });
   }
@@ -275,7 +308,15 @@ async function prepareCall<T>(
   } else if (encoded !== undefined) {
     opts.rawBody = jsonPayload(encoded, effectiveHeaders);
   }
-  return { spec, method, path, opts, keyed: idempotencyKey !== undefined };
+  return {
+    spec,
+    method,
+    path,
+    opts,
+    keyed: idempotencyKey !== undefined,
+    windowMs: windowMs as number | undefined,
+    sends: { uncertain: false },
+  };
 }
 
 async function sendCall<T>(
@@ -284,7 +325,7 @@ async function sendCall<T>(
   call: Call<T>,
   signal: AbortSignal,
 ): Promise<T> {
-  const { spec, method, path, keyed } = call;
+  const { spec, method, path } = call;
   const result = await layer.fetch.requestRaw<T>(
     method,
     path,
@@ -311,8 +352,16 @@ async function sendCall<T>(
   }
   const write = method !== "GET" && method !== "HEAD";
   // Decided before decodeError, so the hook can turn neither into a retry nor into a success.
-  if (keyed && result.status > 0 && result.code !== undefined && KEY_ENDED_CODES.has(result.code)) {
-    throw actionErrorFromApiErr(result, write);
+  const { code } = result;
+  if (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code)) {
+    // account_mismatch is answered before the key lookup: it says nothing ran, unless a copy may have.
+    const mayHaveRun = code !== "account_mismatch" || call.sends.uncertain;
+    throw new ActionError(mayHaveRun ? MAY_HAVE_RUN : result.error, {
+      status: result.status,
+      code,
+      final: true,
+      ...(mayHaveRun && { mayHaveRun }),
+    });
   }
   // Transport failures (status 0) never reach decodeError, so retryNetwork
   // classification and cancellation semantics can't be rewritten by the hook.
@@ -347,8 +396,11 @@ async function sendCall<T>(
 /** Appended to a failure that leaves a write's effect unknown. */
 const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
 
+/** httpwire's codes for a handler that may have committed, keyed or not. */
+const MAY_HAVE_RUN_CODES = new Set(["outcome_unknown", "internal_error", "timeout"]);
+
 /** Whether `err` leaves a write's effect unknown: sent with no answer read, a refused redirect, an
- *  answer that is not this API's or does not parse, or httpwire's `outcome_unknown`. */
+ *  answer that is not this API's or does not parse, or one of {@link MAY_HAVE_RUN_CODES}. */
 function leavesUnknown(err: ApiErr): boolean {
   const { status, code } = err;
   return (
@@ -356,7 +408,7 @@ function leavesUnknown(err: ApiErr): boolean {
     (status === 0 && code === "redirect") ||
     (code === "unexpected" && err.body === undefined) ||
     (code === "decode" && status >= 200 && status < 300) ||
-    (code === "outcome_unknown" && status > 0)
+    (code !== undefined && status > 0 && MAY_HAVE_RUN_CODES.has(code))
   );
 }
 
@@ -368,9 +420,6 @@ function leavesUnknown(err: ApiErr): boolean {
  */
 function actionErrorFromApiErr(err: ApiErr, write: boolean): ActionError {
   const { status, error, code } = err;
-  if (code !== undefined && status > 0 && KEY_ENDED_CODES.has(code)) {
-    return new ActionError(MAY_HAVE_RUN, { status, code, mayHaveRun: true, final: true });
-  }
   if (write && leavesUnknown(err)) {
     const opts = { status, mayHaveRun: true, ...(code !== undefined && { code }) };
     return new ActionError(`${error}: ${MAY_HAVE_RUN}`, opts);

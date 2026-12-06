@@ -86,7 +86,7 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 | --- | --- | --- |
 | `invalid` | The request breaks a rule below, so nothing was sent | `status` 0 |
 | `cancelled`, `timeout`, `network` | No answer arrived. Your abort is `cancelled`, the time limit `timeout`, anything else `network` | `status` 0, `sent`: whether `fetch` was called |
-| `unexpected` | A redirect, or an answer without one well-formed `Wire-Version`, such as a proxy's login page. On a write, also an answer under another version | `status` (0 for a redirect), `headers`, `retryAfterMs` |
+| `unexpected` | A redirect, or an answer without one well-formed `Wire-Version`, such as a proxy's login page. On a write, also an answer under another version, except a 409 `wire_mismatch` refusal, which is `http` with `noEffect` and `preLookup` | `status` (0 for a redirect), `headers`, `retryAfterMs` |
 | `decode` | An undeclared success status, a body off its declared shape or media type, invalid JSON, or a throw from `decode` | `status`, `headers` |
 | `http` | An error body whose code `codes` lists | `status`, `code`, `noEffect`, `preLookup`, `envelope`, `headers`, `retryAfterMs` |
 | `refused` | An error body whose code `codes` does not list, such as a newer server's | `status`, `code`, `envelope`, `headers`, `retryAfterMs` |
@@ -96,7 +96,7 @@ An answer counts as the API's own only when it carries one `Wire-Version` of 16 
 
 A 304 counts as `notModified` only on a conditional GET, and is `decode` anywhere else. A 3xx other than a redirect is `decode` too.
 
-On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and `refused` all leave unknown whether the write ran. So does an `http` result with the code `outcome_unknown` on any write, keyed or not: the server cannot tell whether its handler committed. `noEffect` never lists that code. The library never resends a write on its own, and an unkeyed one has no key a resend could replay under, so read what the write did before the person sends it again.
+On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and `refused` all leave unknown whether the write ran, and so does an `http` result with the code `outcome_unknown`, `internal_error` or `timeout`, keyed or not. `noEffect` never lists these three. Any other `http` result on an unkeyed write ran nothing when `noEffect` is true, and otherwise is the server's answer. Nothing resends an unkeyed write on its own. Show a write that may have run as "may have run", and let the person read its result before sending it again.
 
 ## Bodies
 
@@ -108,6 +108,8 @@ On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and 
 ## Retry-After
 
 `retryAfterMs` is the envelope's `retry_after_ms`, else the `Retry-After` header's seconds or its HTTP date, a past date giving 0. It is absent when neither is there. The library never retries on its own.
+
+A code whose catalog entry has a delay (`store_unavailable`, `accounts_unavailable`, `idempotency_store_full`, `sealing_key_unavailable`) carries it as `retryAfterMs`, and so does `idempotency_in_flight`. A read may be sent again after it. A write is shown to the person, who resends it, a keyed one under the same key.
 
 ## Requests that are never sent
 
@@ -123,7 +125,7 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record. After it, for 30 days (httpwire's `SlotGrace`), the server answers `idempotency_record_expired`. The write does not run again either way. `keyedAction(windowMs)` holds one intent, the thing the person asked for once, and takes a `windowMs` of at most 30 days. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the server no longer knows the key, and a request under it runs as new. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
@@ -136,7 +138,7 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
 - `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
-- `canSend()` is true when nothing is in flight, no answer was `idempotency_record_expired` or `idempotency_record_stale`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window the server no longer replays the answer: it answers `idempotency_record_expired` and runs nothing. Either code leaves the outcome `mayHaveRun` for good, so read what the write did before the person acts again.
+- `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window a resend would run the write again, so `canSend()` is false: read what the write did before the person acts again. After either code a resend under the key only gets the same refusal back; the outcome stays as that answer settled it.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
@@ -170,16 +172,17 @@ const checkOnly = saved?.checkOnly === true || saved?.account !== view.expect;
 ```
 
 - `keyedAction(windowMs, saved)` restores `{key, firstSentAt}` as `mayHaveRun`, so the person's resend carries the same key and `canSend()` still ends at the saved window. A saved key that is not 22 to 255 letters, digits, `-` and `_`, or a `firstSentAt` that is not a finite number, throws a `TypeError`.
-- An entry marked check-only, after either terminal code, or one saved under another account, is never sent: show the draft and ask the person to check what the write did.
-- An entry past 30 days restores with `canSend()` false. Drop its key but keep the draft: a new send of it is a new intent.
+- An entry marked check-only, or one saved under another account, is never sent: show the draft and ask the person to check what the write did.
+- An entry past its window restores with `canSend()` false. Drop its key but keep the draft: a new send of it is a new intent.
 
 These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
-- an `http` result whose code is in `preLookup`
-- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
+- an `http` result whose code is in `preLookup`, on any copy after the first. On the first copy it is `notRun`
+- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
+- an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 
-httpwire's routing refusals, `not_found`, `method_not_allowed`, `host_not_allowed` and `loopback_only`, are `notRun` whether `codes` lists them or not: the server answers them before any handler. Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
+Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
 
 `newIdempotencyKey()` mints the same kind of key for code that keeps its own state. It works outside a secure context.
 

@@ -529,6 +529,14 @@ export async function clientRequest<T, E extends string>(
   }
   const { status, headers } = answer;
   if (!fromApi(headers, p.write, cfg.wireVersion, cfg.announced, cfg.onWireChanged)) {
+    if (
+      p.write &&
+      status === 409 &&
+      WIRE_VERSION.test(headers.get("Wire-Version") ?? "") &&
+      mediaType(headers) === "application/json"
+    ) {
+      return wireMismatch(answer, status, headers);
+    }
     release();
     return unexpected(status, headers);
   }
@@ -596,6 +604,47 @@ export async function clientRequest<T, E extends string>(
  * Rules 7 and 8: a 4xx or 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its
  * code, `refused` otherwise; any other body is `unexpected`. `onAuthLost` hears only these codes.
  */
+/** The error envelope `bytes` hold, or `undefined`. */
+function envelopeOf(bytes: ArrayBuffer): ErrorEnvelope | undefined {
+  try {
+    return decodeEnvelope(parseJson(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A write's 409 under another well-formed `Wire-Version`: httpwire's `wire_mismatch`, refused before
+ * anything ran (its catalog flags it NoEffect and PreLookup), is `http`; any other is `unexpected`.
+ */
+async function wireMismatch<E extends string>(
+  answer: Response,
+  status: number,
+  headers: Headers,
+): Promise<ClientResult<never, E>> {
+  let envelope: ErrorEnvelope | undefined;
+  try {
+    envelope = envelopeOf(await answer.arrayBuffer());
+  } catch {
+    envelope = undefined;
+  }
+  if (envelope?.code !== "wire_mismatch") {
+    return unexpected(status, headers);
+  }
+  return {
+    ok: false,
+    failure: "http",
+    status,
+    // httpwire can answer wire_mismatch on every write row, so the generated union holds it.
+    code: envelope.code as E,
+    noEffect: true,
+    preLookup: true,
+    envelope,
+    headers,
+    ...retryAfter(headers, envelope.retry_after_ms),
+  };
+}
+
 function refusal<E extends string>(
   cfg: Realm,
   p: Prepared,
@@ -603,12 +652,7 @@ function refusal<E extends string>(
   headers: Headers,
   bytes: ArrayBuffer,
 ): ClientResult<never, E> {
-  let envelope: ErrorEnvelope | undefined;
-  try {
-    envelope = decodeEnvelope(parseJson(bytes));
-  } catch {
-    envelope = undefined;
-  }
+  const envelope = envelopeOf(bytes);
   if (envelope === undefined) {
     return unexpected(status, headers);
   }

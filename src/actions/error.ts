@@ -14,6 +14,7 @@ export class ActionError extends Error implements ActionErrorLike {
   override readonly cause?: unknown;
   readonly mayHaveRun?: boolean;
   readonly final?: boolean;
+  readonly manualRetry?: boolean;
 
   constructor(
     message: string,
@@ -23,6 +24,7 @@ export class ActionError extends Error implements ActionErrorLike {
       cause?: unknown;
       mayHaveRun?: boolean;
       final?: boolean;
+      manualRetry?: boolean;
     },
   ) {
     super(message);
@@ -41,6 +43,9 @@ export class ActionError extends Error implements ActionErrorLike {
     }
     if (opts?.final === true) {
       this.final = true;
+    }
+    if (opts?.manualRetry === true) {
+      this.manualRetry = true;
     }
   }
 }
@@ -63,6 +68,7 @@ export function toActionError(e: unknown): ActionErrorLike {
       cause?: unknown;
       mayHaveRun?: boolean;
       final?: boolean;
+      manualRetry?: boolean;
     } = {
       message: e.message,
     };
@@ -80,6 +86,9 @@ export function toActionError(e: unknown): ActionErrorLike {
     }
     if (e.final === true) {
       r.final = true;
+    }
+    if (e.manualRetry === true) {
+      r.manualRetry = true;
     }
     return r;
   }

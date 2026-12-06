@@ -1,5 +1,7 @@
+import { WIRE_CODES } from "@cplieger/httpwire";
+
 import type { ClientResult } from "./client.js";
-import { KEY, newIdempotencyKey, SLOT_GRACE_MS } from "./key.js";
+import { KEY, newIdempotencyKey } from "./key.js";
 
 /**
  * What a Keyed write's answers settle about its effect: `done` it ran, `notRun` it did not and a
@@ -21,9 +23,9 @@ export interface KeyedAction {
   /** The `Date.now()` at which the first copy that may have been sent was started. */
   readonly firstSentAt: number | undefined;
   /**
-   * Whether `send` would send: nothing in flight, no answer `idempotency_record_expired` or
-   * `idempotency_record_stale` yet, and either no copy sent or the outcome `mayHaveRun` within
-   * `windowMs` of the first send, where the server replays rather than runs.
+   * Whether `send` would send: nothing in flight, no answer `idempotency_credential_changed` or
+   * `account_mismatch` yet, and either no copy sent or the outcome `mayHaveRun` within `windowMs`
+   * of the first send, where the server replays rather than runs.
    */
   canSend(): boolean;
   /**
@@ -48,30 +50,25 @@ const MAY_HAVE_RUN_CODES = new Set([
   "idempotency_credential_changed",
 ]);
 
-/**
- * httpwire's routing refusals, answered before any handler and not flagged NoEffect in its catalog
- * (httpwire catalog.go `serverPreLookup`): nothing ran, and a resend meets the same route.
- */
-const ROUTING_CODES = new Set([
-  "not_found",
-  "method_not_allowed",
-  "host_not_allowed",
-  "loopback_only",
-]);
+/** httpwire's own codes: one its catalog does not flag NoEffect may come from a handler that ran. */
+const LIBRARY_CODES: ReadonlySet<string> = new Set(WIRE_CODES);
 
 /**
- * @internal Codes on which the server has no answer for the key and runs nothing under it: a
- * resend under the key gets the same refusal, and only reading the outcome tells.
+ * @internal Codes a resend under the same key only meets again: the key belongs to another sign-in,
+ * or another account is signed in.
  */
 export const KEY_ENDED_CODES: ReadonlySet<string> = new Set([
-  "idempotency_record_expired",
-  "idempotency_record_stale",
+  "idempotency_credential_changed",
+  "account_mismatch",
 ]);
 
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
 
-/** What one result settles, or `undefined` when nothing was sent. */
-function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
+/**
+ * What one result settles, or `undefined` when nothing was sent. `first` is whether no earlier
+ * copy may have been sent, so a refusal before the key lookup means nothing ran.
+ */
+function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome | undefined {
   if (r.ok) {
     return "done";
   }
@@ -83,12 +80,17 @@ function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
     case "cancelled":
       return r.sent ? "mayHaveRun" : undefined;
     case "http":
-      if (MAY_HAVE_RUN_CODES.has(r.code) || KEY_ENDED_CODES.has(r.code) || r.preLookup) {
+      if (MAY_HAVE_RUN_CODES.has(r.code)) {
         return "mayHaveRun";
       }
-      return r.noEffect || ROUTING_CODES.has(r.code) ? "notRun" : "done";
+      if (r.preLookup) {
+        return first ? "notRun" : "mayHaveRun";
+      }
+      if (r.noEffect) {
+        return "notRun";
+      }
+      return LIBRARY_CODES.has(r.code) ? "mayHaveRun" : "done";
     case "refused":
-      return ROUTING_CODES.has(r.code) ? "notRun" : "mayHaveRun";
     case "unexpected":
     case "decode":
     case "truncated":
@@ -99,12 +101,11 @@ function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
 /**
  * Start one intent of a Keyed row whose spec has `replay.windowMs` of `windowMs`, or restore a
  * `saved` one as `mayHaveRun`; a changed request is a new intent. Throws a `TypeError` unless
- * `windowMs` is a positive integer of at most 30 days, under httpwire's `SlotGrace` so no key the
- * server has forgotten is sent again, and a `saved` key is a key and its time a finite number.
+ * `windowMs` is a positive safe integer, a `saved` key a key and its time a finite number.
  */
 export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
-  if (!Number.isSafeInteger(windowMs) || windowMs <= 0 || windowMs > SLOT_GRACE_MS) {
-    throw new TypeError("keyedAction: windowMs must be a positive integer of at most 30 days");
+  if (!Number.isSafeInteger(windowMs) || windowMs <= 0) {
+    throw new TypeError("keyedAction: windowMs must be a positive integer");
   }
   const restored = saved === undefined ? undefined : { key: saved.key, at: saved.firstSentAt };
   if (
@@ -142,7 +143,7 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
       firstSentAt ??= Date.now();
       try {
         const result = await request(key);
-        const now = settled(result);
+        const now = settled(result, before.outcome === undefined);
         if (now === undefined) {
           ({ outcome, firstSentAt } = before);
         } else {

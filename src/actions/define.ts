@@ -1,4 +1,4 @@
-import { newIdempotencyKey, SLOT_GRACE_MS } from "../fetch/key.js";
+import { newIdempotencyKey } from "../fetch/key.js";
 
 import { notifyError, notifySuccess } from "./notifier.js";
 import { toActionError } from "./error.js";
@@ -93,11 +93,10 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
 /** One attempt of a dispatch, as `ActionDefinition.run`. */
 type Attempt<TArgs, TResult, TOp> = ActionDefinition<TArgs, TResult, TOp>["run"];
 
-/** What a keyed dispatch's notification Retry resends: its key, when it was first sent, and its
- *  attempt, which keeps the request it prepared. */
+/** What a keyed dispatch's notification Retry resends: its key and its attempt, which keeps the
+ *  request it prepared and decides whether that may still be sent. */
 interface Resend<TArgs, TResult, TOp> {
   readonly key: string;
-  readonly firstSentAt: number;
   readonly run: Attempt<TArgs, TResult, TOp>;
 }
 
@@ -569,9 +568,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const ctx: ActionContext =
       idemKey !== null ? { instanceID: id, idempotencyKey: idemKey } : { instanceID: id };
     const again: Resend<TArgs, TResult, TOp> | null =
-      idemKey === null
-        ? null
-        : { key: idemKey, firstSentAt: resend?.firstSentAt ?? startedAt, run };
+      idemKey === null ? null : { key: idemKey, run };
 
     const runSignal =
       def.timeout !== undefined
@@ -755,7 +752,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           throw e;
         }
         const err = toActionError(e);
-        if (!shouldRetry(err, false)) {
+        if (!shouldRetry(err, false, ctx.idempotencyKey !== undefined)) {
           attachAttempts(e, attempt);
           throw e;
         }
@@ -796,14 +793,15 @@ export function createAction<TArgs, TResult, TOp = unknown>(
 
   // Construction refuses retry and retryable on a sensitive definition; this
   // check ignores them too, for a definition that gains them later. Both the
-  // automatic retry and the retry button go through it; only the button
-  // resending the same key (`sameKey`) may resend a write that may have run.
-  function shouldRetry(err: ActionErrorLike, sameKey: boolean): boolean {
+  // automatic retry and the retry button (`byPerson`) go through it; only the
+  // button resends a write that may have run, and only under its key (`keyed`).
+  function shouldRetry(err: ActionErrorLike, byPerson: boolean, keyed: boolean): boolean {
     if (
       def.sensitive === true ||
       def.retryable === undefined ||
       err.final === true ||
-      (err.mayHaveRun === true && !sameKey)
+      (!byPerson && (err.mayHaveRun === true || err.manualRetry === true)) ||
+      (err.mayHaveRun === true && !keyed)
     ) {
       return false;
     }
@@ -864,7 +862,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     err: ActionErrorLike,
     again: Resend<TArgs, TResult, TOp> | null,
   ): { onClick: () => void } | undefined {
-    if (!shouldRetry(err, again !== null)) {
+    if (!shouldRetry(err, true, again !== null)) {
       return undefined;
     }
     let frozenArgs: TArgs;
@@ -884,8 +882,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     let used = false;
     return {
       onClick: () => {
-        // Past SlotGrace the server may have forgotten the key and would run it again.
-        if (used || (again !== null && Date.now() - again.firstSentAt >= SLOT_GRACE_MS)) {
+        if (used) {
           return;
         }
         used = true;

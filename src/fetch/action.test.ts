@@ -13,8 +13,7 @@ import { keyedRow } from "./test-helpers/keyed-row.js";
 
 const WIRE = "0123456789abcdef";
 const WINDOW = 60_000;
-/** httpwire's SlotGrace: how long past its window the server remembers a key. */
-const SLOT_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+const SAVED_KEY = "0b5f2c1e-8d4a-4f3b-9c2d-1a2b3c4d5e6f";
 
 afterEach(() => {
   _resetClientForTest();
@@ -48,7 +47,8 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
     ["ok", OK, "done"],
     ["a kept refusal with an effect", http("job_busy", false, false), "done"],
     ["a kept no-effect refusal", http("stale_version", true, false), "notRun"],
-    ["a pre-lookup refusal", http("account_mismatch", true, true), "mayHaveRun"],
+    ["a first copy's pre-lookup refusal", http("cross_origin_refused", true, true), "notRun"],
+    ["a first copy's account_mismatch", http("account_mismatch", true, true), "notRun"],
     ["store_unavailable", http("store_unavailable", true, false), "mayHaveRun"],
     ["internal_error", http("internal_error", false, false), "mayHaveRun"],
     ["the handler's timeout code", http("timeout", false, false), "mayHaveRun"],
@@ -60,8 +60,6 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
       http("idempotency_credential_changed", true, false),
       "mayHaveRun",
     ],
-    ["idempotency_record_expired", http("idempotency_record_expired", true, false), "mayHaveRun"],
-    ["idempotency_record_stale", http("idempotency_record_stale", true, false), "mayHaveRun"],
     [
       "refused",
       {
@@ -74,8 +72,12 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
       },
       "mayHaveRun",
     ],
-    ["not_found, a routing refusal", http("not_found", false, false), "notRun"],
-    ["method_not_allowed, a routing refusal", http("method_not_allowed", false, false), "notRun"],
+    ["not_found, a library code without noEffect", http("not_found", false, false), "mayHaveRun"],
+    [
+      "host_not_allowed, a library code without noEffect",
+      http("host_not_allowed", false, false),
+      "mayHaveRun",
+    ],
     [
       "not_found refused, outside the row's codes",
       {
@@ -86,7 +88,7 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
         envelope: { code: "not_found", message: "m", remediation: "r", request_id: "q" },
         headers,
       },
-      "notRun",
+      "mayHaveRun",
     ],
     ["unexpected", { ok: false, failure: "unexpected", status: 502, headers }, "mayHaveRun"],
     ["decode", { ok: false, failure: "decode", status: 201, headers }, "mayHaveRun"],
@@ -119,7 +121,10 @@ describe("keyedAction settles", () => {
     expect(action.outcome).toBeUndefined();
     await expect(action.send(() => Promise.resolve(result))).resolves.toBe(result);
     expect(action.outcome).toBe(want);
-    expect(action.canSend()).toBe(want === "mayHaveRun" && !name.startsWith("idempotency_record"));
+    const ended = ["account_mismatch", "idempotency_credential_changed"].some((c) =>
+      name.includes(c),
+    );
+    expect(action.canSend()).toBe(want === "mayHaveRun" && !ended);
   });
 
   it.each(NOTHING_SENT)("nothing on %s", async (_name, result) => {
@@ -140,12 +145,23 @@ describe("keyedAction settles", () => {
     expect(action.firstSentAt).toBe(1_000_000);
   });
 
-  it("a routing refusal on a resend after a lost reply as notRun", async () => {
+  it.each([
+    ["a pre-lookup refusal", http("cross_origin_refused", true, true), true],
+    ["account_mismatch, ending the key", http("account_mismatch", true, true), false],
+    ["a library code without noEffect", http("not_found", false, false), true],
+  ])("%s on a copy after a lost reply as mayHaveRun", async (_name, result, sendable) => {
     const action = keyedAction(WINDOW);
     await action.send(() => Promise.resolve(LOST));
-    await action.send(() => Promise.resolve(http("not_found", false, false)));
-    expect(action.outcome).toBe("notRun");
-    expect(action.canSend()).toBe(false);
+    await action.send(() => Promise.resolve(result));
+    expect(action.outcome).toBe("mayHaveRun");
+    expect(action.canSend()).toBe(sendable);
+  });
+
+  it("a pre-lookup refusal on a restored intent's first send here as mayHaveRun", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const restored = keyedAction(WINDOW, { key: SAVED_KEY, firstSentAt: 1_000_000 });
+    await restored.send(() => Promise.resolve(http("cross_origin_refused", true, true)));
+    expect(restored.outcome).toBe("mayHaveRun");
   });
 
   it("a throwing request as mayHaveRun, rethrowing it", async () => {
@@ -233,7 +249,7 @@ describe("keyedAction sends", () => {
     expect(action.canSend()).toBe(true);
   });
 
-  it.each([0, -1, 1.5, Number.NaN, SLOT_GRACE_MS + 1, Number.MAX_SAFE_INTEGER + 1])(
+  it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
     "refuses a window of %s",
     (windowMs) => {
       expect(() => keyedAction(windowMs)).toThrow(TypeError);
@@ -242,8 +258,6 @@ describe("keyedAction sends", () => {
 });
 
 describe("keyedAction restored", () => {
-  const SAVED_KEY = "0b5f2c1e-8d4a-4f3b-9c2d-1a2b3c4d5e6f";
-
   it("from what a mayHaveRun intent exposes, sending its saved key", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const first = keyedAction(WINDOW);
@@ -287,15 +301,6 @@ describe("keyedAction restored", () => {
   it("past the saved window as not sendable", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1_000_000 + WINDOW);
     const restored = keyedAction(WINDOW, { key: SAVED_KEY, firstSentAt: 1_000_000 });
-    expect(restored.canSend()).toBe(false);
-    const request = vi.fn(() => Promise.resolve(OK));
-    await expect(restored.send(request)).resolves.toMatchObject({ failure: "invalid" });
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it("a key older than httpwire's SlotGrace as never sendable, whatever the window", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(1_000_000 + SLOT_GRACE_MS);
-    const restored = keyedAction(SLOT_GRACE_MS, { key: SAVED_KEY, firstSentAt: 1_000_000 });
     expect(restored.canSend()).toBe(false);
     const request = vi.fn(() => Promise.resolve(OK));
     await expect(restored.send(request)).resolves.toMatchObject({ failure: "invalid" });
@@ -373,29 +378,18 @@ describe("keyedAction over clientRequest", () => {
   });
 
   it.each([
-    ["past the window, as idempotency_record_expired", false, WINDOW],
-    ["on an unconfirmed record, as idempotency_record_stale", true, 1],
-  ])("a resend answered %s runs nothing and ends the intent", async (_name, unconfirmed, later) => {
+    ["just inside the window replays, running once", WINDOW - 1, 2, 1],
+    ["at the window's end sends nothing", WINDOW, 1, 1],
+  ])("a person's resend %s", async (_name, later, sends, runs) => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    const row = keyedRow({
-      windowMs: WINDOW,
-      wireVersion: WIRE,
-      loseFirstReply: true,
-      unconfirmed,
-    });
+    const row = keyedRow({ windowMs: WINDOW, wireVersion: WIRE, loseFirstReply: true });
     configureClient({ wireVersion: WIRE, fetchFn: row.fetchFn });
-    // The client's window is shorter than the server's, as when the clock moved between sends.
-    const action = keyedAction(WINDOW + 1);
+    const action = keyedAction(WINDOW);
     const send = () => action.send((key) => clientRequest(save, (v) => v, { key }));
     await expect(send()).resolves.toMatchObject({ failure: "network", sent: true });
     now.mockReturnValue(1_000_000 + later);
-    expect(action.canSend()).toBe(true);
     await send();
-    expect(row.runs()).toBe(1);
-    expect(action.outcome).toBe("mayHaveRun");
-    expect(action.canSend()).toBe(false);
-    const request = vi.fn(() => Promise.resolve(OK));
-    await expect(action.send(request)).resolves.toMatchObject({ failure: "invalid" });
-    expect(request).not.toHaveBeenCalled();
+    expect(row.keys).toHaveLength(sends);
+    expect(row.runs()).toBe(runs);
   });
 });

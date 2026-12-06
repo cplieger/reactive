@@ -150,3 +150,47 @@ describe("clientRequest and Wire-Version", () => {
     expect(error).toHaveBeenCalledWith(expect.any(String), boom);
   });
 });
+
+describe("clientRequest and a write's refusal under another version", () => {
+  const envelope = (code: string) =>
+    JSON.stringify({ code, message: "m", remediation: "r", request_id: "q" });
+  const refusing =
+    (status: number, body: string, wire: string): typeof fetch =>
+    () =>
+      Promise.resolve(
+        new Response(body, {
+          status,
+          headers: { "Content-Type": "application/json", "Wire-Version": wire },
+        }),
+      );
+
+  it("is http for a 409 wire_mismatch, refused before anything ran, and reports the version", async () => {
+    const onWireChanged = vi.fn();
+    configureClient({
+      wireVersion: WIRE,
+      onWireChanged,
+      fetchFn: refusing(409, envelope("wire_mismatch"), OTHER),
+    });
+    const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
+    expect(r).toMatchObject({
+      ok: false,
+      failure: "http",
+      status: 409,
+      code: "wire_mismatch",
+      noEffect: true,
+      preLookup: true,
+    });
+    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith(OTHER);
+  });
+
+  it.each([
+    ["another code", 409, envelope("conflict"), OTHER],
+    ["another status", 426, envelope("wire_mismatch"), OTHER],
+    ["a malformed version", 409, envelope("wire_mismatch"), "FEDCBA9876543210"],
+    ["a body that is not an envelope", 409, "<html></html>", OTHER],
+  ])("is unexpected for %s", async (_name, status, body, wire) => {
+    configureClient({ wireVersion: WIRE, fetchFn: refusing(status, body, wire) });
+    const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
+    expect(r).toMatchObject(unexpected(status));
+  });
+});

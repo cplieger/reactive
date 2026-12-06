@@ -86,7 +86,12 @@ describe("apiAction — idempotency key", () => {
         .mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
       const action = apiAction<{ id: string }>({
         name: "test.idem_retry_button",
-        request: ({ id }) => ({ method: "POST", path: `/api/${id}`, body: {} }),
+        request: ({ id }) => ({
+          method: "POST",
+          path: `/api/${id}`,
+          body: {},
+          replay: { windowMs: 60_000 },
+        }),
         idempotencyKey,
         retryable: () => true,
         error: "Failed",
@@ -135,7 +140,12 @@ describe("apiAction over a Keyed row", () => {
   const keyedWrite = () =>
     apiAction<undefined>({
       name: "test.idem_keyed_row",
-      request: () => ({ method: "POST", path: "/api/notes", body: {} }),
+      request: () => ({
+        method: "POST",
+        path: "/api/notes",
+        body: {},
+        replay: { windowMs: WINDOW },
+      }),
       idempotencyKey: true,
       retryable: () => true,
       error: "Failed",
@@ -158,14 +168,14 @@ describe("apiAction over a Keyed row", () => {
   });
 
   it.each([
-    ["past the window, as idempotency_record_expired", false, WINDOW],
-    ["on an unconfirmed record, as idempotency_record_stale", true, 1],
+    ["at the window's end", WINDOW],
+    ["long after it", 10 * WINDOW],
   ])(
-    "reports a retry answered %s as may already be saved, with no further retry",
-    async (_name, unconfirmed, later) => {
+    "sends nothing when the retry is clicked %s, reporting it may already be saved",
+    async (_name, later) => {
       vi.mocked(notifyError).mockClear();
       const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-      const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true, unconfirmed });
+      const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true });
       vi.stubGlobal("fetch", row.fetchFn);
       await keyedWrite().dispatch(undefined);
       now.mockReturnValue(1_000_000 + later);
@@ -173,14 +183,46 @@ describe("apiAction over a Keyed row", () => {
       await vi.waitFor(() => {
         expect(notifyError).toHaveBeenCalledTimes(2);
       });
+      expect(row.keys).toHaveLength(1);
       expect(row.runs()).toBe(1);
-      expect(row.keys).toEqual([row.keys[0], row.keys[0]]);
       expect(vi.mocked(notifyError).mock.calls[1]?.[0]).toBe(
         "Failed: it may already be saved; check before sending it again",
       );
       expect(retryOf(1)).toBeUndefined();
     },
   );
+
+  it("sends nothing on a retry of a keyed write whose spec gives no window", async () => {
+    vi.mocked(notifyError).mockClear();
+    const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true });
+    vi.stubGlobal("fetch", row.fetchFn);
+    await apiAction<undefined>({
+      name: "test.idem_no_window",
+      request: () => ({ method: "POST", path: "/api/notes", body: {} }),
+      idempotencyKey: true,
+      retryable: () => true,
+      error: "Failed",
+    }).dispatch(undefined);
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(2);
+    });
+    expect(row.keys).toHaveLength(1);
+  });
+
+  it.each([0, -1, 1.5])("fails a replay window of %s as invalid, sending nothing", async (w) => {
+    const action = apiAction<undefined>({
+      name: "test.idem_bad_window",
+      request: () => ({ method: "POST", path: "/api/x", body: {}, replay: { windowMs: w } }),
+      idempotencyKey: true,
+      error: false,
+    });
+    await expect(action.dispatch(undefined).outcome).resolves.toMatchObject({
+      status: "error",
+      error: { code: "invalid" },
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe("apiAction — response edge cases", () => {

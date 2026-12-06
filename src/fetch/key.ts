@@ -1,9 +1,6 @@
 /** @internal httpwire's idempotency key grammar: 22 to 255 base64url characters. */
 export const KEY = /^[A-Za-z0-9_-]{22,255}$/;
 
-/** @internal httpwire's `SlotGrace`: how long past its window the server remembers a key. */
-export const SLOT_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
-
 /** A random UUIDv4, canonical lowercase; `crypto.getRandomValues` works outside a secure context. */
 export function newIdempotencyKey(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));

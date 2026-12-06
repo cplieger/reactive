@@ -16,8 +16,7 @@ import { _resetForTest as resetRegistry } from "./registry.js";
 import { RETRY_STANDARD } from "./types.js";
 
 const WIRE = "0123456789abcdef";
-/** httpwire's SlotGrace. */
-const SLOT_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+const WINDOW = 60_000;
 const UUID = /^"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/;
 
 beforeEach(() => {
@@ -47,7 +46,12 @@ const messageOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]
 const write = (over: Record<string, unknown> = {}) =>
   apiAction<string, unknown, string>({
     name: "test.may_have_run",
-    request: (id) => ({ method: "POST", path: `/api/notes/${id}`, body: { text: "t" } }),
+    request: (id) => ({
+      method: "POST",
+      path: `/api/notes/${id}`,
+      body: { text: "t" },
+      replay: { windowMs: WINDOW },
+    }),
     idempotencyKey: true,
     retryable: retryNetwork,
     retry: RETRY_STANDARD,
@@ -151,28 +155,99 @@ describe("apiAction, a write whose reply is lost", () => {
   });
 });
 
-describe("apiAction, a write answered outcome_unknown", () => {
+const envelope = (code: string) => ({
+  error: "e",
+  code,
+  message: "m",
+  remediation: "r",
+  request_id: "q",
+});
+
+describe("apiAction, a write answered with a code for a handler that may have committed", () => {
+  it.each(
+    (
+      [
+        ["outcome_unknown", 502],
+        ["internal_error", 500],
+        ["timeout", 503],
+      ] as const
+    ).flatMap(([code, status]) =>
+      [undefined, true].map(
+        (key) => [code, status, key === true ? "keyed" : "unkeyed", key] as const,
+      ),
+    ),
+  )(
+    "%s (%s) is sent once, %s, and kept as may have run",
+    async (code, status, _k, idempotencyKey) => {
+      const fetchFn = vi.fn<typeof fetch>(() => json(envelope(code), status));
+      configureApi({ fetchFn, wireVersion: WIRE });
+      const rollback = vi.fn();
+      const outcome = await write({
+        idempotencyKey,
+        retryable: () => true,
+        optimistic: () => "op",
+        rollback,
+      }).dispatch("n1").outcome;
+      expect(outcome).toMatchObject({ status: "error", error: { status, code, mayHaveRun: true } });
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(rollback).not.toHaveBeenCalled();
+      expect(retryOf(0) !== undefined).toBe(idempotencyKey === true);
+    },
+  );
+});
+
+describe("apiAction, a failed write to an httpwire API", () => {
   it.each([
-    ["unkeyed", undefined],
-    ["keyed", true],
-  ] as const)("is sent once, %s, and kept as may have run", async (_name, idempotencyKey) => {
+    [408, "request_timeout"],
+    [429, "rate_limited"],
+    [502, "bad_gateway"],
+    [503, "store_unavailable"],
+    [504, "gateway_timeout"],
+  ])("answered %s is sent once before any click, and Retry resends it", async (status, code) => {
+    const fetchFn = vi.fn<typeof fetch>(() => json(envelope(code), status));
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const outcome = await write({ idempotencyKey: undefined }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { status, code, manualRetry: true } });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    fetchFn.mockImplementation(() => json({}));
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("is retried on a read", async () => {
+    const fetchFn = vi.fn<typeof fetch>(() => json(envelope("store_unavailable"), 503));
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const read = write({
+      idempotencyKey: undefined,
+      retry: { count: 2, delay: 1 },
+      request: () => ({ method: "GET", path: "/api/notes" }),
+    });
+    await read.dispatch("n1").outcome;
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("answered wire_mismatch under another version is the refusal, before anything ran", async () => {
+    const onWireChanged = vi.fn();
     const fetchFn = vi.fn<typeof fetch>(() =>
-      json(
-        { error: "e", code: "outcome_unknown", message: "m", remediation: "r", request_id: "q" },
-        502,
+      Promise.resolve(
+        new Response(JSON.stringify(envelope("wire_mismatch")), {
+          status: 409,
+          headers: { "Content-Type": "application/json", "Wire-Version": "1111111111111111" },
+        }),
       ),
     );
-    configureApi({ fetchFn, wireVersion: WIRE });
+    configureApi({ fetchFn, wireVersion: WIRE, onWireChanged });
     const rollback = vi.fn();
-    const outcome = await write({ idempotencyKey, optimistic: () => "op", rollback }).dispatch("n1")
-      .outcome;
+    const outcome = await write({ optimistic: () => "op", rollback }).dispatch("n1").outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { status: 502, code: "outcome_unknown", mayHaveRun: true },
+      error: { status: 409, code: "wire_mismatch" },
     });
-    expect(fetchFn).toHaveBeenCalledTimes(1);
-    expect(rollback).not.toHaveBeenCalled();
-    expect(retryOf(0) !== undefined).toBe(idempotencyKey === true);
+    expect(outcome).not.toMatchObject({ error: { mayHaveRun: true } });
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith("1111111111111111");
   });
 });
 
@@ -184,6 +259,7 @@ describe("apiAction, the notification's Retry", () => {
       method: "POST" as const,
       path: `/api/notes/${id}`,
       body: { text: "t" },
+      replay: { windowMs: WINDOW },
     }));
     configureApi({ fetchFn: fetchA, prepareHeaders: (h) => void h.set("X-Backend", "A") });
     await write({ request, retry: undefined }).dispatch("n1").outcome;
@@ -276,24 +352,38 @@ describe("apiAction, the notification's Retry", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
-  it("sends nothing from SlotGrace after the first send, through a chain of Retries", async () => {
+  it("resends under one key through a chain of Retries, and sends nothing past the window", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const fetchFn = vi.fn<typeof fetch>(lost);
     configureApi({ fetchFn });
     await write({ retry: undefined }).dispatch("n1").outcome;
-    now.mockReturnValue(1_000_000 + SLOT_GRACE_MS - 1);
+    now.mockReturnValue(1_000_000 + WINDOW - 2);
     retryOf(0)?.onClick();
     await vi.waitFor(() => {
       expect(notifyError).toHaveBeenCalledTimes(2);
     });
-    now.mockReturnValue(1_000_000 + SLOT_GRACE_MS);
+    now.mockReturnValue(1_000_000 + WINDOW - 1);
     retryOf(1)?.onClick();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(fetchFn).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(3);
+    });
+    retryOf(1)?.onClick();
+    now.mockReturnValue(1_000_000 + WINDOW);
+    retryOf(2)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(4);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    const keys = new Set(fetchFn.mock.calls.map(([, init]) => keyOf(init)));
+    expect(keys.size).toBe(1);
+    expect(messageOf(3)).toBe(
+      "Save failed: it may already be saved; check before sending it again",
+    );
+    expect(retryOf(3)).toBeUndefined();
   });
 });
 
-describe("apiAction, a keyed write answered with a terminal code", () => {
+describe("apiAction, a write answered with a code that ends its key", () => {
   const hooks: readonly (readonly [string, () => unknown])[] = [
     ["turns it into success", () => ({ kind: "success", value: "saved" })],
     [
@@ -302,17 +392,21 @@ describe("apiAction, a keyed write answered with a terminal code", () => {
     ],
   ];
   it.each(
-    ["idempotency_record_expired", "idempotency_record_stale"].flatMap((code) =>
-      hooks.map(([name, hook]) => [code, name, hook] as const),
+    (
+      [
+        ["idempotency_credential_changed", true],
+        ["account_mismatch", false],
+      ] as const
+    ).flatMap(([code, mayHaveRun]) =>
+      hooks.map(([name, hook]) => [code, name, hook, mayHaveRun] as const),
     ),
-  )("%s fails before a decodeError that %s", async (code, _name, hook) => {
-    const fetchFn = vi.fn<typeof fetch>(() =>
-      json({ error: "e", code, message: "m", remediation: "r", request_id: "q" }, 422),
-    );
+  )("%s fails before a decodeError that %s", async (code, _name, hook, mayHaveRun) => {
+    const fetchFn = vi.fn<typeof fetch>(() => json(envelope(code), 409));
     configureApi({ fetchFn, wireVersion: WIRE });
     const decodeError = vi.fn((_i: ApiErrorInfo) => hook() as never);
     const outcome = await write({ decodeError, retryable: () => true }).dispatch("n1").outcome;
-    expect(outcome).toMatchObject({ status: "error", error: { code, mayHaveRun: true } });
+    expect(outcome).toMatchObject({ status: "error", error: { code, final: true } });
+    expect(outcome.status === "error" && outcome.error.mayHaveRun === true).toBe(mayHaveRun);
     expect(decodeError).not.toHaveBeenCalled();
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(retryOf(0)).toBeUndefined();
