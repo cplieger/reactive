@@ -209,6 +209,9 @@ export interface Prepared {
   readonly write: boolean;
   readonly signal: AbortSignal | undefined;
   readonly timeoutMs: number;
+  /** Sent with If-None-Match. */
+  readonly conditional: boolean;
+  readonly answers: ReadonlyMap<number, AnswerShape>;
 }
 
 type Fields<K extends string> = Partial<Readonly<Record<K, unknown>>>;
@@ -273,9 +276,14 @@ function routeMatches(route: string, method: string, pathname: string): boolean 
   return got.length === want.length;
 }
 
-function validAnswer(shape: unknown): boolean {
-  const s: Fields<"body" | "types"> | undefined = ownCopy(shape);
-  return s?.body === "none" || s?.body === "json" || (s?.body === "bytes" && isStrings(s.types));
+/** A copy of an answer shape, each field read once; `undefined` for an unknown shape. */
+function shapeOf(v: unknown): AnswerShape | undefined {
+  const s: Fields<"body" | "types"> | undefined = ownCopy(v);
+  const types: unknown = Array.isArray(s?.types) ? [...(s.types as unknown[])] : undefined;
+  if (s?.body === "none" || s?.body === "json") {
+    return { body: s.body };
+  }
+  return s?.body === "bytes" && isStrings(types) ? { body: "bytes", types } : undefined;
 }
 
 /**
@@ -323,9 +331,15 @@ export function prepare(
     return undefined;
   }
   const write = method !== "GET" && method !== "HEAD";
-  const answerShapes = Object.entries(answers);
+  const shapes = new Map<number, AnswerShape>();
+  for (const [status, v] of Object.entries(answers)) {
+    const shape = shapeOf(v);
+    if (!/^2\d\d$/.test(status) || shape === undefined) {
+      return undefined;
+    }
+    shapes.set(Number(status), shape);
+  }
   if (
-    !answerShapes.every(([status, shape]) => /^2\d\d$/.test(status) && validAnswer(shape)) ||
     (ifNoneMatch !== undefined && (method !== "GET" || typeof ifNoneMatch !== "string")) ||
     (body !== undefined && !write)
   ) {
@@ -343,7 +357,7 @@ export function prepare(
     setsAccount === true ||
     ifNoneMatch !== undefined ||
     body?.kind === "bytes" ||
-    answerShapes.some(([, shape]) => ownCopy(shape)?.["body"] === "bytes") ||
+    [...shapes.values()].some((shape) => shape.body === "bytes") ||
     typeof key !== "string" ||
     !KEY.test(key)
   ) {
@@ -396,10 +410,9 @@ export function prepare(
     }
     // The declared media types, then the error envelope's, so a proxy can tell what the page reads.
     const accept = new Set<string>();
-    for (const [, shape] of answerShapes) {
-      const { body: kind, types }: Fields<"body" | "types"> = ownCopy(shape) ?? {};
-      if (kind === "bytes" && isStrings(types)) {
-        types.forEach((t) => accept.add(t));
+    for (const shape of shapes.values()) {
+      if (shape.body === "bytes") {
+        shape.types.forEach((t) => accept.add(t));
       }
     }
     accept.add("application/json");
@@ -439,6 +452,8 @@ export function prepare(
     write,
     signal: signal instanceof AbortSignal ? signal : undefined,
     timeoutMs: typeof timeoutMs === "number" ? timeoutMs : API_TIMEOUT_MS,
+    conditional: ifNoneMatch !== undefined,
+    answers: shapes,
   };
 }
 
@@ -460,7 +475,7 @@ export function clientRequest<T, E extends string, S extends number = number>(
 ): Promise<ClientResult<T, E, S> | NotModified>;
 export async function clientRequest<T, E extends string>(
   spec: EndpointSpec | ConditionalSpec,
-  _decode: (value: unknown, status: number) => T,
+  decode: (value: unknown, status: number) => T,
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E> | NotModified> {
   const cfg = realm;
@@ -501,13 +516,132 @@ export async function clientRequest<T, E extends string>(
     cfg.announced.add(version);
     callHook("onWireChanged", cfg.onWireChanged, version);
   }
+  const { status, headers } = answer;
   if (!fromApi || (p.write && version !== cfg.wireVersion)) {
     release();
-    return { ok: false, failure: "unexpected", status: answer.status, headers: answer.headers };
+    return { ok: false, failure: "unexpected", status, headers };
   }
-  // Rules 5 to 9 do not read the body yet: an answer from this API is decode.
-  release();
-  return { ok: false, failure: "decode", status: answer.status, headers: answer.headers };
+  const decodeFailed = { ok: false, failure: "decode", status, headers } as const;
+  if (status === 304) {
+    release();
+    return p.conditional ? { ok: true, status: 304, notModified: true, headers } : decodeFailed;
+  }
+  const shape = p.answers.get(status);
+  const type = mediaType(headers);
+  if (
+    shape === undefined ||
+    (shape.body === "json" && type !== "application/json") ||
+    (shape.body === "bytes" && !shape.types.some((t) => t.toLowerCase() === type))
+  ) {
+    release();
+    // Rule 7's envelope is not read yet: every 4xx or 5xx is rule 8's.
+    return status >= 400 ? { ok: false, failure: "unexpected", status, headers } : decodeFailed;
+  }
+  let body: Blob | ArrayBuffer;
+  try {
+    body = shape.body === "bytes" ? await answer.blob() : await answer.arrayBuffer();
+  } catch {
+    const source = winner();
+    if (source !== undefined) {
+      return noAnswer(source === "caller" ? "cancelled" : "timeout", true);
+    }
+    return { ok: false, failure: "truncated", status, headers };
+  }
+  try {
+    let data: T;
+    if (body instanceof Blob) {
+      data = decode(body, status);
+    } else if (shape.body === "none") {
+      if (body.byteLength !== 0) {
+        return decodeFailed;
+      }
+      // A none answer's data is undefined; the caller's T admits it.
+      data = undefined as T;
+    } else {
+      data = decode(parseJson(body), status);
+    }
+    return { ok: true, status, data, headers };
+  } catch {
+    return decodeFailed;
+  }
+}
+
+/** The answer's media type, type and subtype lowercased, parameters dropped. */
+function mediaType(headers: Headers): string {
+  return (headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+const STRING_TOKEN = /"(?:[^"\\]|\\.)*"/y;
+const NUMBER_TOKEN = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Parse a JSON body, throwing on bytes that are not UTF-8, text that is not JSON, an object naming
+ * a member twice (as Go's DecodeEnvelope refuses), or a number token {@link keepsNumber} refuses.
+ */
+function parseJson(bytes: ArrayBuffer): unknown {
+  const text = utf8.decode(bytes);
+  const value: unknown = JSON.parse(text);
+  // JSON.parse keeps the last of two same-named members, so the text is scanned for them.
+  const members: (Set<string> | undefined)[] = [];
+  let atName = false;
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    const token =
+      c === '"' ? STRING_TOKEN : c === "-" || /\d/.test(c ?? "") ? NUMBER_TOKEN : undefined;
+    if (token !== undefined) {
+      token.lastIndex = i;
+      const t = token.exec(text)?.[0] ?? "";
+      i += t.length;
+      const names = members.at(-1);
+      if (token === NUMBER_TOKEN && !keepsNumber(t)) {
+        throw new SyntaxError(`number ${t} is not kept exactly`);
+      }
+      if (token === STRING_TOKEN && atName && names !== undefined) {
+        const name = JSON.parse(t) as string;
+        if (names.has(name)) {
+          throw new SyntaxError(`member ${t} named twice`);
+        }
+        names.add(name);
+        atName = false;
+      }
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      members.push(c === "{" ? new Set() : undefined);
+    } else if (c === "}" || c === "]") {
+      members.pop();
+    }
+    if (c === "{" || c === "," || c === "[" || c === "}" || c === "]") {
+      atName = (c === "{" || c === ",") && members.at(-1) !== undefined;
+    }
+    i++;
+  }
+  return value;
+}
+
+/**
+ * Whether a JSON number token survives as a number: a fraction passes, an integer value only when
+ * it is a safe integer and the token's exact decimal value, so `1.00000000000000001` and
+ * `9007199254740993` are refused.
+ */
+function keepsNumber(token: string): boolean {
+  const v = Number(token);
+  if (!Number.isInteger(v)) {
+    return Number.isFinite(v);
+  }
+  if (!Number.isSafeInteger(v)) {
+    return false;
+  }
+  const [, int = "", frac = "", exp = "0"] =
+    /^-?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token) ?? [];
+  const digits = (int + frac).replace(/0+$/, "");
+  if (/^0*$/.test(digits)) {
+    return true;
+  }
+  const e = Number(exp) - frac.length + (int + frac).length - digits.length;
+  // Past 10^15 a nonzero mantissa is no safe integer, so the power stays small.
+  return e >= 0 && e < 16 && BigInt(digits) * 10n ** BigInt(e) === BigInt(Math.abs(v));
 }
 
 /** Call an app's hook, reporting a throw with `console.error` so it cannot change the result. */
