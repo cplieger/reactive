@@ -16,7 +16,8 @@ This page lists what every request returns, for a developer writing the code tha
 | `code` | `ApiErr` | One of the library codes below, or a code the server sent |
 | `requestId` | `ApiErr` | The `request_id` or `requestId` field of a JSON error body |
 | `headers` | `ApiErr` | The response `Headers` whenever a response arrived. Absent when `status` is 0 |
-| `body` | `ApiErr` | The parsed JSON body of a failed response, of any shape. Absent on a non-JSON or empty body and when `status` is 0 |
+| `body` | `ApiErr` | The parsed JSON body of a failed response, of any shape. Absent on a non-JSON or empty body, on `unexpected` and when `status` is 0 |
+| `sent` | `ApiErr` | On `network`, `timeout` and `cancelled`: whether `fetch` was called, so a write may have run. `false` when your signal was already aborted or `timeoutMs` is 0. Absent on every other failure |
 
 ## Error codes
 
@@ -28,9 +29,10 @@ This page lists what every request returns, for a developer writing the code tha
 | `invalid` | 0 | The request could not be built, so nothing was sent |
 | `redirect` | 0 | The response was a redirect that `redirect: "error"` refused. Its target was not contacted, where the transport and any service worker honour the `"manual"` redirect mode. See [Redirects](requests.md#redirects) |
 | `decode` | the real 2xx status | The body was not JSON, or the decoder threw |
+| `unexpected` | the real status | On an instance with `wireVersion`, the answer did not come from that API, or answered a write under another version. It has no `body`. See [The wire version](requests.md#the-wire-version) |
 | any other value | the real non-2xx status | The server sent it in the error body |
 
-A request is `invalid` when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too. If your signal was already aborted, a build failure is reported as `cancelled` instead.
+A request is `invalid` when `expect` is not printable ASCII, or when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too. If your signal was already aborted, a build failure is reported as `cancelled` instead.
 
 A `decode` error message starts with `response not JSON:` or `response shape mismatch:`. On a decoder mismatch, `body` holds the parsed value the decoder refused.
 

@@ -56,6 +56,22 @@ export interface FetchConfig {
    *  throw or a rejection is logged with `console.error` and swallowed, so it
    *  can never replace or delay the caller's failure. */
   onError?: (err: ApiErr, req: FailedRequest) => void | Promise<void>;
+  /** The API's `WIRE_VERSION`, 16 lowercase hex digits; {@link createFetch}
+   *  throws a `TypeError` on another form. Set, every method but GET and HEAD
+   *  sends it as `Wire-Version`, and an answer counts as this API's only with
+   *  one well-formed `Wire-Version`, on a write this one: any other answer
+   *  fails with code `"unexpected"`. */
+  wireVersion?: string;
+  /** Called once per instance for each well-formed `Wire-Version` other than
+   *  {@link wireVersion} an answer carries. A throw is logged with
+   *  `console.error`. */
+  onWireChanged?: (wireVersion: string) => void;
+  /** Called with a failure's lifted code when {@link authLostCodes} lists it.
+   *  A throw is logged with `console.error`. */
+  onAuthLost?: (code: string) => void;
+  /** The codes that mean the session is gone (access's `AUTH_LOST_CODES`).
+   *  Copied at {@link createFetch}. */
+  authLostCodes?: readonly string[];
 }
 
 /** The request an {@link FetchConfig.onError} failure belongs to. */
@@ -84,13 +100,18 @@ export interface ApiErr {
   /** HTTP status, or 0 for a network / timeout / cancelled / invalid /
    *  redirect failure. */
   readonly status: number;
+  /** On a network, timeout or cancelled failure: whether `fetch` was called,
+   *  so a write may have run. Absent on every other failure. */
+  readonly sent?: boolean;
   /** Human-readable message. */
   readonly error: string;
   /** Machine code: `"network"` | `"timeout"` | `"cancelled"` | `"decode"` |
-   *  `"invalid"` | `"redirect"`, or a code lifted from the server's error body, which can
-   *  spoof a reserved one. Disambiguate by `status`, never by `code` alone:
-   *  reserved codes carry `status === 0` (`"decode"` its real 2xx status), a
-   *  lifted code always the real non-2xx status. */
+   *  `"invalid"` | `"redirect"` | `"unexpected"`, or a code lifted from the
+   *  server's error body, which can spoof a reserved one. Disambiguate by
+   *  `status` and `body`, never by `code` alone: reserved codes carry
+   *  `status === 0`, except `"decode"` its real 2xx status and `"unexpected"`
+   *  (an answer not from {@link FetchConfig.wireVersion}'s API) its real
+   *  status with no `body`; a lifted code always the real non-2xx status. */
   readonly code?: string;
   /** Lifted from the error body's `request_id` / `requestId`, when present. */
   readonly requestId?: string;
@@ -131,6 +152,10 @@ interface RequestOptionsBase {
   timeoutMs?: number;
   /** Overrides {@link FetchConfig.redirect} for this request. */
   redirect?: RedirectMode;
+  /** The account hint the page last received, `""` signed out, sent as
+   *  `Account-Expect` in RFC 9651 String form. Outside printable ASCII it is
+   *  an `"invalid"` failure and nothing is sent. */
+  expect?: string;
 }
 
 /** Options for a request whose 2xx body is read as JSON, the default. */

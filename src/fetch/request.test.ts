@@ -589,7 +589,13 @@ describe("requestRaw — thrown fetch errors", () => {
       .mockRejectedValue(new TypeError("Failed to fetch")) as unknown as typeof fetch;
     const fx = createFetch({ fetchFn });
     const r = await fx.requestRaw("GET", "/x");
-    expect(r).toEqual({ ok: false, status: 0, code: "network", error: "Failed to fetch" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "network",
+      error: "Failed to fetch",
+      sent: true,
+    });
   });
 
   it("classifies a TimeoutError DOMException as code 'timeout'", async () => {
@@ -600,7 +606,13 @@ describe("requestRaw — thrown fetch errors", () => {
       ) as unknown as typeof fetch;
     const fx = createFetch({ fetchFn });
     const r = await fx.requestRaw("GET", "/x");
-    expect(r).toEqual({ ok: false, status: 0, code: "timeout", error: "The operation timed out" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "timeout",
+      error: "The operation timed out",
+      sent: true,
+    });
   });
 
   it("classifies a bare AbortError (no caller abort) as code 'timeout'", async () => {
@@ -609,7 +621,7 @@ describe("requestRaw — thrown fetch errors", () => {
       .mockRejectedValue(new DOMException("aborted", "AbortError")) as unknown as typeof fetch;
     const fx = createFetch({ fetchFn });
     const r = await fx.requestRaw("GET", "/x");
-    expect(r).toEqual({ ok: false, status: 0, code: "timeout", error: "aborted" });
+    expect(r).toEqual({ ok: false, status: 0, code: "timeout", error: "aborted", sent: true });
   });
 
   it("classifies a non-abort DOMException as 'network', not 'timeout'", async () => {
@@ -620,7 +632,13 @@ describe("requestRaw — thrown fetch errors", () => {
       ) as unknown as typeof fetch;
     const fx = createFetch({ fetchFn });
     const r = await fx.requestRaw("GET", "/x");
-    expect(r).toEqual({ ok: false, status: 0, code: "network", error: "blocked by policy" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "network",
+      error: "blocked by policy",
+      sent: true,
+    });
   });
 
   it("classifies a failure as 'cancelled' when the caller signal is aborted", async () => {
@@ -633,7 +651,13 @@ describe("requestRaw — thrown fetch errors", () => {
     const ac = new AbortController();
     ac.abort();
     const r = await fx.requestRaw("GET", "/x", { signal: ac.signal });
-    expect(r).toEqual({ ok: false, status: 0, code: "cancelled", error: "request cancelled" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "cancelled",
+      error: "request cancelled",
+      sent: false,
+    });
   });
 
   it("never throws — a fetch resolving to null is classified, not propagated", async () => {
@@ -775,6 +799,7 @@ describe("requestRaw — maxResponseBytes", () => {
       status: 0,
       code: "network",
       error: "response exceeds 3 bytes",
+      sent: true,
     });
   });
 
@@ -792,6 +817,7 @@ describe("requestRaw — maxResponseBytes", () => {
       status: 0,
       code: "network",
       error: "response exceeds 100 bytes",
+      sent: true,
     });
   });
 
@@ -835,6 +861,7 @@ describe("requestRaw — maxResponseBytes", () => {
       status: 0,
       code: "network",
       error: "response exceeds 5 bytes",
+      sent: true,
     });
   });
 

@@ -299,6 +299,6 @@ describe("clientRequest calls onAuthLost", () => {
       status: 401,
       code: "session_expired",
     });
-    expect(error).toHaveBeenCalledWith("clientRequest: onAuthLost threw", thrown);
+    expect(error).toHaveBeenCalledWith("@cplieger/reactive: onAuthLost threw", thrown);
   });
 });

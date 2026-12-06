@@ -4,8 +4,7 @@
 
 import { createFetch } from "../fetch/instance.js";
 import type { FetchInstance } from "../fetch/instance.js";
-import { sfString } from "../fetch/client.js";
-import { jsonPayload, ownField } from "../fetch/request.js";
+import { jsonPayload, ownField, sfString } from "../fetch/request.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
@@ -42,6 +41,14 @@ export interface ApiConfig {
   readonly redirect?: RedirectMode;
   /** Custom fetch implementation. Useful for SSR (isomorphic-fetch) or testing. */
   readonly fetchFn?: typeof fetch;
+  /** The API's `WIRE_VERSION`, as `FetchConfig.wireVersion`. */
+  readonly wireVersion?: string;
+  /** As `FetchConfig.onWireChanged`. */
+  readonly onWireChanged?: (wireVersion: string) => void;
+  /** As `FetchConfig.onAuthLost`. */
+  readonly onAuthLost?: (code: string) => void;
+  /** As `FetchConfig.authLostCodes`. */
+  readonly authLostCodes?: readonly string[];
 }
 
 // A fetch instance's config is frozen at construction, so configureApi's
@@ -56,6 +63,18 @@ interface ApiLayer {
   readonly prepareHeaders: ApiConfig["prepareHeaders"];
 }
 
+/** The settings configureApi hands its fetch instance as they are. */
+const FETCH_SETTINGS = [
+  "baseUrl",
+  "credentials",
+  "redirect",
+  "fetchFn",
+  "wireVersion",
+  "onWireChanged",
+  "onAuthLost",
+  "authLostCodes",
+] as const satisfies readonly (keyof ApiConfig & keyof FetchConfig)[];
+
 let apiLayer: ApiLayer = { fetch: createFetch(), config: {}, prepareHeaders: undefined };
 
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
@@ -63,25 +82,22 @@ let apiLayer: ApiLayer = { fetch: createFetch(), config: {}, prepareHeaders: und
  *  dispatches made after it. A dispatch keeps the config in force when
  *  `dispatch()` was called, across its queue, callbacks and retries. Every
  *  setting counts only as one of `config`'s own enumerable properties, read
- *  once at this call, so a later change to `config` changes no setting;
- *  `prepareHeaders` is called as a method of `config`. */
+ *  once at this call; `prepareHeaders` is called as a method of `config`.
+ *  Throws `createFetch`'s `TypeError` on a malformed setting. */
 export function configureApi(config: ApiConfig): void {
   const own = Object.assign(Object.create(null) as ApiConfig, config);
-  const fetchConfig = Object.create(null) as FetchConfig;
-  if (own.baseUrl !== undefined) {
-    fetchConfig.baseUrl = own.baseUrl;
-  }
-  if (own.credentials !== undefined) {
-    fetchConfig.credentials = own.credentials;
-  }
-  if (own.redirect !== undefined) {
-    fetchConfig.redirect = own.redirect;
-  }
-  if (own.fetchFn !== undefined) {
-    fetchConfig.fetchFn = own.fetchFn;
+  const fetchConfig = Object.create(null) as Record<string, unknown>;
+  for (const name of FETCH_SETTINGS) {
+    if (own[name] !== undefined) {
+      fetchConfig[name] = own[name];
+    }
   }
   // Fetch instances are immutable; replace-not-merge needs a fresh one.
-  apiLayer = { fetch: createFetch(fetchConfig), config, prepareHeaders: own.prepareHeaders };
+  apiLayer = {
+    fetch: createFetch(fetchConfig),
+    config,
+    prepareHeaders: own.prepareHeaders,
+  };
 }
 
 /** Reset API config. @internal Test-only. */
@@ -105,6 +121,8 @@ export interface ApiDecodeContext {
 export interface ApiErrorInfo {
   readonly status: number;
   readonly message: string;
+  /** The server's code, or `"unexpected"` with no `body` for an answer not
+   *  from `ApiConfig.wireVersion`'s API. */
   readonly code?: string;
   /** Parsed JSON body of the failed response. Server-controlled input —
    *  validate the shape before reading fields. */
@@ -184,6 +202,7 @@ async function executeRequest<T>(
   // Content-Type after prepareHeaders and the hook's headers are final.
   const encoded = body == null ? undefined : encodeJson(body);
   const specHeaders = ownField(spec, "headers");
+  const expected = ownField(spec, "expect");
   // Content-Type is set before prepareHeaders so the hook can see/override it.
   const headers = new Headers();
   if (encoded !== undefined) {
@@ -216,6 +235,9 @@ async function executeRequest<T>(
   opts.signal = signal;
   opts.timeoutMs = API_TIMEOUT_MS;
   opts.headers = effectiveHeaders;
+  if (expected !== undefined) {
+    opts.expect = expected;
+  }
   if (rawBody !== undefined) {
     opts.rawBody = rawBody;
   } else if (encoded !== undefined) {

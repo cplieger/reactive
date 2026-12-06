@@ -15,6 +15,10 @@ This page covers how to set up an instance and shape each request, for a develop
 | `fetchFn` | the global `fetch` | Another `fetch` implementation, for server-side rendering or tests |
 | `maxResponseBytes` | _(unset)_, no limit | A cap on the response body size. See [the size cap](security-model.md#response-size-cap) |
 | `onError` | _(unset)_ | A hook that sees every failure. See [Observing failures](#observing-failures) |
+| `wireVersion` | _(unset)_ | The API's `WIRE_VERSION`, 16 lowercase hex digits. See [The wire version](#the-wire-version) |
+| `onWireChanged` | _(unset)_ | Called once per instance with each other well-formed `Wire-Version` an answer carries. See [The wire version](#the-wire-version) |
+| `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES`. Copied when the instance is created |
+| `onAuthLost` | _(unset)_ | Called with a failure's code when `authLostCodes` lists it. A throw is logged with `console.error` |
 
 ## One instance per backend
 
@@ -69,6 +73,7 @@ Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` 
 | `ignoreBody` | Skips reading a 2xx body. `data` is `undefined` and the decoder is not called. Error bodies are still read |
 | `as` | `"json"`, the default, or `"blob"`. See [Binary responses](#binary-responses) |
 | `redirect` | `"follow"` or `"error"` for this request, over the instance's `redirect`. See [Redirects](#redirects) |
+| `expect` | The account hint the page last received, `""` when signed out, sent as `Account-Expect` in RFC 9651 String form. A value outside printable ASCII is `invalid`. Read only as the options' own property |
 
 ```typescript
 const controller = new AbortController();
@@ -107,6 +112,11 @@ A refused redirect fails with status 0, code `redirect` and the message `redirec
 Only a refusal the library observes stops a retry. A cross-origin redirect whose 3xx response has no `Access-Control-Allow-Origin` header fails as `network`, and a timeout before the 3xx arrives fails as `timeout`, so an action under `retryNetwork` sends the write again to its original URL. The fetch instance never retries on its own. An action with no `retry` makes one automatic attempt per dispatch, and with no `retryable` its error notification has no retry button either. A server effect that must happen at most once needs server-side deduplication or equivalent semantics, as [Retry](lifecycle.md#retry) describes.
 
 The library asks `fetch` for this with `RequestInit.redirect` set to `"manual"`, the mode in which a browser stops at the redirect, so a custom `fetchFn` sees `"manual"` when a request asks for `"error"`. A `fetchFn` that returns the 3xx response itself, as Node's `fetch` does, is refused the same way. A custom `fetchFn` must return the `Response` it got from `fetch`, or that response's `clone()`: the library recognises a stopped redirect by its `type` `"opaqueredirect"` or its 3xx status, and an object it built itself with `ok: false` and `status: 0` reads as a network failure that `retryNetwork` retries. `"follow"` is passed as it is, and with no mode set, `redirect` is left out of the request. Any other mode, such as `"manual"`, is outside the library's contract and is passed to `fetch` unchanged. A value `fetch` does not know makes it throw, and the request fails as `network`.
+
+
+## The wire version
+
+An instance given `wireVersion` speaks the httpwire wire contract. Every request other than GET and HEAD sends that version as `Wire-Version`, and the library sets it and `Account-Expect` after `prepareHeaders`, over any value the hook or the request set. An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits, and on a write only when that version is the instance's. Any other answer, such as a sign-in proxy's login page or a gateway's HTML 502, fails with code `unexpected`, its real status and headers, and no `body`, so a write it answered may have run. A read answered under another version still succeeds. Each other well-formed version is passed once to `onWireChanged`, the cue to reload the page; a throw from it is logged with `console.error`. A refused redirect fails as `redirect` before the version is read.
 
 ## Timeouts
 

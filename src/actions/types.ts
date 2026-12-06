@@ -250,16 +250,19 @@ export type RequestSpec =
     });
 
 // One arm per read method, so a method check narrows a spec to its body arms.
-interface ReadRequest<M extends "GET" | "HEAD"> {
+interface ReadRequest<M extends "GET" | "HEAD"> extends RequestFields {
   readonly method: M;
-  readonly path: string;
-  readonly headers?: Readonly<Record<string, string>>;
 }
 
-interface BodyRequest {
+interface BodyRequest extends RequestFields {
   readonly method: "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+}
+
+interface RequestFields {
   readonly path: string;
   readonly headers?: Readonly<Record<string, string>>;
+  /** Sent as `Account-Expect`, as the fetch `RequestOptions.expect`. */
+  readonly expect?: string;
 }
 
 /** Subscriber callback for the registry. Fires once per state

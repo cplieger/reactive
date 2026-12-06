@@ -1,6 +1,6 @@
 import { decodeEnvelope, type ErrorEnvelope } from "@cplieger/httpwire";
 
-import { isStoppedRedirect, releaseQuietly } from "./request.js";
+import { callHook, isStoppedRedirect, releaseQuietly, sfString, WIRE_VERSION } from "./request.js";
 import { API_TIMEOUT_MS, requestSignal } from "./timeout.js";
 
 /** What a declared success status's body is. A `types` entry carries no parameters. */
@@ -145,8 +145,6 @@ interface Realm {
   readonly announced: Set<string>;
 }
 
-const WIRE_VERSION = /^[0-9a-f]{16}$/;
-
 let realm: Realm | undefined;
 
 /**
@@ -228,11 +226,6 @@ function ownCopy(v: unknown): Fields<string> | undefined {
 
 function isStrings(v: unknown): v is readonly string[] {
   return Array.isArray(v) && v.every((s) => typeof s === "string");
-}
-
-/** @internal `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
-export function sfString(s: string): string | undefined {
-  return /^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : undefined;
 }
 
 function decodeSegment(segment: string): string | undefined {
@@ -516,7 +509,6 @@ export async function clientRequest<T, E extends string>(
     release();
     return unexpected(0, answer.headers);
   }
-  // Two fields reach script joined as "a, b", which the pattern refuses.
   const version = answer.headers.get("Wire-Version");
   const fromApi = version !== null && WIRE_VERSION.test(version);
   if (fromApi && version !== cfg.wireVersion && !cfg.announced.has(version)) {
@@ -729,15 +721,6 @@ function keepsNumber(token: string): boolean {
   const e = Number(exp) - frac.length + (int + frac).length - digits.length;
   // Past 10^15 a nonzero mantissa is no safe integer, so the power stays small.
   return e >= 0 && e < 16 && BigInt(digits) * 10n ** BigInt(e) === BigInt(Math.abs(v));
-}
-
-/** Call an app's hook, reporting a throw with `console.error` so it cannot change the result. */
-function callHook<A>(name: string, hook: ((arg: A) => void) | undefined, arg: A): void {
-  try {
-    hook?.(arg);
-  } catch (e) {
-    console.error(`clientRequest: ${name} threw`, e);
-  }
 }
 
 function noAnswer(
