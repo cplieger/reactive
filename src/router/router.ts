@@ -112,11 +112,30 @@ function focusable(el: Element): HTMLElement | SVGElement | null {
 }
 
 const HEADING = "h1, h2, h3, h4, h5, h6";
-// Matches an SVG <a> too, whose href and target are not strings, so both are read as attributes.
-const LINK = "a[href], area[href]";
+// Matches an SVG <a> too, whose href and target are not strings, so both are read as
+// attributes, and whose address may be an xlink:href (SVG 2 "Linking": href wins).
+const LINK = "a[*|href], area[href]";
+const XLINK = "http://www.w3.org/1999/xlink";
 
 const hrefOf = (link: Element): URL | null =>
-  URL.parse(link.getAttribute("href") ?? "", link.baseURI);
+  URL.parse(link.getAttribute("href") ?? link.getAttributeNS(XLINK, "href") ?? "", link.baseURI);
+
+/**
+ * The link a click activates: the nearest along its composed path, so a slotted
+ * icon finds its shadow root's link, unless a checkbox or radio nearer the
+ * target takes the activation, as it does in every engine.
+ */
+function activated(event: MouseEvent): Element | null {
+  for (const node of event.composedPath()) {
+    if (node instanceof HTMLInputElement && (node.type === "checkbox" || node.type === "radio")) {
+      return null;
+    }
+    if (node instanceof Element && node.matches(LINK)) {
+      return node;
+    }
+  }
+  return null;
+}
 
 // HTML "get an element's target": without its own, a link takes the first base element's.
 const targetOf = (link: Element): string =>
@@ -145,13 +164,12 @@ const fragment = (hash: string | undefined): string =>
   hash === undefined || hash === "" || hash === "#" ? "" : hash.startsWith("#") ? hash : `#${hash}`;
 
 /**
- * Follows the address until signal aborts: rewrites a non-canonical address of
- * one of its routes in place on load and on Back or Forward, numbers each
- * history entry it reaches, reads Back and Forward into current, and opens a
- * plain click on a same-origin link to one of its routes with go. A plain
- * click on another http(s) link (another origin, a path no route answers, a
- * document route) loads it in full after the same questions; a fragment of
- * the current page and any other scheme are left to the browser.
+ * Follows the address until signal aborts: canonicalises it on load and on
+ * Back or Forward, numbers each history entry, reads Back and Forward into
+ * current, and takes a plain click on a same-origin link to a route as go
+ * does. Another http(s) link is clicked again for the browser to follow after
+ * the same questions. With confirmLeave, <html> carries data-router-links
+ * while it runs, which tells ui's link guard to leave clicks to the router.
  */
 export function startRouter<R extends { readonly name: string }>(
   opts: RouterOptions<R>,
@@ -168,16 +186,30 @@ export function startRouter<R extends { readonly name: string }>(
     return confirmLeave === undefined || confirmLeave(to);
   };
   const page = () => location.pathname + location.search;
+  // Every address the router writes or loads, built on the page's origin whatever <base> names.
+  const at = (path: string): URL => {
+    const url = new URL(path, location.origin);
+    if (url.origin !== location.origin) {
+      throw new TypeError(`router: ${path} leaves this origin`);
+    }
+    return url;
+  };
 
   const canonicalise = (state: unknown): Parsed<R> => {
     const parsed = routes.parse(location.pathname, location.search);
     const canonical = routes.href(parsed.route);
     // An address no route answers has no canonical form, so its query stays.
-    if (parsed.route.name !== "not-found" && canonical !== location.pathname + location.search) {
-      history.replaceState(state, "", canonical + location.hash);
+    if (parsed.route.name !== "not-found" && canonical !== page()) {
+      history.replaceState(state, "", at(canonical + location.hash).href);
     }
     return parsed;
   };
+
+  // ui's link guard reads this mark, so a guard's no comes before leavePage discards a form.
+  const root = document.documentElement;
+  if (confirmLeave !== undefined && !lifetime.aborted) {
+    root.setAttribute("data-router-links", "");
+  }
 
   const restoration = history.scrollRestoration;
   history.scrollRestoration = "manual";
@@ -233,13 +265,13 @@ export function startRouter<R extends { readonly name: string }>(
     wrote = -Infinity;
   };
 
-  const move = (href: string, hash: string, replace: boolean) => {
+  const move = (to: URL, replace: boolean, dropped: readonly string[] | undefined) => {
     leave();
     if (replace) {
       history.replaceState(
         { ...stamped(history.state, committed), scroll: null, focus: null },
         "",
-        href,
+        to.href,
       );
     } else {
       // Code outside the router may have pushed since: number its entry too,
@@ -249,61 +281,62 @@ export function startRouter<R extends { readonly name: string }>(
       }
       remember();
       committed = (indexOf(history.state) ?? committed) + 1;
-      history.pushState({ ...stamped(null, committed), from: page() }, "", href);
+      history.pushState({ ...stamped(null, committed), from: page() }, "", to.href);
     }
     committedPage = page();
-    const url = new URL(href, location.href);
+    const parsed = routes.parse(to.pathname, to.search);
     current.value = {
-      ...routes.parse(url.pathname, url.search),
+      ...parsed,
+      dropped: dropped ?? parsed.dropped,
       cause: replace ? "replace" : "push",
       scroll: null,
       focus: null,
-      hash,
+      hash: to.hash,
     };
   };
 
   // The document that loads replaces this one, so only the left entry's place is kept.
-  const enter = (href: string, replace: boolean) => {
+  const enter = (to: URL, replace: boolean) => {
     if (replace) {
-      location.replace(href);
+      location.replace(to.href);
       return;
     }
     leave();
     remember();
-    location.assign(href);
+    location.assign(to.href);
   };
 
-  const go = (route: R, o?: { readonly replace?: boolean; readonly hash?: string }) => {
-    if (lifetime.aborted) {
-      return Promise.resolve(false);
+  // A clicked link's dropped values are kept, which the canonical address no longer shows.
+  const reach = async (route: R, hash: string, replace: boolean, dropped?: readonly string[]) => {
+    const to = at(routes.href(route) + hash);
+    const path = to.pathname + to.search;
+    if (path + to.hash === page() + location.hash) {
+      return true;
     }
-    const hash = fragment(o?.hash);
-    const path = routes.href(route);
-    if (path + hash === page() + location.hash) {
-      return Promise.resolve(true);
-    }
-    const replace = o?.replace === true;
     const full = path !== page() && routes.isDocument(route);
     const make = () => {
       if (full) {
-        enter(path + hash, replace);
+        enter(to, replace);
       } else {
-        move(path + hash, hash, replace);
+        move(to, replace, dropped);
       }
     };
     // Without a question the move is made before go returns, as a link click expects.
     if (path === page() || !asks()) {
       make();
-      return Promise.resolve(true);
-    }
-    return allowed(new URL(path + hash, location.href)).then((yes) => {
-      if (!yes || lifetime.aborted) {
-        return false;
-      }
-      make();
       return true;
-    });
+    }
+    if (!(await allowed(to)) || lifetime.aborted) {
+      return false;
+    }
+    make();
+    return true;
   };
+
+  const go = (route: R, o?: { readonly replace?: boolean; readonly hash?: string }) =>
+    lifetime.aborted
+      ? Promise.resolve(false)
+      : reach(route, fragment(o?.hash), o?.replace === true);
 
   const guard = (ask: (to: URL) => boolean | Promise<boolean>, life: AbortSignal) => {
     if (life.aborted) {
@@ -342,15 +375,15 @@ export function startRouter<R extends { readonly name: string }>(
   let asking = false;
   const dialogs = new Set<() => void>();
   const restore = () => {
-    const at = indexOf(history.state);
-    if (at === null) {
+    const left = indexOf(history.state);
+    if (left === null) {
       // An entry pushed outside the router carries no index to travel back by.
       committed += 1;
       const { route, hash } = current.peek();
-      history.pushState(stamped(null, committed), "", routes.href(route) + hash);
-    } else if (at !== committed) {
+      history.pushState(stamped(null, committed), "", at(routes.href(route) + hash).href);
+    } else if (left !== committed) {
       restoring = true;
-      history.go(committed - at);
+      history.go(committed - left);
     }
   };
 
@@ -406,6 +439,7 @@ export function startRouter<R extends { readonly name: string }>(
     { signal: lifetime },
   );
 
+  let passing: Element | null = null;
   document.addEventListener(
     "click",
     (event) => {
@@ -415,13 +449,11 @@ export function startRouter<R extends { readonly name: string }>(
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
       }
-      // composedPath, not target: target is retargeted to the shadow host at the document.
-      const start = event.composedPath()[0];
-      const link = start instanceof Element ? start.closest(LINK) : null;
-      if (link === null || link.hasAttribute("download")) {
+      const link = activated(event);
+      if (link === null || link === passing || link.hasAttribute("download")) {
         return;
       }
-      const target = targetOf(link);
+      const target = targetOf(link).toLowerCase();
       if (target !== "" && target !== "_self") {
         return;
       }
@@ -434,21 +466,48 @@ export function startRouter<R extends { readonly name: string }>(
       if (own && url.pathname + url.search === page() && url.href.includes("#")) {
         return;
       }
-      const { route } = own ? routes.parse(url.pathname, url.search) : { route: null };
-      const taken = route !== null && route.name !== "not-found" && !routes.isDocument(route);
-      if (!taken && !asks()) {
+      const parsed = own ? routes.parse(url.pathname, url.search) : null;
+      // composedPath, not target: target is retargeted to the shadow host at the document.
+      const start = event.composedPath()[0];
+      // Only the browser's own following sends a ping and an image map's point.
+      const native =
+        link.hasAttribute("ping") || (start instanceof HTMLImageElement && start.isMap);
+      if (
+        parsed !== null &&
+        parsed.route.name !== "not-found" &&
+        !routes.isDocument(parsed.route) &&
+        !native
+      ) {
+        event.preventDefault();
+        reach(parsed.route, url.hash, false, parsed.dropped).catch(reportError);
+        return;
+      }
+      if (!asks()) {
         return;
       }
       event.preventDefault();
-      if (route !== null && route.name !== "not-found") {
-        go(route, { hash: url.hash }).catch(reportError);
-        return;
-      }
       allowed(url)
         .then((yes) => {
-          if (yes && !lifetime.aborted) {
-            enter(url.href, false);
+          if (!yes || lifetime.aborted) {
+            return;
           }
+          leave();
+          remember();
+          // Clicked again rather than loaded, so the link's referrer policy, ping and point apply.
+          passing = link;
+          const again = start instanceof Node && start.isConnected ? start : link;
+          again.dispatchEvent(
+            new MouseEvent("click", {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              clientX: event.clientX,
+              clientY: event.clientY,
+              screenX: event.screenX,
+              screenY: event.screenY,
+            }),
+          );
+          passing = null;
         })
         .catch(reportError);
     },
@@ -462,6 +521,7 @@ export function startRouter<R extends { readonly name: string }>(
     () => {
       clearTimeout(settle);
       history.scrollRestoration = restoration;
+      root.removeAttribute("data-router-links");
     },
     { once: true },
   );

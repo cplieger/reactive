@@ -60,16 +60,59 @@ function link(href: string): HTMLAnchorElement {
 }
 
 /** Clicks target and cancels the click at the window, so the test page never navigates. */
-function click(target: HTMLElement): boolean {
+function click(target: Element, init: MouseEventInit = {}): boolean {
   let taken = false;
   const stop = (e: Event) => {
     taken = e.defaultPrevented;
     e.preventDefault();
   };
   window.addEventListener("click", stop, { once: true });
-  target.click();
+  target.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, ...init }),
+  );
   window.removeEventListener("click", stop);
   return taken;
+}
+
+/** Lists the target and point of every click that reaches the window. */
+function clicks(): [EventTarget | undefined, number, number][] {
+  const seen: [EventTarget | undefined, number, number][] = [];
+  window.addEventListener("click", (e) => seen.push([e.composedPath()[0], e.clientX, e.clientY]), {
+    signal: lifetime.signal,
+  });
+  return seen;
+}
+
+/**
+ * A stand-in for ui's link guard: in the window's capture phase it asks
+ * leavePage, then presses the link again, unless a running router marks the
+ * document as asking for its links.
+ */
+function uiLinkGuard(leavePage: () => Promise<boolean>): void {
+  let passing: Element | null = null;
+  window.addEventListener(
+    "click",
+    (e) => {
+      const a = e.composedPath()[0];
+      if (
+        !(a instanceof HTMLAnchorElement) ||
+        a === passing ||
+        document.documentElement.hasAttribute("data-router-links")
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      void leavePage().then((yes) => {
+        if (yes) {
+          passing = a;
+          a.click();
+          passing = null;
+        }
+      });
+    },
+    { capture: true, signal: lifetime.signal },
+  );
 }
 
 const testPage = location.href;
@@ -295,22 +338,57 @@ describe("guard on a link the router does not take", () => {
     },
   );
 
-  it.each(leaving)("loads a link to %s once every guard says yes", async (_, href, to) => {
+  it.each(leaving)("follows a link to %s once every guard says yes", async (_, href, to) => {
     const leave = new Asker();
     const router = start("/messages/1", leave.ask);
     const first = vi.fn(() => true);
     router.guard(first, lifetime.signal);
     const caught = catchLoads();
+    const a = link(href);
 
-    click(link(href));
+    click(a);
+    const followed = clicks();
     await settle();
     leave.answer(true);
-    await settle();
+    await vi.waitFor(() => expect(caught.loads).toEqual([`push ${to}`]));
     caught.stop();
 
     expect(first).toHaveBeenCalledTimes(1);
-    expect(caught.loads).toEqual([`push ${to}`]);
+    expect(followed).toEqual([[a, 0, 0]]);
     expect(address()).toBe("/messages/1");
+  });
+
+  it("loads a document route's link at its own address, keys the table does not declare included", async () => {
+    const leave = new Asker();
+    start("/messages/1", leave.ask);
+    const caught = catchLoads();
+    const href = "/sign-in?next=%2F%2Fexample.com&provider=gh";
+
+    expect(click(link(href))).toBe(true);
+    expect(leave.asked).toEqual([href]);
+    leave.answer(true);
+    await vi.waitFor(() => expect(caught.loads).toEqual([`push ${href}`]));
+    caught.stop();
+  });
+
+  it("follows a server-side image map's link from the image, at the pressed point", async () => {
+    const leave = new Asker();
+    start("/messages/1", leave.ask);
+    const img = document.createElement("img");
+    img.isMap = true;
+    img.style.cssText = "display: block; width: 40px; height: 40px";
+    link("/messages/2").append(img);
+    const box = img.getBoundingClientRect();
+    const [x, y] = [Math.round(box.left) + 3, Math.round(box.top) + 4];
+
+    expect(click(img, { clientX: x, clientY: y })).toBe(true);
+    const followed = clicks();
+    // Firefox follows no dispatched click on an image map, so the follow is checked, not the load.
+    window.addEventListener("click", (e) => e.preventDefault(), { signal: lifetime.signal });
+    leave.answer(true);
+    await settle();
+
+    expect(followed).toEqual([[img, x, y]]);
   });
 
   it.each(leaving)("leaves a link to %s to the browser when nothing is left to ask", (_, href) => {
@@ -640,34 +718,48 @@ describe("guard on Back and Forward", () => {
   });
 });
 
-describe("with a link guard that re-clicks, as ui's leavePage does", () => {
+describe("with ui's link guard", () => {
+  it("marks the document while a router with confirmLeave runs, and only then", () => {
+    const root = document.documentElement;
+    start("/messages/1");
+    expect(root.hasAttribute("data-router-links")).toBe(false);
+    lifetime.abort();
+
+    lifetime = new AbortController();
+    start("/messages/1", () => Promise.resolve(true));
+    expect(root.hasAttribute("data-router-links")).toBe(true);
+    lifetime.abort();
+    expect(root.hasAttribute("data-router-links")).toBe(false);
+  });
+
+  it("keeps a draft that confirmLeave would discard when a guard refuses first", async () => {
+    let draft = "edited";
+    const leavePage = () => {
+      draft = "";
+      return Promise.resolve(true);
+    };
+    uiLinkGuard(leavePage);
+    const router = start("/messages/1", leavePage);
+    router.guard(() => false, lifetime.signal);
+
+    expect(click(link("/messages/2"))).toBe(true);
+    await settle();
+
+    expect(draft).toBe("edited");
+    expect(address()).toBe("/messages/1");
+  });
+
   it("asks once for each move", async () => {
     let waiting = true;
     let questions = 0;
-    const question = () => {
-      questions += 1;
-      waiting = false;
+    const confirmLeave = (): Promise<boolean> => {
+      if (waiting) {
+        questions += 1;
+        waiting = false;
+      }
       return Promise.resolve(true);
     };
-    const confirmLeave = (): Promise<boolean> => (waiting ? question() : Promise.resolve(true));
-    let passing: Element | null = null;
-    window.addEventListener(
-      "click",
-      (e) => {
-        const a = e.composedPath()[0];
-        if (!(a instanceof HTMLAnchorElement) || a === passing || !waiting) {
-          return;
-        }
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        void question().then(() => {
-          passing = a;
-          a.click();
-          passing = null;
-        });
-      },
-      { capture: true, signal: lifetime.signal },
-    );
+    uiLinkGuard(confirmLeave);
     window.addEventListener("click", (e) => e.preventDefault(), { signal: lifetime.signal });
     const router = start("/messages/1", confirmLeave);
 

@@ -212,6 +212,49 @@ describe("go", () => {
   });
 });
 
+describe("the addresses go writes", () => {
+  it("writes on this origin under a base element that names another", async () => {
+    const router = start("/messages/1");
+    const base = document.createElement("base");
+    base.href = "https://example.com/assets/";
+    document.head.append(base);
+    try {
+      await expect(router.go(messages(2))).resolves.toBe(true);
+    } finally {
+      base.remove();
+    }
+
+    expect(address()).toBe("/messages/2");
+  });
+
+  it("rejects a route whose href names another origin, writing nothing", async () => {
+    history.pushState(null, "", "/messages/1");
+    const routes = {
+      ...grelot,
+      href: (r: GrelotRoute) => (r.name === "agent" ? "//example.com/x" : grelot.href(r)),
+    };
+    const router = startRouter({ routes, signal: lifetime.signal });
+    const stayed = markEntry();
+
+    await expect(router.go({ name: "agent", params: { name: "ops" }, query: {} })).rejects.toThrow(
+      TypeError,
+    );
+    expect(stayed()).toBe(true);
+    expect(address()).toBe("/messages/1");
+  });
+
+  it("reads a fragment as the browser spells it, so the same move twice writes once", async () => {
+    const router = start("/messages/1");
+    await router.go(messages(2), { hash: "a b" });
+    const stayed = markEntry();
+
+    await router.go(messages(2), { hash: "a b" });
+
+    expect(stayed()).toBe(true);
+    expect(router.current.value.hash).toBe(location.hash);
+  });
+});
+
 describe("go to a document route", () => {
   const signIn = (next: string | null) => ({
     name: "sign-in" as const,

@@ -163,11 +163,58 @@ describe("link capture", () => {
     expect(address()).toBe("/messages/8");
   });
 
-  it("takes a link with target _self", () => {
+  it.each(["_self", "_SELF"])("takes a link with target %s", (target) => {
     start("/messages");
 
-    expect(click(link("/messages/7", { target: "_self" })).taken).toBe(true);
+    expect(click(link("/messages/7", { target })).taken).toBe(true);
     expect(address()).toBe("/messages/7");
+  });
+
+  it("finds the link around an icon slotted into a shadow root's link", () => {
+    start("/messages");
+    const host = document.createElement("div");
+    const icon = document.createElement("span");
+    icon.textContent = "icon";
+    host.append(icon);
+    document.body.append(host);
+    const a = document.createElement("a");
+    a.href = "/messages/11";
+    a.append(document.createElement("slot"));
+    host.attachShadow({ mode: "open" }).append(a);
+
+    expect(click(icon).taken).toBe(true);
+    expect(address()).toBe("/messages/11");
+  });
+
+  it("takes an SVG link that names its address with xlink:href", () => {
+    start("/messages");
+    const holder = document.createElement("div");
+    holder.innerHTML =
+      '<svg viewBox="0 0 1 1"><a xlink:href="/messages/12"><rect width="1" height="1"></rect></a></svg>';
+    document.body.append(holder);
+
+    expect(click(holder.querySelector("rect") ?? holder).taken).toBe(true);
+    expect(address()).toBe("/messages/12");
+  });
+
+  it("leaves a checkbox inside a link to the browser", () => {
+    start("/messages");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    link("/messages/5").append(box);
+
+    expect(click(box).taken).toBe(false);
+    expect(address()).toBe("/messages");
+  });
+
+  it("leaves a press on a server-side image map to the browser", () => {
+    start("/messages");
+    const img = document.createElement("img");
+    img.isMap = true;
+    link("/messages/5").append(img);
+
+    expect(click(img).taken).toBe(false);
+    expect(address()).toBe("/messages");
   });
 
   it("pushes the canonical address of a link with an invalid query", () => {
@@ -182,6 +229,7 @@ describe("link capture", () => {
       params: { id: 7 },
       query: { tab: "overview", grab: true },
     });
+    expect(router.current.value.dropped).toEqual(["tab=bogus"]);
   });
 
   it("takes a link to the current address and pushes nothing", () => {
@@ -212,6 +260,7 @@ describe("link capture", () => {
     ["the alt key", {}, { altKey: true }],
     ["a download link", { download: "" }, {}],
     ["another target", { target: "_blank" }, {}],
+    ["a link with ping", { ping: "/audit" }, {}],
   ] as const)("leaves %s to the browser", (_, attrs, init) => {
     start("/messages");
 
