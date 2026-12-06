@@ -260,6 +260,20 @@ describe("bindDialog", () => {
     expect(dialog.open).toBe(true);
   });
 
+  it("ignores a close event that arrives once the dialog is open again", async () => {
+    const router = start("/statistics?problems=refused");
+    bind(router);
+
+    dialog.close();
+    dialog.showModal();
+    await settle();
+    await settle();
+
+    expect(address()).toBe("/statistics?problems=refused");
+    expect(router.current.value.route).toEqual(statistics("refused"));
+    expect(dialog.open).toBe(true);
+  });
+
   it("stops following the route once its lifetime aborts", async () => {
     const router = start("/statistics");
     const binding = new AbortController();

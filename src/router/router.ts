@@ -25,7 +25,8 @@ export interface Router<R> {
    * history entry, or the current one replaced. A document route is loaded in
    * full with location.assign, or location.replace, after the same questions,
    * and current stays as it is. A move to the current address does nothing.
-   * Resolves false when the move was not made.
+   * Resolves false when the move was not made (docs/router.md names when);
+   * rejects with a guard's error or a history write that throws.
    */
   go(route: R, opts?: { readonly replace?: boolean; readonly hash?: string }): Promise<boolean>;
   /**
@@ -33,9 +34,14 @@ export interface Router<R> {
    * Forward, until lifetime aborts. A move goes ahead only when every guard,
    * then confirmLeave, says yes; a refused Back or Forward returns to the
    * entry it left, adding none. A guard's error rejects go, and is reported
-   * with reportError for a link or Back.
+   * with reportError for a link or Back. While pending() is true, the browser's
+   * own leave prompt covers leaving the document another way.
    */
-  guard(ask: (to: URL) => boolean | Promise<boolean>, lifetime: AbortSignal): void;
+  guard(
+    ask: (to: URL) => boolean | Promise<boolean>,
+    lifetime: AbortSignal,
+    opts?: { readonly pending?: () => boolean },
+  ): void;
   /**
    * Called by the app once it has rendered current: sets the title, marks
    * the links to this page with aria-current="page", and moves focus and
@@ -175,15 +181,41 @@ export function startRouter<R extends { readonly name: string }>(
   opts: RouterOptions<R>,
 ): Router<R> {
   const { routes, confirmLeave, signal: lifetime } = opts;
-  const guards = new Set<(to: URL) => boolean | Promise<boolean>>();
+  const guards = new Set<{
+    readonly ask: (to: URL) => boolean | Promise<boolean>;
+    readonly pending: (() => boolean) | undefined;
+  }>();
   const asks = () => guards.size > 0 || confirmLeave !== undefined;
+  const ended = new Promise<false>((resolve) => {
+    lifetime.addEventListener(
+      "abort",
+      () => {
+        resolve(false);
+      },
+      { once: true },
+    );
+  });
+  // One decision at a time: a newer move, or a Back or Forward, makes an older answer false.
+  let turn = 0;
+  // A Back or Forward question is waiting; no other move is made meanwhile.
+  let asking = false;
+  // The turn of a load the guards approved, which the browser's prompt does not ask about again.
+  let approved = -1;
   const allowed = async (to: URL): Promise<boolean> => {
-    for (const ask of [...guards]) {
-      if (!(await ask(to))) {
+    const mine = ++turn;
+    const live = () => mine === turn && !lifetime.aborted;
+    for (const g of [...guards]) {
+      if (!live()) {
+        return false;
+      }
+      if (guards.has(g) && !(await Promise.race([g.ask(to), ended]))) {
         return false;
       }
     }
-    return confirmLeave === undefined || confirmLeave(to);
+    if (live() && confirmLeave !== undefined && !(await Promise.race([confirmLeave(to), ended]))) {
+      return false;
+    }
+    return live();
   };
   const page = () => location.pathname + location.search;
   // Every address the router writes or loads, built on the page's origin whatever <base> names.
@@ -195,27 +227,38 @@ export function startRouter<R extends { readonly name: string }>(
     return url;
   };
 
+  // The canonical address may belong to a more specific route, which is the one shown,
+  // or loaded in full when it is a document route.
   const canonicalise = (state: unknown): Parsed<R> => {
     const parsed = routes.parse(location.pathname, location.search);
     const canonical = routes.href(parsed.route);
     // An address no route answers has no canonical form, so its query stays.
-    if (parsed.route.name !== "not-found" && canonical !== page()) {
-      history.replaceState(state, "", at(canonical + location.hash).href);
+    if (parsed.route.name === "not-found" || canonical === page() || lifetime.aborted) {
+      return parsed;
     }
-    return parsed;
+    const to = at(canonical + location.hash);
+    const { route } = routes.parse(to.pathname, to.search);
+    if (routes.isDocument(route) && !routes.isDocument(parsed.route)) {
+      location.replace(to.href);
+    } else {
+      history.replaceState(state, "", to.href);
+    }
+    return { route, dropped: parsed.dropped };
   };
 
-  // ui's link guard reads this mark, so a guard's no comes before leavePage discards a form.
   const root = document.documentElement;
-  if (confirmLeave !== undefined && !lifetime.aborted) {
-    root.setAttribute("data-router-links", "");
-  }
-
   const restoration = history.scrollRestoration;
-  history.scrollRestoration = "manual";
   let committed = indexOf(history.state) ?? 0;
-  if (indexOf(history.state) === null) {
-    history.replaceState(stamped(history.state, committed), "");
+  // An already ended router writes nothing, since no abort would undo it.
+  if (!lifetime.aborted) {
+    // ui's link guard reads this mark, so a guard's no comes before leavePage discards a form.
+    if (confirmLeave !== undefined) {
+      root.setAttribute("data-router-links", "");
+    }
+    history.scrollRestoration = "manual";
+    if (indexOf(history.state) === null) {
+      history.replaceState(stamped(history.state, committed), "");
+    }
   }
   const current = signal<Located<R>>({
     ...canonicalise(history.state),
@@ -265,8 +308,10 @@ export function startRouter<R extends { readonly name: string }>(
     wrote = -Infinity;
   };
 
-  const move = (to: URL, replace: boolean, dropped: readonly string[] | undefined) => {
+  const move = (to: URL, replace: boolean, parsed: Parsed<R>, dropped?: readonly string[]) => {
     leave();
+    turn += 1;
+    let next = committed;
     if (replace) {
       history.replaceState(
         { ...stamped(history.state, committed), scroll: null, focus: null },
@@ -280,11 +325,15 @@ export function startRouter<R extends { readonly name: string }>(
         history.replaceState(stamped(history.state, committed + 1), "");
       }
       remember();
-      committed = (indexOf(history.state) ?? committed) + 1;
-      history.pushState({ ...stamped(null, committed), from: page() }, "", to.href);
+      next = (indexOf(history.state) ?? committed) + 1;
+      history.pushState({ ...stamped(null, next), from: page() }, "", to.href);
     }
+    // A navigate listener can cancel the write without an error.
+    if (location.href !== to.href) {
+      return false;
+    }
+    committed = next;
     committedPage = page();
-    const parsed = routes.parse(to.pathname, to.search);
     current.value = {
       ...parsed,
       dropped: dropped ?? parsed.dropped,
@@ -293,10 +342,12 @@ export function startRouter<R extends { readonly name: string }>(
       focus: null,
       hash: to.hash,
     };
+    return true;
   };
 
   // The document that loads replaces this one, so only the left entry's place is kept.
   const enter = (to: URL, replace: boolean) => {
+    approved = ++turn;
     if (replace) {
       location.replace(to.href);
       return;
@@ -308,29 +359,27 @@ export function startRouter<R extends { readonly name: string }>(
 
   // A clicked link's dropped values are kept, which the canonical address no longer shows.
   const reach = async (route: R, hash: string, replace: boolean, dropped?: readonly string[]) => {
+    if (asking) {
+      return false;
+    }
     const to = at(routes.href(route) + hash);
     const path = to.pathname + to.search;
     if (path + to.hash === page() + location.hash) {
       return true;
     }
-    const full = path !== page() && routes.isDocument(route);
+    const parsed = routes.parse(to.pathname, to.search);
     const make = () => {
-      if (full) {
+      if (path !== page() && routes.isDocument(parsed.route)) {
         enter(to, replace);
-      } else {
-        move(to, replace, dropped);
+        return true;
       }
+      return move(to, replace, parsed, dropped);
     };
     // Without a question the move is made before go returns, as a link click expects.
     if (path === page() || !asks()) {
-      make();
-      return true;
+      return make();
     }
-    if (!(await allowed(to)) || lifetime.aborted) {
-      return false;
-    }
-    make();
-    return true;
+    return (await allowed(to)) && make();
   };
 
   const go = (route: R, o?: { readonly replace?: boolean; readonly hash?: string }) =>
@@ -338,15 +387,30 @@ export function startRouter<R extends { readonly name: string }>(
       ? Promise.resolve(false)
       : reach(route, fragment(o?.hash), o?.replace === true);
 
-  const guard = (ask: (to: URL) => boolean | Promise<boolean>, life: AbortSignal) => {
-    if (life.aborted) {
+  const guard: Router<R>["guard"] = (ask, life, o) => {
+    const bound = AbortSignal.any([lifetime, life]);
+    if (bound.aborted) {
       return;
     }
-    guards.add(ask);
-    life.addEventListener("abort", () => guards.delete(ask), { once: true });
+    const g = { ask, pending: o?.pending };
+    guards.add(g);
+    bound.addEventListener("abort", () => guards.delete(g), { once: true });
   };
 
+  window.addEventListener(
+    "beforeunload",
+    (event) => {
+      if (approved === turn) {
+        approved = -1;
+      } else if ([...guards].some((g) => g.pending?.() === true)) {
+        event.preventDefault();
+      }
+    },
+    { signal: lifetime },
+  );
+
   const arrive = (state: unknown, cause: Cause) => {
+    turn += 1;
     committed = indexOf(state) ?? committed;
     const parsed = canonicalise(state);
     committedPage = page();
@@ -372,7 +436,6 @@ export function startRouter<R extends { readonly name: string }>(
   // The browser has already moved when popstate fires, so a refusal travels
   // back by the index difference, and that travel's own popstate is swallowed.
   let restoring = false;
-  let asking = false;
   const dialogs = new Set<() => void>();
   const restore = () => {
     const left = indexOf(history.state);
@@ -486,13 +549,17 @@ export function startRouter<R extends { readonly name: string }>(
         return;
       }
       event.preventDefault();
+      if (asking) {
+        return;
+      }
       allowed(url)
         .then((yes) => {
-          if (!yes || lifetime.aborted) {
+          if (!yes) {
             return;
           }
           leave();
           remember();
+          approved = ++turn;
           // Clicked again rather than loaded, so the link's referrer policy, ping and point apply.
           passing = link;
           const again = start instanceof Node && start.isConnected ? start : link;
@@ -594,7 +661,7 @@ export function startRouter<R extends { readonly name: string }>(
       "close",
       () => {
         const { route } = current.peek();
-        if (!open(route)) {
+        if (dialog.open || !open(route)) {
           return;
         }
         const to = close(route);

@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { startRouter } from "./index.js";
+import { codec, defineRoutes, startRouter } from "./index.js";
 import type { Router } from "./index.js";
 import { markEntry } from "./test-helpers/entry.js";
 import { grelot, seadex } from "./test-helpers/fixtures.js";
@@ -360,7 +360,107 @@ describe("a fragment on an address no route answers", () => {
   });
 });
 
+describe("a write the page cancels or that fails", () => {
+  it("resolves false and publishes nothing when a navigate listener cancels the push", async () => {
+    const router = start("/messages");
+    const first = idx() as number;
+    const nav = (globalThis as unknown as { readonly navigation: EventTarget }).navigation;
+    const cancel = (e: Event) => e.preventDefault();
+    nav.addEventListener("navigate", cancel);
+
+    const moved = router.go(messages(3));
+    const replaced = router.go(messages(4), { replace: true });
+    nav.removeEventListener("navigate", cancel);
+
+    await expect(moved).resolves.toBe(false);
+    await expect(replaced).resolves.toBe(false);
+    expect(address()).toBe("/messages");
+    expect(router.current.value.route).toEqual(messages(null));
+    await router.go(messages(3));
+    expect(idx()).toBe(first + 1);
+  });
+
+  it("rejects go when the push throws, and numbers the next push from the entry it left", async () => {
+    const router = start("/messages");
+    const first = idx() as number;
+    const fault = new DOMException("too many writes", "SecurityError");
+    const push = vi.spyOn(history, "pushState").mockImplementation(() => {
+      throw fault;
+    });
+
+    await expect(router.go(messages(3))).rejects.toBe(fault);
+    push.mockRestore();
+    expect(router.current.value.route).toEqual(messages(null));
+
+    await router.go(messages(3));
+    expect(idx()).toBe(first + 1);
+  });
+});
+
+describe("a canonical address another route answers", () => {
+  const shadowed = defineRoutes({
+    settings: { path: "/settings" },
+    login: { path: "/login", document: true },
+    item: {
+      path: "/:group/:id?",
+      params: { group: codec.text(), id: codec.int() },
+      invalid: "drop",
+    },
+  });
+  const settings = { name: "settings", params: {}, query: {} };
+
+  it("shows the route the canonical address reads as on load, keeping what was dropped", () => {
+    history.pushState(null, "", "/settings/bad");
+    const router = startRouter({ routes: shadowed, signal: lifetime.signal });
+
+    expect(address()).toBe("/settings");
+    expect(router.current.value.route).toEqual(settings);
+    expect(router.current.value.dropped).toEqual(["id bad"]);
+  });
+
+  it("shows it on Back and on a click too", async () => {
+    history.pushState(null, "", "/settings");
+    const router = startRouter({ routes: shadowed, signal: lifetime.signal });
+    history.pushState({ idx: 1 }, "", "/settings/bad");
+    await router.go({ name: "item", params: { group: "a", id: 1 }, query: {} });
+
+    await back();
+    expect(address()).toBe("/settings");
+    expect(router.current.value.route).toEqual(settings);
+
+    const a = document.createElement("a");
+    a.href = "/settings/worse";
+    document.body.append(a);
+    await router.go({ name: "item", params: { group: "a", id: 1 }, query: {} });
+    a.click();
+    a.remove();
+    expect(address()).toBe("/settings");
+    expect(router.current.value.route).toEqual(settings);
+    expect(router.current.value.dropped).toEqual(["id worse"]);
+  });
+
+  it("loads a document route in full when the canonical address is one", () => {
+    history.pushState(null, "", "/login/bad");
+    const caught = catchLoads();
+    startRouter({ routes: shadowed, signal: lifetime.signal });
+    caught.stop();
+
+    expect(caught.loads).toEqual(["replace /login"]);
+  });
+});
+
 describe("lifetime", () => {
+  it("writes nothing when started with a signal already aborted", () => {
+    history.pushState(null, "", "/messages?show=all");
+    history.scrollRestoration = "auto";
+
+    startRouter({ routes: grelot, signal: AbortSignal.abort() });
+
+    expect(address()).toBe("/messages?show=all");
+    expect(history.state).toBeNull();
+    expect(history.scrollRestoration).toBe("auto");
+  });
+
   it("gives scroll restoration back to the browser once aborted", () => {
     history.scrollRestoration = "auto";
     start("/messages");

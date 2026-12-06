@@ -248,6 +248,72 @@ describe("guard on go", () => {
     expect(leave.asked).toEqual([]);
     expect(address()).toBe("/messages/1#m3");
   });
+
+  it("resolves an older move false once a newer one is asked, in either order of answers", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+
+    const older = router.go(messages(2));
+    const newer = router.go(messages(3));
+    leave.answer(true);
+    leave.answer(true);
+    await expect(older).resolves.toBe(false);
+    await expect(newer).resolves.toBe(true);
+    expect(address()).toBe("/messages/3");
+
+    const first = router.go(messages(4));
+    const second = router.go(messages(5));
+    leave.answer(false);
+    await expect(first).resolves.toBe(false);
+    expect(address()).toBe("/messages/3");
+    leave.answer(true);
+    await expect(second).resolves.toBe(true);
+    expect(address()).toBe("/messages/5");
+    expect(router.current.value.route).toEqual(messages(5));
+  });
+
+  it("skips a guard whose lifetime ended while an earlier guard was asked", async () => {
+    const router = start("/messages/1");
+    const first = new Asker();
+    router.guard(first.ask, lifetime.signal);
+    const screen = new AbortController();
+    const second = vi.fn(() => false);
+    router.guard(second, screen.signal);
+
+    const moved = router.go(messages(2));
+    screen.abort();
+    first.answer(true);
+
+    await expect(moved).resolves.toBe(true);
+    expect(second).not.toHaveBeenCalled();
+    expect(address()).toBe("/messages/2");
+  });
+
+  it("asks nothing more once the router ends between questions", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const first = new Asker();
+    router.guard(first.ask, lifetime.signal);
+
+    const moved = router.go(messages(2));
+    lifetime.abort();
+    first.answer(true);
+
+    await expect(moved).resolves.toBe(false);
+    expect(leave.asked).toEqual([]);
+    expect(address()).toBe("/messages/1");
+  });
+
+  it("resolves false when the router ends during a question that never answers", async () => {
+    const router = start("/messages/1");
+    router.guard(() => new Promise<boolean>(() => undefined), lifetime.signal);
+
+    const moved = router.go(messages(2));
+    lifetime.abort();
+
+    await expect(moved).resolves.toBe(false);
+    expect(address()).toBe("/messages/1");
+  });
 });
 
 describe("guard on go to a document route", () => {
@@ -704,6 +770,42 @@ describe("guard on Back and Forward", () => {
     expect(reported).toHaveBeenCalledWith(fault);
   });
 
+  it("makes no move while a Back question waits, and a refusal still returns", async () => {
+    const leave = new Asker();
+    const { router, first } = await twoEntries(leave);
+
+    await travel(-1);
+    const moved = router.go(messages(3));
+    expect(click(link("/messages/4"))).toBe(true);
+    expect(leave.asked).toEqual(["/messages/1"]);
+    await expect(moved).resolves.toBe(false);
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/2");
+    expect(idx()).toBe(first + 1);
+    expect(router.current.value.route).toEqual(messages(2));
+    await travel(-1);
+    expect(leave.asked.at(-1)).toBe("/messages/1");
+  });
+
+  it("resolves a waiting move false once Back is asked about", async () => {
+    const leave = new Asker();
+    const { router } = await twoEntries(leave);
+
+    const moved = router.go(messages(3));
+    await travel(-1);
+    leave.answer(true);
+    await expect(moved).resolves.toBe(false);
+    leave.answer(true);
+    await settle();
+
+    expect(address()).toBe("/messages/1");
+    expect(router.current.value.route).toEqual(messages(1));
+  });
+
   it("leaves the address alone when the router ends during the question", async () => {
     const leave = new Asker();
     const { router } = await twoEntries(leave);
@@ -779,5 +881,49 @@ describe("with ui's link guard", () => {
     expect(questions).toBe(3);
     expect(address()).toBe("/messages/2");
     expect(router.current.value.route).toEqual(messages(2));
+  });
+});
+
+describe("pending work when the document is left another way", () => {
+  const unload = () => {
+    const e = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+
+  it("asks for the browser's prompt while a guard reports pending work", () => {
+    const router = start("/messages/1");
+    let busy = true;
+    router.guard(() => true, lifetime.signal, { pending: () => busy });
+
+    expect(unload()).toBe(true);
+    busy = false;
+    expect(unload()).toBe(false);
+  });
+
+  it("stops asking once the guard's lifetime or the router ends", () => {
+    const router = start("/messages/1");
+    const screen = new AbortController();
+    router.guard(() => true, screen.signal, { pending: () => true });
+    screen.abort();
+    expect(unload()).toBe(false);
+
+    router.guard(() => true, lifetime.signal, { pending: () => true });
+    expect(unload()).toBe(true);
+    lifetime.abort();
+    expect(unload()).toBe(false);
+  });
+
+  it("leaves out of the prompt the one load the guards approved", async () => {
+    const router = start("/messages/1");
+    router.guard(() => true, lifetime.signal, { pending: () => true });
+    const caught = catchLoads();
+
+    await expect(router.go({ name: "setup", params: {}, query: {} })).resolves.toBe(true);
+    caught.stop();
+
+    expect(caught.loads).toEqual(["push /setup"]);
+    expect(unload()).toBe(false);
+    expect(unload()).toBe(true);
   });
 });
