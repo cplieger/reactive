@@ -473,6 +473,9 @@ export function startRouter<R extends { readonly name: string }>(
   window.addEventListener(
     "popstate",
     (event) => {
+      // A popstate a script dispatches has no currententrychange of its own, so reached is stale.
+      const how = event.isTrusted ? reached : null;
+      reached = null;
       leave();
       if (restoring) {
         restoring = false;
@@ -485,10 +488,10 @@ export function startRouter<R extends { readonly name: string }>(
       }
       // Besides Back and Forward, only the browser's fragment navigation on this page fires
       // popstate. WebKit keeps a replaced entry's state, whose saved place is from before it.
-      if (reached === "replace") {
+      if (how === "replace") {
         history.replaceState({ ...ownState(), scroll: null, focus: null }, "");
         arrive(history.state, "replace");
-      } else if (reached === "push") {
+      } else if (how === "push") {
         arrive(event.state, "push");
       } else {
         decide(event.state);

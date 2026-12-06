@@ -785,6 +785,24 @@ describe("guard on Back and Forward", () => {
     window.scrollTo(0, 0);
   });
 
+  it("asks about a popstate a script dispatches after pushing an entry, and restores on a refusal", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const first = markEntry();
+    history.pushState(null, "", "/messages/9");
+
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(leave.asked).toEqual(["/messages/9"]);
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/messages/1");
+    expect(first()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(1));
+  });
+
   it("counts a fragment the browser replaced as the same entry, so a refused Back returns to it", async () => {
     const leave = new Asker();
     const { router } = await twoEntries(leave);
