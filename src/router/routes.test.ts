@@ -36,7 +36,7 @@ describe("parse: grelot's eight screens", () => {
     ],
     ["/setup", "", { name: "setup", params: {}, query: {} }],
     ["/recover", "", { name: "recover", params: {}, query: {} }],
-    ["/nowhere", "", { name: "not-found", path: "/nowhere" }],
+    ["/nowhere", "", { name: "not-found", path: "/nowhere", search: "" }],
   ])("%s%s", (pathname, search, route) => {
     expect(grelot.parse(pathname, search)).toEqual({ route, dropped: [] });
   });
@@ -56,7 +56,7 @@ describe("parse: grelot's eight screens", () => {
 
   it("is not-found for a path longer than every pattern", () => {
     expect(grelot.parse("/messages/42/extra", "")).toEqual({
-      route: { name: "not-found", path: "/messages/42/extra" },
+      route: { name: "not-found", path: "/messages/42/extra", search: "" },
       dropped: [],
     });
   });
@@ -65,8 +65,13 @@ describe("parse: grelot's eight screens", () => {
     expect(grelot.parse("/agents/Bad_Name", "").route).toEqual({
       name: "not-found",
       path: "/agents/Bad_Name",
+      search: "",
     });
-    expect(grelot.parse("/agents", "").route).toEqual({ name: "not-found", path: "/agents" });
+    expect(grelot.parse("/agents", "").route).toEqual({
+      name: "not-found",
+      path: "/agents",
+      search: "",
+    });
   });
 
   it("drops an optional parameter its codec refuses when the route says drop", () => {
@@ -84,7 +89,11 @@ describe("parse: grelot's eight screens", () => {
     const routes = defineRoutes({
       item: { path: "/items/:id?", params: { id: codec.int({ min: 1 }) } },
     });
-    expect(routes.parse("/items/0", "").route).toEqual({ name: "not-found", path: "/items/0" });
+    expect(routes.parse("/items/0", "").route).toEqual({
+      name: "not-found",
+      path: "/items/0",
+      search: "",
+    });
     expect(routes.parse("/items", "").route).toEqual({
       name: "item",
       params: { id: null },
@@ -236,7 +245,7 @@ describe("parse: malformed escapes", () => {
     "%s is not-found and never throws",
     (pathname) => {
       expect(grelot.parse(pathname, "")).toEqual({
-        route: { name: "not-found", path: pathname },
+        route: { name: "not-found", path: pathname, search: "" },
         dropped: [],
       });
     },
@@ -363,8 +372,24 @@ describe("href", () => {
     expect(routes.parse(url.pathname, url.search).route).toEqual(route);
   });
 
-  it("gives a not-found route's path back", () => {
-    expect(grelot.href({ name: "not-found", path: "/nowhere" })).toBe("/nowhere");
+  it("gives a not-found route's address back, its query included", () => {
+    const route = { name: "not-found", path: "/reports", search: "?id=3" } as const;
+    expect(grelot.parse("/reports", "?id=3")).toEqual({ route, dropped: [] });
+    expect(grelot.href(route)).toBe("/reports?id=3");
+  });
+
+  it.each([
+    ["id=3", "?id=3"],
+    ["?", ""],
+    ["?a=1#top", "?a=1"],
+    ["#top", ""],
+  ])("spells a not-found search %j as %j", (search, out) => {
+    expect(grelot.parse("/reports", search).route).toEqual({
+      name: "not-found",
+      path: "/reports",
+      search: out,
+    });
+    expect(grelot.href({ name: "not-found", path: "/reports", search })).toBe(`/reports${out}`);
   });
 
   it("refuses a name the table does not hold", () => {
@@ -376,7 +401,7 @@ describe("isDocument", () => {
   it("is true only for a route the table marks", () => {
     expect(grelot.isDocument({ name: "setup", params: {}, query: {} })).toBe(true);
     expect(grelot.isDocument(messages(null))).toBe(false);
-    expect(grelot.isDocument({ name: "not-found", path: "/x" })).toBe(false);
+    expect(grelot.isDocument({ name: "not-found", path: "/x", search: "" })).toBe(false);
   });
 });
 
@@ -407,16 +432,17 @@ describe("href stays on the page's origin", () => {
     ["https://evil.example/x", "/https://evil.example/x"],
     ["", "/"],
   ])("writes the not-found path %j as the root-relative %j", (path, out) => {
-    expect(grelot.href({ name: "not-found", path })).toBe(out);
-    expect(new URL(grelot.href({ name: "not-found", path }), "https://app.example").origin).toBe(
-      "https://app.example",
-    );
+    expect(grelot.href({ name: "not-found", path, search: "" })).toBe(out);
+    expect(
+      new URL(grelot.href({ name: "not-found", path, search: "" }), "https://app.example").origin,
+    ).toBe("https://app.example");
   });
 
   it("keeps a double-slash not-found path as it was read", () => {
     expect(grelot.parse("//evil.example/x", "").route).toEqual({
       name: "not-found",
       path: "//evil.example/x",
+      search: "",
     });
   });
 
@@ -483,6 +509,20 @@ describe("a trailing parameter over several segments", () => {
 
   it("does not read a dot segment", () => {
     expect(table().parse("/threads/a/../b", "").route.name).toBe("not-found");
+  });
+
+  it.each([
+    "/threads/a%2F%2Fb",
+    "/threads/%2Fa",
+    "/threads/a%2F",
+    "/threads/a%2F..",
+    "/threads/a/%2E%2E",
+  ])("reads %s, whose value would write an empty or dot segment, as not-found", (pathname) => {
+    expect(table().parse(pathname, "").route).toEqual({
+      name: "not-found",
+      path: pathname,
+      search: "",
+    });
   });
 
   it("refuses a trailing parameter before the last segment", () => {

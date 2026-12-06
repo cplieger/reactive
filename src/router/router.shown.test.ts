@@ -65,6 +65,17 @@ afterAll(() => {
 });
 
 describe("shown", () => {
+  it("marks a link to an address no route answers only when its query matches too", () => {
+    const router = start("/old?a=1");
+    const same = link("/old?a=1");
+    const other = link("/old?b=2");
+
+    router.shown({ root: screen("<h1>Gone</h1>"), title: "Gone" });
+
+    expect(same.getAttribute("aria-current")).toBe("page");
+    expect(other.hasAttribute("aria-current")).toBe(false);
+  });
+
   it("sets the title and marks every link to this page, canonical or not", async () => {
     const router = start("/messages/1");
     const own = link("/messages/1");

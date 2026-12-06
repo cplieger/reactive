@@ -1,6 +1,6 @@
 # Routes and the router
 
-This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere, except `codec.localPath`, which needs a page's `location`; `startRouter` needs a browser.
+This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere; `startRouter` needs a browser.
 
 In 2.6.0-dev, the codec set may still change.
 
@@ -33,7 +33,7 @@ export type Route = Parameters<typeof routes.href>[0];
 - `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. After the guards say yes, a link to it loads the link's own address in full, and `router.go` loads the route's `href`.
 - `invalid: "drop"` reads a refused optional parameter as `null`. By default a refused parameter makes the address not-found.
 
-The route values are typed from the table: `{ name: "messages", params: { conversation: string | null }, query: { show: "all" | "unread"; problems: true | null } }`, and `{ name: "not-found", path }` for an address no route answers.
+The route values are typed from the table: `{ name: "messages", params: { conversation: string | null }, query: { show: "all" | "unread"; problems: true | null } }`, and `{ name: "not-found", path, search }` for an address no route answers, holding its pathname and its query (with its `?`, or `""`) as read.
 
 ## Codecs
 
@@ -45,7 +45,7 @@ A codec's `parse` returns `undefined` for a value it refuses, and its `format` w
 | `codec.text({ max, pattern })` | a string of at most `max` UTF-16 code units that `pattern` matches. A `g` or `y` flag is ignored |
 | `codec.int({ min, max })` | a safe integer in canonical decimal (`7`, `-3`, never `07` or `+7`), within `min` and `max` inclusive |
 | `codec.flag()` | `"1"` only, so the field reads `true` or `null` |
-| `codec.localPath()` | a path on this page's origin, such as a `next=` value. `//host`, `\\host`, `/\t/host`, a backslash and a control character anywhere are refused. Needs a page's `location`: elsewhere it refuses every value |
+| `codec.localPath()` | a root-relative path, such as a `next=` value, so it stays on the page's origin. `//host`, `\\host`, `/\t/host`, a backslash and a control character anywhere are refused |
 
 An app's own codec is any object with `parse` and `format`, such as one that reads a comma list (`kind=pass,grab`) as a set and formats it in one order.
 
@@ -53,7 +53,7 @@ An app's own codec is any object with `parse` and `format`, such as one that rea
 
 `routes.parse(pathname, search)` returns `{ route, dropped }` and never throws. `dropped` lists what the table did not take: an unknown query key, a repeated key (or a repeated member of a `queryAll` key) and a refused value, as `key=value` or `key`, and a dropped parameter as `name value`. A path with a malformed escape (`%`, `%zz`, cut UTF-8) is not-found.
 
-`routes.href(route)` returns the canonical address, a root-relative path that never names another origin. For a canonical route value, `parse(href(r)).route` deep-equals `r`, unless a path parameter's value is the literal a more specific route has in its place (below). A `queryAll` list is canonical without repeats and in formatted order: `href` writes `status: ["unknown", "grabbed", "unknown"]` as `?status=grabbed&status=unknown`, which reads back as `["grabbed", "unknown"]`. A not-found route's path is written with a leading `//` or `/\` folded to `/`. `href` throws `TypeError` for a name the table does not hold, or for a parameter that writes an empty, `.` or `..` segment, since the browser would drop or fold it; `parse` never reads a `.` or `..` segment as a parameter.
+`routes.href(route)` returns the canonical address, a root-relative path that never names another origin. For a canonical route value, `parse(href(r)).route` deep-equals `r`, unless a path parameter's value is the literal a more specific route has in its place (below). A `queryAll` list is canonical without repeats and in formatted order: `href` writes `status: ["unknown", "grabbed", "unknown"]` as `?status=grabbed&status=unknown`, which reads back as `["grabbed", "unknown"]`. A not-found route is written back as its path and query, with a leading `//` or `/\` folded to `/`. `href` throws `TypeError` for a name the table does not hold, or for a parameter that writes an empty, `.` or `..` segment, since the browser would drop or fold it; `parse` never reads a `.` or `..` segment as a parameter.
 
 When more than one route matches a path, a route that reads every parameter outranks one that drops one, and then, at the first segment where the two differ, a literal outranks a parameter, which outranks a trailing one, whatever order the table declares them in: `/messages/new` beats `/messages/:id`. `defineRoutes` throws `TypeError`, naming both, for two routes with the same literals in the same places and parameters elsewhere, such as `/agents/:name?` beside `/agents`, because neither outranks the other.
 
@@ -75,7 +75,7 @@ effect(() => {
 ```
 
 - `router.current` is a signal of `{ route, dropped, cause, scroll, focus, hash }`. `cause` is `"load"`, `"push"`, `"replace"` or `"pop"`. `scroll` is the window's `{ x, y }` when the reader left the entry, or `null`. `hash` is spelt as the browser keeps it, so `#a b` reads `#a%20b`, and a clicked link's `dropped` lists what its address carried.
-- On load, and on Back or Forward, a non-canonical address is replaced in place by the canonical one, so a refused query value never stays in the address bar. `current` holds the route the canonical address reads as, which can be a more specific route than the one the old address matched, with the old address's `dropped`; when that route is a document route, it is loaded in full with `location.replace`. An address no route answers is left as it is.
+- On load, and on Back or Forward, a non-canonical address is replaced in place by the canonical one, so a refused query value never stays in the address bar. The canonical address can read as a more specific route than the one the old address matched: that route is the one `current` holds, the address written is its own canonical address, and `dropped` lists what either route refused. When that route is a document route, it is loaded in full with `location.replace`. An address no route answers keeps its path and query.
 - `router.go(route, { replace, hash })` pushes the route, or replaces the entry with it. A document route is loaded in full with `location.assign`, or `location.replace` for `replace`, after the same questions, and `current` stays as it is. A move to the current address does nothing. It resolves `false` when a guard refused, a newer move or a Back or Forward came while it was asked about, a Back or Forward question was waiting, a `navigate` listener cancelled the history write, or the router ended. It rejects with a guard's error or a history write that throws. Every address the router writes or loads is built on the page's origin, whatever a `<base>` element names, and `go` rejects with `TypeError` for a route table whose `href` leaves it.
 - The router takes a plain primary click on a same-origin link to one of its routes: the nearest link on the click's composed path, so an icon slotted into a shadow root's link counts, an SVG link with `href` or `xlink:href` included. A plain click on another http(s) link (another origin, a document route, a path no route answers, a link with `ping`, an `img ismap` inside a link) is asked about like a move, then clicked again so the browser follows it with the link's referrer policy, ping and image-map point; with no guard and no `confirmLeave`, it is left to the browser. The router also leaves to the browser a click with a modifier key or another button, a click on a checkbox or radio inside a link, a link with `download` or a `target` other than `_self` in any case (its own or the `<base>` element's), another scheme such as `mailto:`, and a fragment of the current page. It calls `preventDefault()` only on a click it takes, and never stops the click's propagation.
 - Aborting `signal` removes every listener and gives `history.scrollRestoration` back its old value, and `go` then resolves `false`.

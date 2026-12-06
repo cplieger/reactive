@@ -53,26 +53,13 @@ function flag(): Codec<true> {
   };
 }
 
-/** A control character or backslash, which the URL parser strips or reads as "/". */
+/** A control character or backslash, which the URL parser strips, escapes or reads as "/" (WHATWG URL). */
 const unsafe = /[\p{Cc}\\]/u;
 
-/**
- * A path on this page's origin, such as a sign-in's `next=`. The origin is read
- * from the parsed URL because the URL parser strips tab, LF and CR, which turns
- * "/\t/host" into "//host" (WHATWG URL, basic URL parser).
- */
+/** A root-relative path, such as a sign-in's `next=`; a leading "//" would name a host. */
 function localPath(): Codec<string> {
   return {
-    parse: (v) => {
-      if (!v.startsWith("/") || unsafe.test(v)) {
-        return undefined;
-      }
-      try {
-        return new URL(v, location.origin).origin === location.origin ? v : undefined;
-      } catch {
-        return undefined;
-      }
-    },
+    parse: (v) => (v.startsWith("/") && !v.startsWith("//") && !unsafe.test(v) ? v : undefined),
     format: (v) => v,
   };
 }

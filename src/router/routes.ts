@@ -107,10 +107,12 @@ type QueryOf<D extends RouteDef> = D extends { readonly query: infer Q }
     }
   : Readonly<Record<string, never>>;
 
-/** The address no route answers, holding its pathname. */
+/** The address no route answers, as it was read. */
 export interface NotFound {
   readonly name: "not-found";
   readonly path: string;
+  /** The query with its "?", or "". */
+  readonly search: string;
 }
 
 /** Every route value a table `D` answers, and not-found. */
@@ -225,6 +227,8 @@ function compile(name: string, def: RouteDef): Compiled {
 
 /** A segment the URL parser folds out of a path, so a parameter never reads or writes one. */
 const dot = (s: string): boolean => s === "." || s === "..";
+/** A segment href refuses to write: the URL parser drops an empty one and folds a dot one. */
+const unwritable = (s: string): boolean => s === "" || dot(s);
 
 /** Calls a codec, reading a throw as a refused value. */
 function safely<A, T>(f: (a: A) => T, a: A): T | undefined {
@@ -327,7 +331,9 @@ function match(r: Compiled, segments: readonly string[]): Match | null {
       continue;
     }
     const value = taken.join("/");
-    const v = taken.some(dot) ? undefined : safely((x) => s.codec.parse(x), value);
+    // href splits a trailing value at "/", so an escaped slash must not leave a piece it refuses.
+    const pieces = s.rest ? value.split("/") : taken;
+    const v = pieces.some(unwritable) ? undefined : safely((x) => s.codec.parse(x), value);
     if (v !== undefined) {
       params.push([s.name, v]);
     } else if (s.optional && r.drop) {
@@ -363,6 +369,12 @@ const rankOf = (r: Compiled, m: Match, n: number): string =>
 const pathData = (path: string): string =>
   `/${path.replaceAll(/[\t\n\r]/g, "").replace(/^[/\\]+/, "")}`;
 
+/** A search as an address carries it: "" or "?" and the query, never a fragment. */
+const searchOf = (search: string): string => {
+  const q = search.replace(/#.*/s, "").replace(/^\?/, "");
+  return q === "" ? "" : `?${q}`;
+};
+
 /**
  * Builds a route table; throws TypeError for a pattern it cannot read, a
  * parameter without exactly one codec, or two routes with literals in the same
@@ -384,7 +396,7 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
 
   const parse = (pathname: string, search: string): Parsed<Found | NotFound> => {
     const notFound: Parsed<NotFound> = {
-      route: { name: "not-found", path: pathname },
+      route: { name: "not-found", path: pathname, search: searchOf(search) },
       dropped: [],
     };
     const segments = segmentsOf(pathname);
@@ -410,7 +422,8 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
 
   const href = (loose: Loose): string => {
     if (loose.name === "not-found") {
-      return pathData((loose as NotFound).path);
+      const n = loose as NotFound;
+      return pathData(n.path) + searchOf(n.search);
     }
     const r = byName.get(loose.name);
     if (r === undefined) {
@@ -429,7 +442,7 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
       }
       const written = s.codec.format(v as never);
       const pieces = s.rest ? written.split("/") : [written];
-      if (pieces.some((p) => p === "" || dot(p))) {
+      if (pieces.some(unwritable)) {
         throw new TypeError(
           `route ${r.name}: parameter ${s.name} writes an empty, "." or ".." segment`,
         );

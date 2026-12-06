@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { codec, query } from "./index.js";
+import { localPaths } from "./test-helpers/fixtures.js";
 
 describe("codec.oneOf", () => {
   const c = codec.oneOf(["a", "b"]);
@@ -91,33 +92,16 @@ describe("codec.flag", () => {
 
 describe("codec.localPath", () => {
   const c = codec.localPath();
-  it("takes a path on this origin", () => {
-    expect(c.parse("/")).toBe("/");
-    expect(c.parse("/messages/3?show=threads")).toBe("/messages/3?show=threads");
-    expect(c.format("/a")).toBe("/a");
+  it.each(localPaths.taken)("takes the path %j", (v) => {
+    expect(c.parse(v)).toBe(v);
+    expect(c.format(v)).toBe(v);
   });
-  it("refuses another origin, however it is spelled", () => {
-    for (const v of [
-      "",
-      "messages",
-      "https://evil.example/",
-      "//evil.example/",
-      "/\t/evil.example/",
-      "/\n/evil.example/",
-      "/\\evil.example/",
-      "\\\\evil.example/",
-      "\\/evil.example/",
-      "javascript:alert(1)",
-      "//[",
-      "%2F%2Fevil.example/",
-      "/a\\b",
-      "/a\u0000b",
-      "/a\u001fb",
-      "/a\u007fb",
-    ]) {
-      expect(c.parse(v), JSON.stringify(v)).toBeUndefined();
-    }
-  });
+  it.each(localPaths.refused)(
+    "refuses %j, another origin or a value the URL parser rewrites",
+    (v) => {
+      expect(c.parse(v)).toBeUndefined();
+    },
+  );
 });
 
 describe("query", () => {

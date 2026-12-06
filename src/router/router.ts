@@ -232,23 +232,26 @@ export function startRouter<R extends { readonly name: string }>(
     return url;
   };
 
-  // The canonical address may belong to a more specific route, which is the one shown,
-  // or loaded in full when it is a document route.
+  // A route's canonical address may belong to a more specific route, which is the one
+  // shown, so the address written is that route's own, without what it refuses.
+  const settled = (route: R, hash: string): { to: URL; parsed: Parsed<R> } => {
+    const first = at(routes.href(route));
+    const parsed = routes.parse(first.pathname, first.search);
+    return { to: at(routes.href(parsed.route) + hash), parsed };
+  };
+
   const canonicalise = (state: unknown): Parsed<R> => {
-    const parsed = routes.parse(location.pathname, location.search);
-    const canonical = routes.href(parsed.route);
-    // An address no route answers has no canonical form, so its query stays.
-    if (parsed.route.name === "not-found" || canonical === page() || lifetime.aborted) {
-      return parsed;
+    const read = routes.parse(location.pathname, location.search);
+    if (routes.href(read.route) === page() || lifetime.aborted) {
+      return read;
     }
-    const to = at(canonical + location.hash);
-    const { route } = routes.parse(to.pathname, to.search);
-    if (routes.isDocument(route) && !routes.isDocument(parsed.route)) {
+    const { to, parsed } = settled(read.route, location.hash);
+    if (routes.isDocument(parsed.route) && !routes.isDocument(read.route)) {
       location.replace(to.href);
     } else {
       history.replaceState(state, "", to.href);
     }
-    return { route, dropped: parsed.dropped };
+    return { route: parsed.route, dropped: [...read.dropped, ...parsed.dropped] };
   };
 
   const root = document.documentElement;
@@ -271,8 +274,6 @@ export function startRouter<R extends { readonly name: string }>(
     ...savedOf(history.state),
     hash: location.hash,
   });
-  // The address's own spelling, because a not-found route's href drops its query.
-  let committedPage = page();
 
   // Forward needs the entry Back left, whose state popstate no longer
   // reaches, so the live entry follows the reader's scroll and focus. WebKit
@@ -316,7 +317,7 @@ export function startRouter<R extends { readonly name: string }>(
     wrote = -Infinity;
   };
 
-  const move = (to: URL, replace: boolean, parsed: Parsed<R>, dropped?: readonly string[]) => {
+  const move = (to: URL, replace: boolean, parsed: Parsed<R>) => {
     leave();
     turn += 1;
     let next = committed;
@@ -341,10 +342,8 @@ export function startRouter<R extends { readonly name: string }>(
       return false;
     }
     committed = next;
-    committedPage = page();
     current.value = {
       ...parsed,
-      dropped: dropped ?? parsed.dropped,
       cause: replace ? "replace" : "push",
       scroll: null,
       focus: null,
@@ -366,22 +365,27 @@ export function startRouter<R extends { readonly name: string }>(
   };
 
   // A clicked link's dropped values are kept, which the canonical address no longer shows.
-  const reach = async (route: R, hash: string, replace: boolean, dropped?: readonly string[]) => {
+  const reach = async (
+    route: R,
+    hash: string,
+    replace: boolean,
+    dropped: readonly string[] = [],
+  ) => {
     if (asking) {
       return false;
     }
-    const to = at(routes.href(route) + hash);
+    const { to, parsed: shown } = settled(route, hash);
     const path = to.pathname + to.search;
     if (path + to.hash === page() + location.hash) {
       return true;
     }
-    const parsed = routes.parse(to.pathname, to.search);
+    const parsed = { route: shown.route, dropped: [...dropped, ...shown.dropped] };
     const make = () => {
       if (path !== page() && routes.isDocument(parsed.route)) {
         enter(to, replace);
         return true;
       }
-      return move(to, replace, parsed, dropped);
+      return move(to, replace, parsed);
     };
     // Without a question the move is made before go returns, as a link click expects.
     if (path === page() || !asks()) {
@@ -421,7 +425,6 @@ export function startRouter<R extends { readonly name: string }>(
     turn += 1;
     committed = indexOf(state) ?? committed;
     const parsed = canonicalise(state);
-    committedPage = page();
     current.value = {
       ...parsed,
       cause,
@@ -433,7 +436,7 @@ export function startRouter<R extends { readonly name: string }>(
   // A same-page fragment link makes an entry with null state and fires popstate:
   // number it as the next one, or a later Back or Forward cannot tell how far it moved.
   const stampFragment = () => {
-    if (indexOf(history.state) !== null || page() !== committedPage) {
+    if (indexOf(history.state) !== null || page() !== routes.href(current.peek().route)) {
       return false;
     }
     history.replaceState(stamped(history.state, committed + 1), "");

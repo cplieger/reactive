@@ -148,27 +148,45 @@ describe("every declared route round-trips through its canonical href", () => {
   });
 });
 
+const threads = defineRoutes({
+  thread: { path: "/threads/:path*", params: { path: codec.text() } },
+  list: { path: "/threads" },
+});
+
 describe("parse never throws, and the href of what it reads is canonical", () => {
-  const prefix = fc.constantFrom(
-    "",
-    "/messages",
-    "/agents",
-    "/statistics",
-    "/settings",
-    "/sign-in",
-  );
-  it("for any pathname and search", () => {
+  it.each([
+    ["grelot", grelot, ["", "/messages", "/agents", "/statistics", "/settings", "/sign-in"]],
+    ["threads", threads, ["", "/threads", "/threads/a"]],
+  ] as const)("%s, for any pathname and search", (_name, routes, prefixes) => {
+    const table = routes as typeof grelot;
     fc.assert(
       fc.property(
-        prefix,
+        fc.constantFrom(...prefixes),
         fc.string({ unit: "binary" }),
         fc.string({ unit: "binary" }),
         (a, p, s) => {
-          const { route } = grelot.parse(...opened(`${a}/${p}?${s}`));
-          expect(grelot.parse(...opened(grelot.href(route)))).toEqual({ route, dropped: [] });
+          const { route } = table.parse(...opened(`${a}/${p}?${s}`));
+          const href = table.href(route);
+          const again = table.parse(...opened(href));
+          expect(again.dropped).toEqual([]);
+          expect(again.route.name).toBe(route.name);
+          expect(table.href(again.route)).toBe(href);
         },
       ),
       { numRuns: 500 },
+    );
+  });
+
+  it("never reads a trailing value that href cannot write", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.constantFrom("a", "%2F", "%2E", ".", "b"), { minLength: 1, maxLength: 6 }),
+        (pieces) => {
+          const { route } = threads.parse(`/threads/${pieces.join("")}`, "");
+          expect(() => threads.href(route)).not.toThrow();
+        },
+      ),
+      { numRuns: 300 },
     );
   });
 });

@@ -105,3 +105,26 @@ export const seadex = defineRoutes({
     },
   },
 });
+
+/** Values codec.localPath takes and refuses, in a browser and outside one alike. */
+export const localPaths = {
+  taken: ["/", "/messages/3?show=threads", "/a/b#c"],
+  refused: [
+    "",
+    "messages",
+    "https://evil.example/",
+    "//evil.example/",
+    "/\t/evil.example/",
+    "/\n/evil.example/",
+    "/\\evil.example/",
+    "\\\\evil.example/",
+    "\\/evil.example/",
+    "javascript:alert(1)",
+    "//[",
+    "%2F%2Fevil.example/",
+    "/a\\b",
+    "/a\u0000b",
+    "/a\u001fb",
+    "/a\u007fb",
+  ],
+} as const;

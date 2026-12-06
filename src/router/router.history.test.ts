@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { codec, defineRoutes, startRouter } from "./index.js";
+import { codec, defineRoutes, query, startRouter } from "./index.js";
 import type { Router } from "./index.js";
 import { markEntry } from "./test-helpers/entry.js";
 import { grelot, seadex } from "./test-helpers/fixtures.js";
@@ -97,7 +97,11 @@ describe("startRouter on load", () => {
 
     expect(address()).toBe("/nowhere?x=1#top");
     expect(stayed()).toBe(true);
-    expect(router.current.value.route).toEqual({ name: "not-found", path: "/nowhere" });
+    expect(router.current.value.route).toEqual({
+      name: "not-found",
+      path: "/nowhere",
+      search: "?x=1",
+    });
   });
 
   it("replaces an address that spells out a fallback", () => {
@@ -404,39 +408,52 @@ describe("a canonical address another route answers", () => {
     item: {
       path: "/:group/:id?",
       params: { group: codec.text(), id: codec.int() },
+      query: { q: query(codec.text()) },
       invalid: "drop",
     },
   });
   const settings = { name: "settings", params: {}, query: {} };
 
   it("shows the route the canonical address reads as on load, keeping what was dropped", () => {
-    history.pushState(null, "", "/settings/bad");
+    history.pushState(null, "", "/settings/bad?q=1");
     const router = startRouter({ routes: shadowed, signal: lifetime.signal });
 
     expect(address()).toBe("/settings");
     expect(router.current.value.route).toEqual(settings);
-    expect(router.current.value.dropped).toEqual(["id bad"]);
+    expect(router.current.value.dropped).toEqual(["id bad", "q=1"]);
   });
 
   it("shows it on Back and on a click too", async () => {
     history.pushState(null, "", "/settings");
     const router = startRouter({ routes: shadowed, signal: lifetime.signal });
-    history.pushState({ idx: 1 }, "", "/settings/bad");
-    await router.go({ name: "item", params: { group: "a", id: 1 }, query: {} });
+    history.pushState({ idx: 1 }, "", "/settings/bad?q=1");
+    await router.go({ name: "item", params: { group: "a", id: 1 }, query: { q: null } });
 
     await back();
     expect(address()).toBe("/settings");
     expect(router.current.value.route).toEqual(settings);
+    expect(router.current.value.dropped).toEqual(["id bad", "q=1"]);
 
     const a = document.createElement("a");
-    a.href = "/settings/worse";
+    a.href = "/settings/worse?q=1";
     document.body.append(a);
-    await router.go({ name: "item", params: { group: "a", id: 1 }, query: {} });
+    await router.go({ name: "item", params: { group: "a", id: 1 }, query: { q: null } });
     a.click();
     a.remove();
     expect(address()).toBe("/settings");
     expect(router.current.value.route).toEqual(settings);
-    expect(router.current.value.dropped).toEqual(["id worse"]);
+    expect(router.current.value.dropped).toEqual(["id worse", "q=1"]);
+  });
+
+  it("writes the address of the route shown when go names a shadowed one", async () => {
+    history.pushState(null, "", "/settings");
+    const router = startRouter({ routes: shadowed, signal: lifetime.signal });
+    await router.go({ name: "item", params: { group: "a", id: 1 }, query: { q: null } });
+
+    await router.go({ name: "item", params: { group: "settings", id: null }, query: { q: "1" } });
+    expect(address()).toBe("/settings");
+    expect(router.current.value.route).toEqual(settings);
+    expect(router.current.value.dropped).toEqual(["q=1"]);
   });
 
   it("loads a document route in full when the canonical address is one", () => {

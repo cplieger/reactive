@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { codec, defineRoutes, query } from "./index.js";
+import { localPaths } from "./test-helpers/fixtures.js";
 
 describe("route tables outside a browser", () => {
   const routes = defineRoutes({
@@ -17,8 +18,19 @@ describe("route tables outside a browser", () => {
     expect(routes.parse("/items/7", "?tab=b")).toEqual({ route, dropped: [] });
   });
 
-  it("refuses every localPath value with no page location", () => {
-    expect(codec.localPath().parse("/a")).toBeUndefined();
-    expect(routes.parse("/items/7", "?next=%2Fa").dropped).toEqual(["next=/a"]);
+  it.each(localPaths.taken)("takes the localPath %j without a page location", (v) => {
+    expect(codec.localPath().parse(v)).toBe(v);
+  });
+
+  it.each(localPaths.refused)("refuses the localPath %j without a page location", (v) => {
+    expect(codec.localPath().parse(v)).toBeUndefined();
+  });
+
+  it("reads a next= path in a route table", () => {
+    expect(routes.parse("/items/7", "?next=%2Fa").route).toEqual({
+      name: "item",
+      params: { id: 7 },
+      query: { tab: "a", next: "/a" },
+    });
   });
 });
