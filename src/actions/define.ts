@@ -309,6 +309,15 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     args: TArgs,
     opts: DispatchOptions<TArgs, TResult> = NO_OPTS,
   ): DispatchHandle<TResult> {
+    return dispatchWithKey(args, opts, null);
+  }
+
+  /** `key`, when set, replaces the definition's idempotency key: the retry button's resend. */
+  function dispatchWithKey(
+    args: TArgs,
+    opts: DispatchOptions<TArgs, TResult>,
+    key: string | null,
+  ): DispatchHandle<TResult> {
     const run = begin();
     // Kept OUT of the legacy promise chain so existing resolution timing is untouched.
     let resolveOutcome!: (o: ActionOutcome<TResult>) => void;
@@ -370,11 +379,12 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         dispatchedAt,
         resolveOutcome,
         run,
+        key,
       );
     } else {
       const prev = scopeChains.get(scopeKey) ?? Promise.resolve();
       const next = prev.then(() =>
-        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome, run),
+        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome, run, key),
       );
       let tailResolve!: () => void;
       const tail = new Promise<void>((r) => {
@@ -488,6 +498,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     dispatchedAt: number,
     resolveOutcome: (o: ActionOutcome<TResult>) => void,
     run: Attempt<TArgs, TResult, TOp>,
+    key: string | null,
   ): Promise<TResult | null> {
     started.add(id);
     if (!inFlight.has(id) && ac.signal.aborted) {
@@ -529,11 +540,12 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const startedAt = Date.now();
 
     const idemKey =
-      typeof def.idempotencyKey === "function"
+      key ??
+      (typeof def.idempotencyKey === "function"
         ? def.idempotencyKey(args)
         : def.idempotencyKey === true
           ? newIdempotencyKey()
-          : null;
+          : null);
     const ctx: ActionContext =
       idemKey !== null ? { instanceID: id, idempotencyKey: idemKey } : { instanceID: id };
 
@@ -565,7 +577,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           },
           args,
         );
-        emitErrorToast(args, err);
+        emitErrorToast(args, err, idemKey);
         fireErrorCallbacks(err, args, opts);
         fireDefSettled(args);
         resolveOutcome({ status: "error", error: err });
@@ -662,7 +674,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         }
       }
       if (!cancelled) {
-        emitErrorToast(args, err);
+        emitErrorToast(args, err, idemKey);
         fireErrorCallbacks(err, args, opts);
       }
       fireDefSettled(args);
@@ -786,13 +798,13 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     }
   }
 
-  function emitErrorToast(args: TArgs, err: ActionErrorLike): void {
+  function emitErrorToast(args: TArgs, err: ActionErrorLike, key: string | null): void {
     const spec = def.error;
     if (spec === false) {
       return;
     }
     const fallbackMsg = `${defaultErrorPrefix(def.name)}: ${err.message}`;
-    const retry = buildRetryButton(args, err);
+    const retry = buildRetryButton(args, err, key);
     try {
       let msg: string;
       if (typeof spec === "string") {
@@ -812,6 +824,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
   function buildRetryButton(
     args: TArgs,
     err: ActionErrorLike,
+    key: string | null,
   ): { onClick: () => void } | undefined {
     if (!shouldRetry(err)) {
       return undefined;
@@ -832,7 +845,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     }
     return {
       onClick: () => {
-        void dispatch(frozenArgs);
+        // The failed dispatch's key, so a server that may have run it replays rather than reruns.
+        void dispatchWithKey(frozenArgs, NO_OPTS, key);
       },
     };
   }

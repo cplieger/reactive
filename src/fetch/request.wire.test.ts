@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createFetch } from "./instance.js";
+import { accountHintOf } from "./request.js";
 import type { FetchConfig, HttpMethod } from "./types.js";
 
 const WIRE = "0123456789abcdef";
@@ -264,6 +265,40 @@ describe("requestRaw's expect", () => {
   });
 });
 
+describe("accountHintOf", () => {
+  it.each([
+    ["a hint", '"hintA"', "hintA"],
+    ["signed out", '""', ""],
+    ["a quote and a backslash", '"a\\"b\\\\c"', 'a"b\\c'],
+  ])("reads %s unquoted", (_name, header, hint) => {
+    expect(accountHintOf(new Headers({ "Account-Hint": header }))).toBe(hint);
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["a token", "hintA"],
+    ["unterminated", '"hintA'],
+    ["a bare inner quote", '"a"b"'],
+    ["an escape other than a quote or backslash", '"a\\nb"'],
+    ["a parameter", '"hintA";p=1'],
+    ["a list", '"hintA", "hintB"'],
+  ])("is undefined for a header %s", (_name, header) => {
+    const headers = new Headers(header === undefined ? {} : { "Account-Hint": header });
+    expect(accountHintOf(headers)).toBeUndefined();
+  });
+
+  it("round-trips through expect into the same Account-Expect", async () => {
+    const header = '"a\\"b\\\\c"';
+    const s = server();
+    const hint = accountHintOf(new Headers({ "Account-Hint": header }));
+    expect(hint).toBe('a"b\\c');
+    await createFetch({ fetchFn: s.fetchFn }).requestRaw("POST", "/api/x", {
+      expect: hint as string,
+    });
+    expect(s.sent().get("Account-Expect")).toBe(header);
+  });
+});
+
 describe("requestRaw's onAuthLost", () => {
   const refusal = (code: string, status = 401) => ({
     status,
@@ -406,7 +441,18 @@ describe("requestRaw's sent", () => {
     });
     const fetchFn = (() => Promise.resolve(new Response(body, { status: 200 }))) as typeof fetch;
     const r = await createFetch({ fetchFn }).requestRaw("GET", "/api/x");
-    expect(r).toMatchObject({ ok: false, status: 0, sent: true });
+    expect(r).toMatchObject({ ok: false, status: 0, code: "network", sent: true });
+  });
+
+  it("is network for a body read failing as an AbortError with no abort", async () => {
+    const body = new ReadableStream({
+      pull(c) {
+        c.error(new DOMException("body dropped", "AbortError"));
+      },
+    });
+    const fetchFn = (() => Promise.resolve(new Response(body, { status: 200 }))) as typeof fetch;
+    const r = await createFetch({ fetchFn }).requestRaw("GET", "/api/x");
+    expect(r).toMatchObject({ ok: false, status: 0, code: "network", sent: true });
   });
 
   it("is absent on every failure with an answer", async () => {

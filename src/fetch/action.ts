@@ -1,4 +1,4 @@
-import type { ClientResult } from "./client.js";
+import { KEY, type ClientResult } from "./client.js";
 
 /**
  * What a Keyed write's answers settle about its effect: `done` it ran, `notRun` it did not and a
@@ -6,11 +6,19 @@ import type { ClientResult } from "./client.js";
  */
 export type KeyedOutcome = "done" | "notRun" | "mayHaveRun";
 
+/** What an app saves of a `mayHaveRun` intent to restore it after a reload. */
+export interface KeyedSaved {
+  readonly key: string;
+  readonly firstSentAt: number;
+}
+
 /** One persisted intent of a Keyed row: one key, every send of it a person's. */
 export interface KeyedAction {
   readonly key: string;
   /** What the answered sends settled so far; `undefined` before any copy may have been sent. */
   readonly outcome: KeyedOutcome | undefined;
+  /** The `Date.now()` of the first copy that may have been sent, `undefined` before it. */
+  readonly firstSentAt: number | undefined;
   /**
    * Whether `send` would send: nothing in flight, and either no copy sent yet or the outcome
    * `mayHaveRun` within `windowMs` of the first send, where the server replays rather than runs.
@@ -74,16 +82,24 @@ function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
 }
 
 /**
- * Start one intent of a Keyed row whose spec has `replay.windowMs` of `windowMs`; a changed
- * request is a new intent. Throws a `TypeError` unless `windowMs` is a positive safe integer.
+ * Start one intent of a Keyed row whose spec has `replay.windowMs` of `windowMs`, or restore a
+ * `saved` one as `mayHaveRun`; a changed request is a new intent. Throws a `TypeError` unless
+ * `windowMs` is a positive safe integer and a `saved` key is a key and its time a finite number.
  */
-export function keyedAction(windowMs: number): KeyedAction {
+export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
   if (!Number.isSafeInteger(windowMs) || windowMs <= 0) {
     throw new TypeError("keyedAction: windowMs must be a positive safe integer");
   }
-  const key = newIdempotencyKey();
-  let outcome: KeyedOutcome | undefined;
-  let firstSentAt: number | undefined;
+  const restored = saved === undefined ? undefined : { key: saved.key, at: saved.firstSentAt };
+  if (
+    restored !== undefined &&
+    (typeof restored.key !== "string" || !KEY.test(restored.key) || !Number.isFinite(restored.at))
+  ) {
+    throw new TypeError("keyedAction: saved must hold a key and a finite firstSentAt");
+  }
+  const key = restored?.key ?? newIdempotencyKey();
+  let outcome: KeyedOutcome | undefined = restored && "mayHaveRun";
+  let firstSentAt: number | undefined = restored?.at;
   let inFlight = false;
   const canSend = (): boolean =>
     !inFlight &&
@@ -93,6 +109,9 @@ export function keyedAction(windowMs: number): KeyedAction {
     key,
     get outcome() {
       return outcome;
+    },
+    get firstSentAt() {
+      return firstSentAt;
     },
     canSend,
     async send(request) {

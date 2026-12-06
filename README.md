@@ -95,7 +95,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 - State, from `/signal` or the root: `createStore`, `SignalMap`, `createCollection` and `createBus`.
 - DOM, from `/dom` or the root: `el`, `reconcile`, `KEY_ATTR`, `bindList`, `patch` and `trackHandler`.
 - Requests, from `/fetch`: `createFetch` with its `apiGet`, `apiPost`, `apiPut`, `apiPatch` and `apiDelete` helpers, `withTimeout`, `API_TIMEOUT_MS` and the `RedirectMode` type of the `redirect` setting. A refused redirect fails with the code `redirect` and status 0. `HttpMethod` includes `HEAD` and `OPTIONS`. An instance given `wireVersion` checks each answer's `Wire-Version`, and fails an answer from elsewhere with the code `unexpected`.
-- The client transport, from `/fetch`: `configureClient`, `clientRequest`, `keyedAction` and `newIdempotencyKey`. They are new in 2.6 and can still change before 2.6.0.
+- The client transport, from `/fetch`: `configureClient`, `clientRequest`, `accountHintOf`, `keyedAction` and `newIdempotencyKey`. They are new in 2.6 and can still change before 2.6.0.
 - Actions, from `/actions`: `configure`, `configureApi`, `configureTransport`, `defineAction`, `apiAction`, `transportAction`, the errors and retry policy `ActionError`, `hasErrorString`, `classifyFetchError`, `retryNetwork` and `RETRY_STANDARD`, the idempotency names `IDEMPOTENCY_HEADER` and `IDEMPOTENCY_COMMAND_FIELD`, the helpers `debouncedDispatch`, `pollAction`, `pollUntil`, `bindLoadingState`, `withAsyncFeedback` and `registerCleanup`, and the state reads `isPending`, `pendingCount`, `subscribeToActions`, `subscribeByName` and `getActionLog`.
 
 The full reference, generated from the doc comments, is on [JSR](https://jsr.io/@cplieger/reactive/doc).

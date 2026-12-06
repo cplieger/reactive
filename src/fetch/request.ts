@@ -38,6 +38,37 @@ export function sfString(s: string): string | undefined {
   return /^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : undefined;
 }
 
+/**
+ * The account an answer's `Account-Hint` names, unquoted, the form `expect` takes; `""` signed
+ * out, `undefined` when the header is absent or is not one RFC 9651 String.
+ */
+export function accountHintOf(headers: Headers): string | undefined {
+  const quoted = /^"((?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\[\\"])*)"$/.exec(
+    headers.get("Account-Hint") ?? "",
+  );
+  return quoted?.[1]?.replace(/\\([\\"])/g, "$1");
+}
+
+/**
+ * @internal Whether an answer is this API's: one well-formed `Wire-Version`, on a write
+ * `wireVersion` itself. Each other well-formed version goes to `onWireChanged` once.
+ */
+export function fromApi(
+  headers: Headers,
+  write: boolean,
+  wireVersion: string,
+  announced: Set<string>,
+  onWireChanged: ((wireVersion: string) => void) | undefined,
+): boolean {
+  const version = headers.get("Wire-Version");
+  const wellFormed = version !== null && WIRE_VERSION.test(version);
+  if (wellFormed && version !== wireVersion && !announced.has(version)) {
+    announced.add(version);
+    callHook("onWireChanged", onWireChanged, version);
+  }
+  return wellFormed && (!write || version === wireVersion);
+}
+
 /** @internal Call an app's hook, reporting a throw with `console.error` so it cannot change the result. */
 export function callHook<A>(name: string, hook: ((arg: A) => void) | undefined, arg: A): void {
   try {
@@ -211,17 +242,23 @@ function classifyBuildError(e: unknown, callerSignal: AbortSignal | undefined): 
 }
 
 /**
- * Classify a thrown error from the FETCH / response-read phase, after `fetch`
- * was called. Priority:
- * the caller's abort won the request signal → "cancelled"; DOMException
- * TimeoutError / AbortError → "timeout"; everything else → "network".
+ * Classify a thrown error after `fetch` was called. Priority: the caller's
+ * abort won the request signal → "cancelled"; the timeout won it → "timeout";
+ * a `fetchFn` rejecting with a DOMException TimeoutError / AbortError, such as
+ * a wrapper's own timeout → "timeout"; everything else → "network". A body
+ * read goes by the winner only: Firefox fails a dropped body as an AbortError.
  */
-function classifyThrown(e: unknown, winner: AbortSource | undefined): ApiErr {
+function classifyThrown(e: unknown, winner: AbortSource | undefined, reading = false): ApiErr {
   if (winner === "caller") {
     return cancelledErr(true);
   }
-  if (e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError")) {
-    return noAnswer("timeout", e.message, true);
+  if (
+    winner === "timeout" ||
+    (!reading &&
+      e instanceof DOMException &&
+      (e.name === "TimeoutError" || e.name === "AbortError"))
+  ) {
+    return noAnswer("timeout", errMsg(e), true);
   }
   return noAnswer("network", errMsg(e), true);
 }
@@ -471,23 +508,18 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         releaseQuietly(() => res.body?.cancel());
         return makeErr(0, "redirect refused", "redirect");
       }
-      if (wireVersion !== undefined) {
-        const version = res.headers.get("Wire-Version");
-        const fromApi = version !== null && WIRE_VERSION.test(version);
-        if (fromApi && version !== wireVersion && !announced.has(version)) {
-          announced.add(version);
-          callHook("onWireChanged", onWireChanged, version);
-        }
-        if (!fromApi || (write && version !== wireVersion)) {
-          releaseQuietly(() => res.body?.cancel());
-          return makeErr(
-            statusOf(res),
-            "answer not from this API",
-            "unexpected",
-            undefined,
-            res.headers,
-          );
-        }
+      if (
+        wireVersion !== undefined &&
+        !fromApi(res.headers, write, wireVersion, announced, onWireChanged)
+      ) {
+        releaseQuietly(() => res.body?.cancel());
+        return makeErr(
+          statusOf(res),
+          "answer not from this API",
+          "unexpected",
+          undefined,
+          res.headers,
+        );
       }
       if (!res.ok) {
         const err = await parseErrorResponse(res, cfg.maxResponseBytes);
@@ -539,7 +571,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
 
       return { ok: true, status, data: parsed as T, headers: res.headers };
     } catch (e) {
-      return classifyThrown(e, winner());
+      return classifyThrown(e, winner(), true);
     }
   };
 

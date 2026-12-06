@@ -1,6 +1,13 @@
 import { decodeEnvelope, type ErrorEnvelope } from "@cplieger/httpwire";
 
-import { callHook, isStoppedRedirect, releaseQuietly, sfString, WIRE_VERSION } from "./request.js";
+import {
+  callHook,
+  fromApi,
+  isStoppedRedirect,
+  releaseQuietly,
+  sfString,
+  WIRE_VERSION,
+} from "./request.js";
 import { API_TIMEOUT_MS, requestSignal } from "./timeout.js";
 
 /** What a declared success status's body is. A `types` entry carries no parameters. */
@@ -118,7 +125,7 @@ export interface ClientOpts {
   readonly timeoutMs?: number;
   /** A Keyed call's idempotency key, required exactly when the spec has `replay`. */
   readonly key?: string;
-  /** The account hint this page last received, `""` signed out, sent as `Account-Expect`. */
+  /** The account hint this page last received, unquoted as `accountHintOf` reads it, `""` signed out, sent as `Account-Expect`. */
   readonly expect?: string;
 }
 
@@ -197,8 +204,8 @@ const TRANSPORT_HEADERS = new Set([
   "cookie",
 ]);
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
-/** httpwire's key format: 22 to 255 base64url characters inside the sf-string. */
-const KEY = /^[A-Za-z0-9_-]{22,255}$/;
+/** @internal httpwire's key format: 22 to 255 base64url characters inside the sf-string. */
+export const KEY = /^[A-Za-z0-9_-]{22,255}$/;
 
 /** @internal The request {@link clientRequest} sends, built before any send. */
 export interface Prepared {
@@ -362,6 +369,10 @@ export function prepare(
     return undefined;
   }
 
+  // A row path only: a scheme or an authority, `\` read as `/`, is a URL.
+  if (!/^\/(?![/\\])/.test(path)) {
+    return undefined;
+  }
   const page = (globalThis as { location?: Location }).location;
   let url: URL;
   try {
@@ -510,14 +521,8 @@ export async function clientRequest<T, E extends string>(
     release();
     return unexpected(0, answer.headers);
   }
-  const version = answer.headers.get("Wire-Version");
-  const fromApi = version !== null && WIRE_VERSION.test(version);
-  if (fromApi && version !== cfg.wireVersion && !cfg.announced.has(version)) {
-    cfg.announced.add(version);
-    callHook("onWireChanged", cfg.onWireChanged, version);
-  }
   const { status, headers } = answer;
-  if (!fromApi || (p.write && version !== cfg.wireVersion)) {
+  if (!fromApi(headers, p.write, cfg.wireVersion, cfg.announced, cfg.onWireChanged)) {
     release();
     return unexpected(status, headers);
   }
@@ -720,8 +725,7 @@ function keepsNumber(token: string): boolean {
     return true;
   }
   const e = Number(exp) - frac.length + (int + frac).length - digits.length;
-  // Past 10^15 a nonzero mantissa is no safe integer, so the power stays small.
-  return e >= 0 && e < 16 && BigInt(digits) * 10n ** BigInt(e) === BigInt(Math.abs(v));
+  return e >= 0 && BigInt(digits) * 10n ** BigInt(e) === BigInt(Math.abs(v));
 }
 
 function noAnswer(

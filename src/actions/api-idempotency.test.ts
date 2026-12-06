@@ -11,6 +11,7 @@ import { apiAction } from "./api.js";
 import { IDEMPOTENCY_HEADER, _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
+import { notifyError } from "./notifier.js";
 
 const mockFetch = vi.fn();
 
@@ -81,6 +82,38 @@ describe("apiAction — idempotency key", () => {
     const [, opts] = mockFetch.mock.calls[0]!;
     expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).toBe('"a\\"b\\\\c"');
   });
+
+  it.each([
+    ["a minted key", true],
+    ["a key function's key", () => "k-1"],
+  ] as const)(
+    "resends %s unchanged when the error notification's retry is clicked",
+    async (_name, idempotencyKey) => {
+      vi.mocked(notifyError).mockClear();
+      mockFetch
+        .mockRejectedValueOnce(new TypeError("connection reset"))
+        .mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
+      const action = apiAction<{ id: string }>({
+        name: "test.idem_retry_button",
+        request: ({ id }) => ({ method: "POST", path: `/api/${id}`, body: {} }),
+        idempotencyKey,
+        retryable: () => true,
+        error: "Failed",
+      });
+      await action.dispatch({ id: "a" });
+      const retry = vi.mocked(notifyError).mock.calls[0]?.[1];
+      expect(retry).toBeDefined();
+      retry?.onClick();
+      await vi.waitFor(() => {
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+      });
+      const keys = mockFetch.mock.calls.map(([, opts]) =>
+        (opts.headers as Headers).get(IDEMPOTENCY_HEADER),
+      );
+      expect(keys[0]).not.toBeNull();
+      expect(keys[1]).toBe(keys[0]);
+    },
+  );
 
   it("fails a key outside printable ASCII as invalid, sending nothing", async () => {
     const action = apiAction<undefined>({

@@ -30,8 +30,6 @@ export function requestSignal(
 ): { readonly signal: AbortSignal; readonly winner: () => AbortSource | undefined } {
   const signal = withTimeout(caller, ms);
   let winner: AbortSource | undefined;
-  // Hooked before `signal` is handed out, so it runs before any code that sees
-  // the abort could abort the caller: here `caller.aborted` means the caller won.
   // Write-once on the real abort: an "abort" event anyone dispatches on the
   // handed-out signal, before it aborted or after the winner is set, is ignored.
   const record = (): void => {
@@ -41,8 +39,7 @@ export function requestSignal(
   };
   record();
   signal.addEventListener("abort", record);
-  // Also read on demand: WebKit can fire a Request's own follower signal, and so settle a
-  // fetch or body read, before this signal's abort event (both follow the timeout's signal).
+  // Also read on demand: WebKit can settle a fetch or body read before this abort event fires.
   return {
     signal,
     winner: () => {

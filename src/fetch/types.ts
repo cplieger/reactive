@@ -152,9 +152,9 @@ interface RequestOptionsBase {
   timeoutMs?: number;
   /** Overrides {@link FetchConfig.redirect} for this request. */
   redirect?: RedirectMode;
-  /** The account hint the page last received, `""` signed out, sent as
-   *  `Account-Expect` in RFC 9651 String form. Outside printable ASCII it is
-   *  an `"invalid"` failure and nothing is sent. */
+  /** The account hint the page last received, unquoted as `accountHintOf`
+   *  reads it, `""` signed out, sent as `Account-Expect` in RFC 9651 String
+   *  form. Outside printable ASCII it is an `"invalid"` failure and nothing is sent. */
   expect?: string;
 }
 

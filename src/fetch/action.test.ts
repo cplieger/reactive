@@ -202,6 +202,50 @@ describe("keyedAction sends", () => {
   );
 });
 
+describe("keyedAction restored", () => {
+  const SAVED_KEY = "0b5f2c1e-8d4a-4f3b-9c2d-1a2b3c4d5e6f";
+
+  it("from what a mayHaveRun intent exposes, sending its saved key", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const first = keyedAction(WINDOW);
+    expect(first.firstSentAt).toBeUndefined();
+    await first.send(() => Promise.resolve(LOST));
+    expect(first.firstSentAt).toBe(1_000_000);
+    const saved = JSON.parse(
+      JSON.stringify({ key: first.key, firstSentAt: first.firstSentAt }),
+    ) as { key: string; firstSentAt: number };
+    now.mockReturnValue(1_000_000 + WINDOW - 1);
+    const restored = keyedAction(WINDOW, saved);
+    expect(restored.outcome).toBe("mayHaveRun");
+    expect(restored.firstSentAt).toBe(1_000_000);
+    expect(restored.canSend()).toBe(true);
+    const seen: string[] = [];
+    await restored.send((key) => (seen.push(key), Promise.resolve(OK)));
+    expect(seen).toEqual([first.key]);
+    expect(restored.outcome).toBe("done");
+  });
+
+  it("past the saved window as not sendable", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000 + WINDOW);
+    const restored = keyedAction(WINDOW, { key: SAVED_KEY, firstSentAt: 1_000_000 });
+    expect(restored.canSend()).toBe(false);
+    const request = vi.fn(() => Promise.resolve(OK));
+    await expect(restored.send(request)).resolves.toMatchObject({ failure: "invalid" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a short key", { key: "abc", firstSentAt: 1 }],
+    ["a key with a quote", { key: `${SAVED_KEY}"`, firstSentAt: 1 }],
+    ["a key that is not a string", { key: 7, firstSentAt: 1 }],
+    ["a time that is not a number", { key: SAVED_KEY, firstSentAt: "1" }],
+    ["a time that is NaN", { key: SAVED_KEY, firstSentAt: Number.NaN }],
+    ["a time that is infinite", { key: SAVED_KEY, firstSentAt: Number.POSITIVE_INFINITY }],
+  ])("refuses a saved state with %s", (_name, saved) => {
+    expect(() => keyedAction(WINDOW, saved as never)).toThrow(TypeError);
+  });
+});
+
 describe("keyedAction over clientRequest", () => {
   const save: EndpointSpec = {
     method: "POST",

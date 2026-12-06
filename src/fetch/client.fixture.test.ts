@@ -29,12 +29,12 @@ const SENT_HEADERS = [
   "Authorization",
 ];
 
-const GENERATIONS = "the client keeps no account generation or adoption (SIMP-18)";
-const REWRITTEN = "the one account rule sends no Account-Expect the page did not pass (SIMP-18)";
+const GENERATIONS = "the client keeps no account generation or adoption";
+const REWRITTEN = "the one account rule sends no Account-Expect the page did not pass";
 
 /** Cases the fixture tag deletes or rewrites to the one account rule, by name, with the reason. */
 const NOT_RUN: Readonly<Record<string, string>> = {
-  "setsAccount in a none realm is invalid": "the client has no none realm (SIMP-18)",
+  "setsAccount in a none realm is invalid": "the client has no none realm",
   "a first read after a sibling adopted the same account is delivered": GENERATIONS,
   "a first read after a sibling adopted another account is superseded": GENERATIONS,
   "a session write without expect is invalid": REWRITTEN,

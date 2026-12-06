@@ -73,7 +73,7 @@ Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` 
 | `ignoreBody` | Skips reading a 2xx body. `data` is `undefined` and the decoder is not called. Error bodies are still read |
 | `as` | `"json"`, the default, or `"blob"`. See [Binary responses](#binary-responses) |
 | `redirect` | `"follow"` or `"error"` for this request, over the instance's `redirect`. See [Redirects](#redirects) |
-| `expect` | The account hint the page last received, `""` when signed out, sent as `Account-Expect` in RFC 9651 String form. A value outside printable ASCII is `invalid`. Read only as the options' own property |
+| `expect` | The account hint the page last received, unquoted as `accountHintOf(res.headers)` reads it, `""` when signed out, sent as `Account-Expect` in RFC 9651 String form. A value outside printable ASCII is `invalid`. Read only as the options' own property |
 
 ```typescript
 const controller = new AbortController();

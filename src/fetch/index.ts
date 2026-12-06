@@ -4,7 +4,7 @@ export { createFetch } from "./instance.js";
 export type { FetchInstance } from "./instance.js";
 
 export { keyedAction, newIdempotencyKey } from "./action.js";
-export type { KeyedAction, KeyedOutcome } from "./action.js";
+export type { KeyedAction, KeyedOutcome, KeyedSaved } from "./action.js";
 
 export { clientRequest, configureClient } from "./client.js";
 export type {
@@ -16,6 +16,8 @@ export type {
   EndpointSpec,
   NotModified,
 } from "./client.js";
+
+export { accountHintOf } from "./request.js";
 
 export { API_TIMEOUT_MS, withTimeout } from "./timeout.js";
 
