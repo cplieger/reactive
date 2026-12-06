@@ -872,7 +872,7 @@ describe("requestRaw — maxResponseBytes", () => {
     expect(r).toEqual({ ok: true, status: 200, data: { ok: true }, headers: expect.any(Headers) });
   });
 
-  it("bounds non-2xx error bodies before lifting fields", async () => {
+  it("bounds non-2xx error bodies before lifting fields, as an unread answer", async () => {
     const fetchFn = stubFetch(
       new Response(JSON.stringify({ error: "too large", code: "large" }), {
         status: 413,
@@ -881,7 +881,7 @@ describe("requestRaw — maxResponseBytes", () => {
     );
     const fx = createFetch({ fetchFn, maxResponseBytes: 8 });
     const r = await fx.requestRaw("GET", "/x");
-    expect(r).toMatchObject({ ok: false, status: 413, error: "HTTP 413" });
+    expect(r).toMatchObject({ ok: false, status: 0, code: "network", sent: true });
   });
 
   it("reads a null-body 2xx as empty when a cap is set", async () => {

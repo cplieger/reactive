@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { keyedAction, newIdempotencyKey, type KeyedOutcome } from "./action.js";
+import { keyedAction, type KeyedOutcome } from "./action.js";
 import {
   _resetClientForTest,
   clientRequest,
@@ -8,6 +8,7 @@ import {
   type ClientResult,
   type EndpointSpec,
 } from "./client.js";
+import { newIdempotencyKey } from "./key.js";
 import { keyedRow } from "./test-helpers/keyed-row.js";
 
 const WIRE = "0123456789abcdef";
@@ -73,6 +74,20 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
       },
       "mayHaveRun",
     ],
+    ["not_found, a routing refusal", http("not_found", false, false), "notRun"],
+    ["method_not_allowed, a routing refusal", http("method_not_allowed", false, false), "notRun"],
+    [
+      "not_found refused, outside the row's codes",
+      {
+        ok: false,
+        failure: "refused",
+        status: 404,
+        code: "not_found",
+        envelope: { code: "not_found", message: "m", remediation: "r", request_id: "q" },
+        headers,
+      },
+      "notRun",
+    ],
     ["unexpected", { ok: false, failure: "unexpected", status: 502, headers }, "mayHaveRun"],
     ["decode", { ok: false, failure: "decode", status: 201, headers }, "mayHaveRun"],
     ["truncated", { ok: false, failure: "truncated", status: 201, headers }, "mayHaveRun"],
@@ -123,6 +138,14 @@ describe("keyedAction settles", () => {
     await action.send(() => Promise.resolve(result));
     expect(action.outcome).toBe("mayHaveRun");
     expect(action.firstSentAt).toBe(1_000_000);
+  });
+
+  it("a routing refusal on a resend after a lost reply as notRun", async () => {
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
+    await action.send(() => Promise.resolve(http("not_found", false, false)));
+    expect(action.outcome).toBe("notRun");
+    expect(action.canSend()).toBe(false);
   });
 
   it("a throwing request as mayHaveRun, rethrowing it", async () => {
@@ -304,6 +327,23 @@ describe("keyedAction over clientRequest", () => {
     preLookup: [],
     replay: { windowMs: WINDOW },
   };
+
+  it("a spec whose getter throws as nothing sent, through clientRequest", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    configureClient({ wireVersion: WIRE, fetchFn });
+    const spec = Object.defineProperty({ ...save }, "path", {
+      enumerable: true,
+      get() {
+        throw new Error("getter");
+      },
+    });
+    const action = keyedAction(WINDOW);
+    const r = await action.send((key) => clientRequest(spec, (v) => v, { key }));
+    expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(action.outcome).toBeUndefined();
+    expect(action.canSend()).toBe(true);
+  });
 
   it("a lost reply's person resend carries the same key and settles done", async () => {
     const sent: (string | null)[] = [];

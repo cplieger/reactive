@@ -12,8 +12,19 @@ export class ActionError extends Error implements ActionErrorLike {
   readonly status?: number;
   readonly code?: string;
   override readonly cause?: unknown;
+  readonly mayHaveRun?: boolean;
+  readonly final?: boolean;
 
-  constructor(message: string, opts?: { status?: number; code?: string; cause?: unknown }) {
+  constructor(
+    message: string,
+    opts?: {
+      status?: number;
+      code?: string;
+      cause?: unknown;
+      mayHaveRun?: boolean;
+      final?: boolean;
+    },
+  ) {
     super(message);
     this.name = "ActionError";
     if (opts?.status !== undefined) {
@@ -24,6 +35,12 @@ export class ActionError extends Error implements ActionErrorLike {
     }
     if (opts?.cause !== undefined) {
       this.cause = opts.cause;
+    }
+    if (opts?.mayHaveRun === true) {
+      this.mayHaveRun = true;
+    }
+    if (opts?.final === true) {
+      this.final = true;
     }
   }
 }
@@ -39,7 +56,14 @@ export function hasErrorString(v: unknown): v is { error: string } {
 /** Coerce any thrown value into an ActionErrorLike snapshot. */
 export function toActionError(e: unknown): ActionErrorLike {
   if (e instanceof ActionError) {
-    const r: { message: string; status?: number; code?: string; cause?: unknown } = {
+    const r: {
+      message: string;
+      status?: number;
+      code?: string;
+      cause?: unknown;
+      mayHaveRun?: boolean;
+      final?: boolean;
+    } = {
       message: e.message,
     };
     if (e.status !== undefined) {
@@ -50,6 +74,12 @@ export function toActionError(e: unknown): ActionErrorLike {
     }
     if (e.cause !== undefined) {
       r.cause = e.cause;
+    }
+    if (e.mayHaveRun === true) {
+      r.mayHaveRun = true;
+    }
+    if (e.final === true) {
+      r.final = true;
     }
     return r;
   }

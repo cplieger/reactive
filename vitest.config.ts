@@ -69,7 +69,18 @@ const MAX_IDS = 256;
 const MAX_SENT = 16;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KINDS = {
-  local: ["from", "to", "hits", "fail", "found", "drop", "cut-sized", "cut-chunked", "page"],
+  local: [
+    "from",
+    "to",
+    "hits",
+    "fail",
+    "found",
+    "other",
+    "drop",
+    "cut-sized",
+    "cut-chunked",
+    "page",
+  ],
   cross: ["from", "follow", "to"],
 };
 const WIRE_VERSION = "0123456789abcdef";
@@ -155,6 +166,7 @@ function redirectFixture(): Plugin {
         count.method = method;
         count.body = body;
         res.setHeader("Content-Type", "application/json");
+        res.setHeader("Wire-Version", WIRE_VERSION);
         res.end(JSON.stringify(count));
       });
       return;
@@ -165,7 +177,7 @@ function redirectFixture(): Plugin {
         res.destroy();
         return;
       }
-      res.statusCode = kind === "found" ? 302 : 307;
+      res.statusCode = kind === "found" ? 302 : kind === "other" ? 303 : 307;
       res.setHeader("Location", `/__redirect/to/${id}`);
       res.end();
     };

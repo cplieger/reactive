@@ -327,15 +327,17 @@ async function readBoundedBlob(res: Response, max: number | undefined): Promise<
   return new Blob(await readChunks(res, max ?? Number.POSITIVE_INFINITY), { type });
 }
 
-/** Parse a non-2xx response body, lifting error / code / request_id fields. */
+/** Parse a non-2xx response body, lifting error / code / request_id fields.
+ *  A body that cannot be read rejects, as a 2xx one does. */
 async function parseErrorResponse(res: Response, max: number | undefined): Promise<ApiErr> {
   const status = statusOf(res);
   let error = `HTTP ${status}`;
   let code: string | undefined;
   let requestId: string | undefined;
   let parsed: unknown;
+  const text = await readBoundedText(res, max);
   try {
-    parsed = JSON.parse(await readBoundedText(res, max));
+    parsed = JSON.parse(text);
     if (isRecord(parsed)) {
       const errField = parsed["error"];
       if (typeof errField === "string") {

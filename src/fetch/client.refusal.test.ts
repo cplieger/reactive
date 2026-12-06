@@ -65,6 +65,18 @@ function answer(
 
 const identity = (v: unknown) => v;
 
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const two = (n: number) => String(n).padStart(2, "0");
+const clock = (d: Date) =>
+  `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())}`;
+/** RFC 9110 section 5.6.7's obsolete RFC 850 form. */
+const rfc850 = (d: Date) =>
+  `${DAYS[d.getUTCDay()] ?? ""}, ${two(d.getUTCDate())}-${MONTHS[d.getUTCMonth()] ?? ""}-${two(d.getUTCFullYear() % 100)} ${clock(d)} GMT`;
+/** RFC 9110 section 5.6.7's asctime form. */
+const asctime = (d: Date) =>
+  `${(DAYS[d.getUTCDay()] ?? "").slice(0, 3)} ${MONTHS[d.getUTCMonth()] ?? ""} ${String(d.getUTCDate()).padStart(2, " ")} ${clock(d)} ${String(d.getUTCFullYear())}`;
+
 describe("clientRequest reads an error envelope", () => {
   it.each([
     ["account_mismatch", true, true],
@@ -152,6 +164,8 @@ describe("clientRequest reads retryAfterMs", () => {
     ["seconds", "3", 3000],
     ["zero seconds", "0", 0],
     ["a past HTTP-date", "Sun, 06 Nov 1994 08:49:37 GMT", 0],
+    ["a past RFC 850 date", "Sunday, 06-Nov-94 08:49:37 GMT", 0],
+    ["a past asctime date", "Sun Nov  6 08:49:37 1994", 0],
   ])("from the header in %s", async (_name, value, ms) => {
     answer(envelope("rate_limited"), { status: 429, headers: { "Retry-After": value } });
     expect(await retryOf()).toBe(ms);
@@ -165,13 +179,33 @@ describe("clientRequest reads retryAfterMs", () => {
     expect(ms).toBeLessThanOrEqual(60_000);
   });
 
-  it.each(["soon", "-1", "1.5", "3, 5", "1994-11-06T08:49:37Z", "Mon, 06 Nov 1994 08:49:37 GMT"])(
-    "as absent for the header %s",
-    async (value) => {
-      answer(envelope("rate_limited"), { status: 429, headers: { "Retry-After": value } });
-      expect(await retryOf()).toBe("absent");
-    },
-  );
+  it.each([
+    ["an RFC 850 date", (d: Date) => rfc850(d)],
+    ["an asctime date", (d: Date) => asctime(d)],
+  ])("from a future %s as the time left", async (_name, form) => {
+    // Truncated to the second, as the header's forms are.
+    const at = new Date(Math.floor(Date.now() / 1000) * 1000 + 60_000);
+    answer(envelope("rate_limited"), { status: 429, headers: { "Retry-After": form(at) } });
+    const ms = await retryOf();
+    expect(ms).toBeGreaterThan(55_000);
+    expect(ms).toBeLessThanOrEqual(60_000);
+  });
+
+  it.each([
+    "soon",
+    "-1",
+    "1.5",
+    "3, 5",
+    "1994-11-06T08:49:37Z",
+    "Mon, 06 Nov 1994 08:49:37 GMT",
+    "Sunday, 31-Feb-94 08:49:37 GMT",
+    "Sun, 06-Nov-94 08:49:37 GMT",
+    "Sun Nov 06 08:49:37 1994 GMT",
+    "Sun Nov  6 25:49:37 1994",
+  ])("as absent for the header %s", async (value) => {
+    answer(envelope("rate_limited"), { status: 429, headers: { "Retry-After": value } });
+    expect(await retryOf()).toBe("absent");
+  });
 
   it("as absent with no header", async () => {
     answer(envelope("rate_limited"), { status: 429 });

@@ -23,7 +23,7 @@ This page lists what every request returns, for a developer writing the code tha
 
 | `code` | `status` | When |
 | --- | --- | --- |
-| `network` | 0 | `fetch` failed for a reason other than a timeout or your abort, or a 2xx body could not be read or went over `maxResponseBytes` |
+| `network` | 0 | `fetch` failed for a reason other than a timeout or your abort, or a body, error bodies included, could not be read or went over `maxResponseBytes` |
 | `timeout` | 0 | The request timeout fired before the response finished |
 | `cancelled` | 0 | Your `signal` was aborted, before or during the request |
 | `invalid` | 0 | The request could not be built, so nothing was sent |
@@ -38,7 +38,7 @@ A `decode` error message starts with `response not JSON:` or `response shape mis
 
 ## Error responses
 
-For a non-2xx response, the library reads the body as JSON when it can. A string `error` field becomes `error`, a string `code` field becomes `code`, and a string `request_id` or `requestId` field becomes `requestId`. Without them, `error` is `HTTP <status>`. The response headers are always kept, so a rate limit's `Retry-After` is readable:
+For a non-2xx response, the library reads the body as JSON when it can. A string `error` field becomes `error`, a string `code` field becomes `code`, and a string `request_id` or `requestId` field becomes `requestId`. Without them, `error` is `HTTP <status>`. A body that cannot be read at all is not an empty body: the failure is `network` (or `timeout` or `cancelled`) with `sent: true`, as for a 2xx. The response headers are always kept, so a rate limit's `Retry-After` is readable:
 
 ```typescript
 const res = await api.apiGetRaw("/items");

@@ -169,6 +169,11 @@ describe("prepare builds", () => {
     expect(at("GET /api/{$}", "/api/")).toBe(true);
     expect(at("GET /api/{$}", "/api/x")).toBe(false);
     expect(at("GET /api/caf\u00e9", "/api/caf%C3%A9")).toBe(true);
+    expect(at("GET /api/caf%C3%A9", "/api/caf%C3%A9")).toBe(true);
+    expect(at("GET /api/caf%C3%A9", "/api/caf%c3%a9")).toBe(true);
+    expect(at("GET /api/a%2Fb", "/api/a%2Fb")).toBe(true);
+    expect(at("GET /api/a%2Fb", "/api/a/b")).toBe(false);
+    expect(at("GET /api/caf%zz", "/api/caf%zz")).toBe(false);
     expect(at("GET /api/notes/{id}", "/api/notes/")).toBe(false);
     expect(at("GET /api/notes/{id}", "/api/notes/n1/x")).toBe(false);
     expect(at("GET /api/notes/{id}", "/api/%zz/n1")).toBe(false);

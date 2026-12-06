@@ -1,5 +1,6 @@
 import { decodeEnvelope, type ErrorEnvelope } from "@cplieger/httpwire";
 
+import { KEY } from "./key.js";
 import {
   callHook,
   fromApi,
@@ -125,7 +126,7 @@ export interface ClientOpts {
   readonly timeoutMs?: number;
   /** A Keyed call's idempotency key, required exactly when the spec has `replay`. */
   readonly key?: string;
-  /** The account hint this page last received, unquoted as `accountHintOf` reads it, `""` signed out, sent as `Account-Expect`. */
+  /** The account hint of the answer that filled the view this call acts on, unquoted as `accountHintOf` reads it, `""` signed out, sent as `Account-Expect`. */
   readonly expect?: string;
 }
 
@@ -204,8 +205,6 @@ const TRANSPORT_HEADERS = new Set([
   "cookie",
 ]);
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
-/** @internal httpwire's key format: 22 to 255 base64url characters inside the sf-string. */
-export const KEY = /^[A-Za-z0-9_-]{22,255}$/;
 
 /** @internal The request {@link clientRequest} sends, built before any send. */
 export interface Prepared {
@@ -247,7 +246,7 @@ function decodeSegment(segment: string): string | undefined {
 /**
  * Whether `method` and `pathname` match `route`, `METHOD /pattern` in Go's ServeMux path syntax:
  * `{name}` takes one non-empty segment, a final `{name...}` the rest, a final `{$}` only a
- * trailing slash; literal segments compare with the path's decoded segments.
+ * trailing slash; a literal segment compares with the path's segment, both percent-decoded.
  */
 function routeMatches(route: string, method: string, pathname: string): boolean {
   const space = route.indexOf(" ");
@@ -273,7 +272,8 @@ function routeMatches(route: string, method: string, pathname: string): boolean 
     if (g === undefined) {
       return false;
     }
-    if (/^\{\w+\}$/.test(w) ? g === "" : decodeSegment(g) !== w) {
+    const literal = decodeSegment(w);
+    if (/^\{\w+\}$/.test(w) ? g === "" : literal === undefined || decodeSegment(g) !== literal) {
       return false;
     }
   }
@@ -492,7 +492,12 @@ export async function clientRequest<T, E extends string>(
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E> | NotModified> {
   const cfg = realm;
-  const p = cfg === undefined ? undefined : prepare(spec, opts, cfg.wireVersion);
+  let p: Prepared | undefined;
+  try {
+    p = cfg === undefined ? undefined : prepare(spec, opts, cfg.wireVersion);
+  } catch {
+    // A throwing getter on the spec or the options: nothing was sent.
+  }
   if (cfg === undefined || p === undefined) {
     return INVALID;
   }
@@ -634,8 +639,8 @@ function unexpected(status: number, headers: Headers): ClientResult<never, never
 }
 
 /**
- * The envelope's `retry_after_ms`, else the Retry-After header's delay-seconds or IMF-fixdate (a
- * past date is 0), else absent.
+ * The envelope's `retry_after_ms`, else the Retry-After header's delay-seconds or HTTP-date in any
+ * of RFC 9110 section 5.6.7's three forms (a past date is 0), else absent.
  */
 function retryAfter(headers: Headers, envelopeMs?: number): { retryAfterMs?: number } {
   if (envelopeMs !== undefined) {
@@ -645,11 +650,34 @@ function retryAfter(headers: Headers, envelopeMs?: number): { retryAfterMs?: num
   if (/^\d+$/.test(v)) {
     return { retryAfterMs: Math.min(Number(v) * 1000, Number.MAX_SAFE_INTEGER) };
   }
-  const at = Date.parse(v);
-  // toUTCString writes IMF-fixdate (ECMA-262 Date.prototype.toUTCString), so only that form round-trips.
-  return !Number.isNaN(at) && new Date(at).toUTCString() === v
+  const imf = imfFixdate(v);
+  const at = Date.parse(imf);
+  // toUTCString writes IMF-fixdate (ECMA-262 Date.prototype.toUTCString), so only a real date round-trips.
+  return !Number.isNaN(at) && new Date(at).toUTCString() === imf
     ? { retryAfterMs: Math.max(0, at - Date.now()) }
     : {};
+}
+
+const RFC850_DATE =
+  /^(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/;
+const ASCTIME_DATE = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) (\d{2}| \d) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
+
+/** `v` rewritten as IMF-fixdate when it is an RFC 850 or asctime date, else `v`. */
+function imfFixdate(v: string): string {
+  const rfc850 = RFC850_DATE.exec(v);
+  if (rfc850 !== null) {
+    const [, day = "", date = "", mon = "", yy = "", time = ""] = rfc850;
+    // RFC 9110 section 5.6.7: a two-digit year over 50 years on is the latest past year with those digits.
+    const now = new Date().getUTCFullYear();
+    const year = now - (now % 100) + Number(yy);
+    return `${day.slice(0, 3)}, ${date} ${mon} ${String(year > now + 50 ? year - 100 : year)} ${time} GMT`;
+  }
+  const asctime = ASCTIME_DATE.exec(v);
+  if (asctime !== null) {
+    const [, day = "", mon = "", date = "", time = "", year = ""] = asctime;
+    return `${day}, ${date.trim().padStart(2, "0")} ${mon} ${year} ${time} GMT`;
+  }
+  return v;
 }
 
 /** The answer's media type, type and subtype lowercased, parameters dropped. */

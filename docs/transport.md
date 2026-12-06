@@ -123,14 +123,15 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record. After it, for 30 days (httpwire's `SlotGrace`), the server answers `idempotency_record_expired`. The write does not run again either way. `keyedAction(windowMs)` holds one intent, the thing the person asked for once, and takes a `windowMs` of at most 30 days:
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record. After it, for 30 days (httpwire's `SlotGrace`), the server answers `idempotency_record_expired`. The write does not run again either way. `keyedAction(windowMs)` holds one intent, the thing the person asked for once, and takes a `windowMs` of at most 30 days. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
 
 const intent = keyedAction(spec.replay.windowMs);
-const res = await intent.send((key) => clientRequest(spec, decodeNote, { key }));
-if (intent.outcome === "mayHaveRun" && intent.canSend()) offerResend();
+const request = (key: string) => clientRequest(spec, decodeNote, { key, expect: view.expect });
+const res = await intent.send(request);
+if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 ```
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
@@ -139,15 +140,38 @@ if (intent.outcome === "mayHaveRun" && intent.canSend()) offerResend();
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
-An intent that outlives the page, such as a draft kept across reloads, saves `key` and `firstSentAt` as soon as `firstSentAt` is set. `send` sets it before it calls your callback, so a reload during the send still restores the same key. `keyedAction(windowMs, saved)` restores it as `mayHaveRun`, so the person's resend carries the same key and `canSend()` still ends at the saved window. A saved key that is not 22 to 255 letters, digits, `-` and `_`, or a `firstSentAt` that is not a finite number, throws a `TypeError`.
+Whenever `outcome` is `mayHaveRun`, show "This may already be saved. Check before sending again", whether or not `canSend()` allows a resend. Nothing resends on its own: only the person sends it again.
+
+### Keeping an intent across a reload
+
+A draft kept across reloads saves its intent in `sessionStorage`, one entry per draft, which a reload keeps and another tab does not see. Save it inside the callback, which `send` calls after it set `firstSentAt` and before the request goes out. Save with it what the request was: the operation, the account the view was filled as, and the request's body. A tab opened from this one starts with a copy of its `sessionStorage`; that copy is the same draft until the person starts a new one.
 
 ```typescript
-localStorage.setItem("draft-intent", JSON.stringify({ key: intent.key, firstSentAt: intent.firstSentAt }));
-const saved = localStorage.getItem("draft-intent");
-const restored = saved === null ? undefined : keyedAction(spec.replay.windowMs, JSON.parse(saved));
+const entry = `intent:${draft.id}`;
+const request = (key: string) => {
+  sessionStorage.setItem(entry, JSON.stringify({
+    key, firstSentAt: intent.firstSentAt, operation: spec.operation,
+    account: view.expect, body: JSON.stringify(draft.body),
+  }));
+  return clientRequest(spec, decodeNote, { key, expect: view.expect });
+};
+const res = await intent.send(request);
+if (intent.outcome === "done" || intent.outcome === "notRun") sessionStorage.removeItem(entry);
+else if (!intent.canSend()) markCheckOnly(entry);
 ```
 
-Nothing resends on its own. Show a `mayHaveRun` write as possibly sent, and let the person send it again.
+On reload, restore the entry only when it is this request, else treat the draft as unsent:
+
+```typescript
+const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null");
+const same = saved?.operation === spec.operation && saved?.body === JSON.stringify(draft.body);
+const intent = same ? keyedAction(spec.replay.windowMs, saved) : undefined;
+const checkOnly = saved?.checkOnly === true || saved?.account !== view.expect;
+```
+
+- `keyedAction(windowMs, saved)` restores `{key, firstSentAt}` as `mayHaveRun`, so the person's resend carries the same key and `canSend()` still ends at the saved window. A saved key that is not 22 to 255 letters, digits, `-` and `_`, or a `firstSentAt` that is not a finite number, throws a `TypeError`.
+- An entry marked check-only, after either terminal code, or one saved under another account, is never sent: show the draft and ask the person to check what the write did.
+- An entry past 30 days restores with `canSend()` false. Drop its key but keep the draft: a new send of it is a new intent.
 
 These results settle `mayHaveRun`:
 
@@ -155,21 +179,33 @@ These results settle `mayHaveRun`:
 - an `http` result whose code is in `preLookup`
 - an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
 
-Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
+httpwire's routing refusals, `not_found`, `method_not_allowed`, `host_not_allowed` and `loopback_only`, are `notRun` whether `codes` lists them or not: the server answers them before any handler. Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
 
 `newIdempotencyKey()` mints the same kind of key for code that keeps its own state. It works outside a secure context.
 
 ## The account
 
-A write that must run only as the account its screen shows passes `expect`, the account hint the page last received. Most answers name their account in the `Account-Hint` header as an RFC 9651 String (a Cacheable row's cached answers do not). `accountHintOf(res.headers)` reads it unquoted, the form `expect` takes, and gives `undefined` when the header is absent or malformed. Passing the raw header quotes it twice, and the server refuses every write.
+Every httpwire answer names its account in the `Account-Hint` header as an RFC 9651 String. `accountHintOf(res.headers)` reads it unquoted, the form `expect` takes, and gives `undefined` when the header is absent or malformed. Passing the raw header quotes it twice, and the server refuses every write.
+
+Keep the hint with the data it came with, never in one variable the whole page shares: a read in the background after another tab signed in as someone else would relabel a form still showing the first account's data.
 
 ```typescript
 import { accountHintOf } from "@cplieger/reactive/fetch";
 
-lastHint = accountHintOf(res.headers) ?? lastHint;
+const read = await clientRequest(readSpec, decodeNote);
+if (read.ok) view = { note: read.data, expect: accountHintOf(read.headers) ?? "" };
 ```
 
-The server refuses a write with `account_mismatch` when another account is signed in. On that refusal, read again who is signed in. The library does not replay the write.
+A write passes its view's `expect`. The server refuses it with `account_mismatch` when another account is signed in, and runs nothing. On that refusal, stop the view from sending, read who is signed in once however many writes were refused, without the stale `expect`, and replace the identity and the view's data together. Drop a refusal or an answer that arrives for a view already replaced. The library does not replay the write.
+
+```typescript
+let reread: Promise<void> | undefined;
+function onAccountMismatch(from: View): Promise<void> {
+  if (from !== view) return Promise.resolve(); // already replaced
+  view.suspended = true;
+  return (reread ??= reload().finally(() => (reread = undefined)));
+}
+```
 
 ## What may still change
 

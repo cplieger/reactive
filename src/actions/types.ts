@@ -15,6 +15,11 @@ export interface ActionErrorLike {
   /** Server-side error code. */
   readonly code?: string;
   readonly cause?: unknown;
+  /** The write may have run: no automatic retry resends it, its optimistic state is not rolled
+   *  back, and only a keyed dispatch's notification offers Retry, under the same key. */
+  readonly mayHaveRun?: boolean;
+  /** A resend would get the same answer, so neither a retry nor the notification's Retry runs. */
+  readonly final?: boolean;
 }
 
 /** @internal The lifecycle fields every action-log record carries, sensitive
@@ -190,7 +195,7 @@ export interface Action<TArgs, TResult> {
 export type ActionOutcome<TResult> =
   | { readonly status: "success"; readonly value: TResult; readonly attempts?: number }
   | { readonly status: "error"; readonly error: ActionErrorLike; readonly attempts?: number }
-  | { readonly status: "cancelled" };
+  | { readonly status: "cancelled"; readonly mayHaveRun?: true };
 
 /** Handle returned by dispatch(). An augmented Promise with an abort()
  *  method for per-dispatch cancellation (mirrors RTK createAsyncThunk).

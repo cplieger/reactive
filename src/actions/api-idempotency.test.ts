@@ -63,25 +63,12 @@ describe("apiAction — idempotency key", () => {
     const action = apiAction<{ id: string }>({
       name: "test.idem_fn",
       request: ({ id }) => ({ method: "POST", path: `/api/${id}`, body: {} }),
-      idempotencyKey: (args) => `custom-${args.id}`,
+      idempotencyKey: (args) => `custom-${args.id}-0123456789abcdef`,
       error: "Failed",
     });
     await action.dispatch({ id: "xyz" });
     const [, opts] = mockFetch.mock.calls[0]!;
-    expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).toBe('"custom-xyz"');
-  });
-
-  it("escapes a function key's quote and backslash as an RFC 9651 String", async () => {
-    mockFetch.mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
-    const action = apiAction<undefined>({
-      name: "test.idem_escape",
-      request: () => ({ method: "POST", path: "/api/x", body: {} }),
-      idempotencyKey: () => 'a"b\\c',
-      error: "Failed",
-    });
-    await action.dispatch(undefined);
-    const [, opts] = mockFetch.mock.calls[0]!;
-    expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).toBe('"a\\"b\\\\c"');
+    expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).toBe('"custom-xyz-0123456789abcdef"');
   });
 
   it.each([
@@ -92,7 +79,7 @@ describe("apiAction — idempotency key", () => {
     async (_name, fromFunction) => {
       let n = 0;
       // A new key per call, so the retry must carry the failed dispatch's key to send `k-1` again.
-      const idempotencyKey = fromFunction ? () => `k-${String(++n)}` : true;
+      const idempotencyKey = fromFunction ? () => `key-${String(++n)}-0123456789abcdef` : true;
       vi.mocked(notifyError).mockClear();
       mockFetch
         .mockRejectedValueOnce(new TypeError("connection reset"))
@@ -117,16 +104,21 @@ describe("apiAction — idempotency key", () => {
       expect(keys[0]).not.toBeNull();
       expect(keys[1]).toBe(keys[0]);
       if (fromFunction) {
-        expect(keys[0]).toBe('"k-1"');
+        expect(keys[0]).toBe('"key-1-0123456789abcdef"');
       }
     },
   );
 
-  it("fails a key outside printable ASCII as invalid, sending nothing", async () => {
+  it.each([
+    ["too short", "custom-xyz"],
+    ["with a quote and a backslash", 'a"b\\c-0123456789abcdefgh'],
+    ["outside printable ASCII", "clé-0123456789abcdefghij"],
+    ["too long", "k".repeat(256)],
+  ])("fails a key %s, outside httpwire's grammar, as invalid, sending nothing", async (_n, key) => {
     const action = apiAction<undefined>({
-      name: "test.idem_nonascii",
+      name: "test.idem_grammar",
       request: () => ({ method: "POST", path: "/api/x", body: {} }),
-      idempotencyKey: () => "clé",
+      idempotencyKey: () => key,
       error: false,
     });
     const handle = action.dispatch(undefined);

@@ -1,4 +1,5 @@
-import { KEY, type ClientResult } from "./client.js";
+import type { ClientResult } from "./client.js";
+import { KEY, newIdempotencyKey, SLOT_GRACE_MS } from "./key.js";
 
 /**
  * What a Keyed write's answers settle about its effect: `done` it ran, `notRun` it did not and a
@@ -45,32 +46,29 @@ const MAY_HAVE_RUN_CODES = new Set([
   "idempotency_in_flight",
   "idempotency_key_reused",
   "idempotency_credential_changed",
-  "idempotency_record_expired",
-  "idempotency_record_stale",
 ]);
 
 /**
- * @internal Codes on which the server no longer holds the key's answer and runs nothing under
- * it: a resend under the key gets the same refusal, and only reading the outcome tells.
+ * httpwire's routing refusals, answered before any handler and not flagged NoEffect in its catalog
+ * (httpwire catalog.go `serverPreLookup`): nothing ran, and a resend meets the same route.
+ */
+const ROUTING_CODES = new Set([
+  "not_found",
+  "method_not_allowed",
+  "host_not_allowed",
+  "loopback_only",
+]);
+
+/**
+ * @internal Codes on which the server has no answer for the key and runs nothing under it: a
+ * resend under the key gets the same refusal, and only reading the outcome tells.
  */
 export const KEY_ENDED_CODES: ReadonlySet<string> = new Set([
   "idempotency_record_expired",
   "idempotency_record_stale",
 ]);
 
-/** httpwire's `SlotGrace`: the server remembers a key this long past its window, then forgets it. */
-const SLOT_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
-
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
-
-/** A random UUIDv4, canonical lowercase; `crypto.getRandomValues` works outside a secure context. */
-export function newIdempotencyKey(): string {
-  const b = crypto.getRandomValues(new Uint8Array(16));
-  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
-  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
-  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 /** What one result settles, or `undefined` when nothing was sent. */
 function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
@@ -85,11 +83,12 @@ function settled(r: ClientResult<unknown, string>): KeyedOutcome | undefined {
     case "cancelled":
       return r.sent ? "mayHaveRun" : undefined;
     case "http":
-      if (MAY_HAVE_RUN_CODES.has(r.code) || r.preLookup) {
+      if (MAY_HAVE_RUN_CODES.has(r.code) || KEY_ENDED_CODES.has(r.code) || r.preLookup) {
         return "mayHaveRun";
       }
-      return r.noEffect ? "notRun" : "done";
+      return r.noEffect || ROUTING_CODES.has(r.code) ? "notRun" : "done";
     case "refused":
+      return ROUTING_CODES.has(r.code) ? "notRun" : "mayHaveRun";
     case "unexpected":
     case "decode":
     case "truncated":

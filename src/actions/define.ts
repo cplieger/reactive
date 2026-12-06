@@ -1,4 +1,4 @@
-import { KEY_ENDED_CODES, newIdempotencyKey } from "../fetch/action.js";
+import { newIdempotencyKey, SLOT_GRACE_MS } from "../fetch/key.js";
 
 import { notifyError, notifySuccess } from "./notifier.js";
 import { toActionError } from "./error.js";
@@ -92,6 +92,14 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
 
 /** One attempt of a dispatch, as `ActionDefinition.run`. */
 type Attempt<TArgs, TResult, TOp> = ActionDefinition<TArgs, TResult, TOp>["run"];
+
+/** What a keyed dispatch's notification Retry resends: its key, when it was first sent, and its
+ *  attempt, which keeps the request it prepared. */
+interface Resend<TArgs, TResult, TOp> {
+  readonly key: string;
+  readonly firstSentAt: number;
+  readonly run: Attempt<TArgs, TResult, TOp>;
+}
 
 /**
  * `defineAction` with one seam for the action builders in this package:
@@ -312,13 +320,13 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     return dispatchWithKey(args, opts, null);
   }
 
-  /** `key`, when set, replaces the definition's idempotency key: the retry button's resend. */
+  /** `resend`, when set, is the retry button's: it runs the failed dispatch's attempt under its key. */
   function dispatchWithKey(
     args: TArgs,
     opts: DispatchOptions<TArgs, TResult>,
-    key: string | null,
+    resend: Resend<TArgs, TResult, TOp> | null,
   ): DispatchHandle<TResult> {
-    const run = begin();
+    const run = resend?.run ?? begin();
     // Kept OUT of the legacy promise chain so existing resolution timing is untouched.
     let resolveOutcome!: (o: ActionOutcome<TResult>) => void;
     const outcomePromise = new Promise<ActionOutcome<TResult>>((r) => {
@@ -333,7 +341,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         });
       }
     };
-    const dedupeKey = dedupeKeyFor(args);
+    // A resend joins no dispatch of the same args: those carry another key.
+    const dedupeKey = resend === null ? dedupeKeyFor(args) : null;
     if (dedupeKey !== null) {
       const entry = activeDedupes.get(dedupeKey);
       if (entry !== undefined) {
@@ -379,12 +388,23 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         dispatchedAt,
         resolveOutcome,
         run,
-        key,
+        resend,
       );
     } else {
       const prev = scopeChains.get(scopeKey) ?? Promise.resolve();
       const next = prev.then(() =>
-        runOnce(args, opts, ac, id, dedupeEntry, dedupeKey, dispatchedAt, resolveOutcome, run, key),
+        runOnce(
+          args,
+          opts,
+          ac,
+          id,
+          dedupeEntry,
+          dedupeKey,
+          dispatchedAt,
+          resolveOutcome,
+          run,
+          resend,
+        ),
       );
       let tailResolve!: () => void;
       const tail = new Promise<void>((r) => {
@@ -498,7 +518,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     dispatchedAt: number,
     resolveOutcome: (o: ActionOutcome<TResult>) => void,
     run: Attempt<TArgs, TResult, TOp>,
-    key: string | null,
+    resend: Resend<TArgs, TResult, TOp> | null,
   ): Promise<TResult | null> {
     started.add(id);
     if (!inFlight.has(id) && ac.signal.aborted) {
@@ -540,7 +560,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const startedAt = Date.now();
 
     const idemKey =
-      key ??
+      resend?.key ??
       (typeof def.idempotencyKey === "function"
         ? def.idempotencyKey(args)
         : def.idempotencyKey === true
@@ -548,6 +568,10 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           : null);
     const ctx: ActionContext =
       idemKey !== null ? { instanceID: id, idempotencyKey: idemKey } : { instanceID: id };
+    const again: Resend<TArgs, TResult, TOp> | null =
+      idemKey === null
+        ? null
+        : { key: idemKey, firstSentAt: resend?.firstSentAt ?? startedAt, run };
 
     const runSignal =
       def.timeout !== undefined
@@ -577,7 +601,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           },
           args,
         );
-        emitErrorToast(args, err, idemKey);
+        emitErrorToast(args, err, again);
         fireErrorCallbacks(err, args, opts);
         fireDefSettled(args);
         resolveOutcome({ status: "error", error: err });
@@ -648,6 +672,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       const err = toActionError(e);
       const attempts = readAttempts(e);
       const cancelled = ac.signal.aborted as boolean;
+      const mayHaveRun = err.mayHaveRun === true;
       const status = cancelled ? "cancelled" : "error";
       if (dedupeEntry !== null && !cancelled) {
         dedupeEntry.error = err;
@@ -665,7 +690,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         },
         args,
       );
-      if (def.rollback !== undefined) {
+      // A write that may have run keeps its optimistic state: rolling it back could hide a save.
+      if (def.rollback !== undefined && !mayHaveRun) {
         try {
           const rbError = cancelled ? { message: "cancelled", code: "cancelled" } : err;
           def.rollback(args, optOp, rbError);
@@ -673,13 +699,15 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           console.error(`[actions] rollback for ${def.name} threw`, rbCaught);
         }
       }
+      if (!cancelled || mayHaveRun) {
+        emitErrorToast(args, err, again);
+      }
       if (!cancelled) {
-        emitErrorToast(args, err, idemKey);
         fireErrorCallbacks(err, args, opts);
       }
       fireDefSettled(args);
       if (cancelled) {
-        resolveOutcome({ status: "cancelled" });
+        resolveOutcome(mayHaveRun ? { status: "cancelled", mayHaveRun } : { status: "cancelled" });
       } else {
         resolveOutcome({
           status: "error",
@@ -727,7 +755,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           throw e;
         }
         const err = toActionError(e);
-        if (!shouldRetry(err)) {
+        if (!shouldRetry(err, false)) {
           attachAttempts(e, attempt);
           throw e;
         }
@@ -768,12 +796,14 @@ export function createAction<TArgs, TResult, TOp = unknown>(
 
   // Construction refuses retry and retryable on a sensitive definition; this
   // check ignores them too, for a definition that gains them later. Both the
-  // automatic retry and the retry button go through it.
-  function shouldRetry(err: ActionErrorLike): boolean {
+  // automatic retry and the retry button go through it; only the button
+  // resending the same key (`sameKey`) may resend a write that may have run.
+  function shouldRetry(err: ActionErrorLike, sameKey: boolean): boolean {
     if (
       def.sensitive === true ||
       def.retryable === undefined ||
-      (err.code !== undefined && KEY_ENDED_CODES.has(err.code))
+      err.final === true ||
+      (err.mayHaveRun === true && !sameKey)
     ) {
       return false;
     }
@@ -802,13 +832,17 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     }
   }
 
-  function emitErrorToast(args: TArgs, err: ActionErrorLike, key: string | null): void {
+  function emitErrorToast(
+    args: TArgs,
+    err: ActionErrorLike,
+    again: Resend<TArgs, TResult, TOp> | null,
+  ): void {
     const spec = def.error;
     if (spec === false) {
       return;
     }
     const fallbackMsg = `${defaultErrorPrefix(def.name)}: ${err.message}`;
-    const retry = buildRetryButton(args, err, key);
+    const retry = buildRetryButton(args, err, again);
     try {
       let msg: string;
       if (typeof spec === "string") {
@@ -828,9 +862,9 @@ export function createAction<TArgs, TResult, TOp = unknown>(
   function buildRetryButton(
     args: TArgs,
     err: ActionErrorLike,
-    key: string | null,
+    again: Resend<TArgs, TResult, TOp> | null,
   ): { onClick: () => void } | undefined {
-    if (!shouldRetry(err)) {
+    if (!shouldRetry(err, again !== null)) {
       return undefined;
     }
     let frozenArgs: TArgs;
@@ -847,10 +881,15 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         }
       }
     }
+    let used = false;
     return {
       onClick: () => {
-        // The failed dispatch's key, so a server that may have run it replays rather than reruns.
-        void dispatchWithKey(frozenArgs, NO_OPTS, key);
+        // Past SlotGrace the server may have forgotten the key and would run it again.
+        if (used || (again !== null && Date.now() - again.firstSentAt >= SLOT_GRACE_MS)) {
+          return;
+        }
+        used = true;
+        void dispatchWithKey(frozenArgs, NO_OPTS, again);
       },
     };
   }

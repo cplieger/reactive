@@ -1,7 +1,10 @@
+import { SLOT_GRACE_MS } from "../key.js";
+
 /**
  * A test model of one httpwire Keyed row (httpwire docs/binder.md "Keyed rows"): the first request
  * under a key runs and keeps its answer until `windowMs` after it, a resend in that time replays
- * it, and a resend after it answers `idempotency_record_expired` and runs nothing. With
+ * it, a resend after it answers `idempotency_record_expired` and runs nothing, and once the
+ * tombstone ends `SlotGrace` later the key is forgotten and runs as new. With
  * `unconfirmed`, the kept record is one the store marks Unconfirmed, answered
  * `idempotency_record_stale`.
  */
@@ -36,7 +39,7 @@ export function keyedRow(opts: {
     const key = new Headers(init?.headers).get("Idempotency-Key");
     keys.push(key);
     const expires = key === null ? undefined : kept.get(key);
-    if (expires !== undefined) {
+    if (expires !== undefined && Date.now() < expires + SLOT_GRACE_MS) {
       if (opts.unconfirmed === true) {
         return Promise.resolve(refuse("idempotency_record_stale"));
       }

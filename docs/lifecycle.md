@@ -10,7 +10,7 @@ A dispatch that runs gets its own id, cancellation signal and entry in the actio
 2. With `scope` set, the dispatch waits for earlier dispatches with the same scope key.
 3. `optimistic` runs synchronously.
 4. `run()` runs, and runs again for each retry the settings allow.
-5. On success, the success notification and the success callbacks fire. On an error, `rollback` runs, then the error notification and the error callbacks fire. On a cancellation, only `rollback` runs.
+5. On success, the success notification and the success callbacks fire. On an error, `rollback` runs, then the error notification and the error callbacks fire. On a cancellation, only `rollback` runs. A write that may have run keeps its optimistic state, as [Writes that may have run](#writes-that-may-have-run) says.
 6. `onSettled` fires in every case.
 
 `dispatch()` resolves to the result, or to `null` after a failure or a cancellation. It rejects in two cases, both caused by code you pass in. An `idempotencyKey` function that throws rejects the dispatch, and so does a thrown value whose `message` cannot be read. In both cases `handle.outcome` of that dispatch never settles. A dispatch that joined it through `dedupe` resolves to `null`, runs its `onSettled`, and its outcome is an error carrying the thrown value. A `scope` or `dedupe` function that throws makes `dispatch()` itself throw.
@@ -35,7 +35,7 @@ An error message can carry text from the server's response, so render it as text
 
 `optimistic(args)` runs before `run()` and returns any value. `rollback(args, value, error)` receives that value back.
 
-`rollback` runs on an error and on a cancellation, including a cancellation that lands after `run()` resolved. It never runs on success. On the cancellation path, `error` is `{ message: "cancelled", code: "cancelled" }`.
+`rollback` runs on an error and on a cancellation, including a cancellation that lands after `run()` resolved. It never runs on success, nor for [a write that may have run](#writes-that-may-have-run). On the cancellation path, `error` is `{ message: "cancelled", code: "cancelled" }`.
 
 ## Retry
 
@@ -45,8 +45,9 @@ Retry needs two settings. `retryable(error)` decides whether a failure may be re
 - A number `retry.delay` is the first wait in milliseconds. Each later wait is multiplied by `retry.factor`, 2 by default, up to 5 seconds.
 - A function `retry.delay(attempt, error)` returns each wait itself.
 - `RETRY_STANDARD` is `{ count: 2, delay: 300 }`.
-- `retryNetwork` retries network failures, timeouts of the HTTP request, and the statuses 408, 429, 502, 503 and 504. It never retries a cancellation, a failure with status 0 and any other code (a refused redirect, for example), or a real HTTP answer outside those statuses, whatever code its body carries. Only a redirect the library observes is refused: a cross-origin redirect that CORS hides fails as a network failure and is retried.
+- `retryNetwork` retries network failures, timeouts of the HTTP request, and the statuses 408, 429, 502, 503 and 504. It never retries a cancellation, a failure with status 0 and any other code (a refused redirect, for example), or a real HTTP answer outside those statuses, whatever code its body carries. Only a redirect the library observes is refused: a cross-origin redirect that CORS hides fails as a network failure, which is retried on a read and, on a write, [may have run](#writes-that-may-have-run).
 - With no `retry`, an action makes one automatic attempt per dispatch. With no `retryable`, its error notification also has no retry button. A server effect that must happen at most once needs server-side deduplication or equivalent semantics: no `retryable` predicate can tell a write the server never received from one a gateway answered for after its upstream committed it.
+- No automatic retry resends a write that may have run, whatever `retryable` says.
 - With `networkMode: "online"`, the default, a retry waits until the browser reports it is back online. `networkMode: "always"` retries without waiting.
 
 ## Concurrency
@@ -123,11 +124,19 @@ switch (outcome.status) {
 
 `outcome.attempts` is the number of runs, retries included, when the dispatch ran itself. The callbacks and the plain result stay the main way to read a dispatch. Use `.outcome` where a call site needs the ending inline.
 
+## Writes that may have run
+
+An `apiAction` write may have run when it was sent and no answer was read (a lost connection, a timeout, a cancellation after `fetch` was called, a body cut off), when a redirect was refused, or when the answer was not the API's or did not parse. Its error carries `mayHaveRun: true` and its message ends "it may already be saved; check before sending it again".
+
+- `rollback` does not run, so the optimistic state stays on screen.
+- No automatic retry runs. On a keyed dispatch the error notification's retry button is the person's resend, under the same key; without a key the notification has no retry button.
+- A cancellation of such a write resolves its outcome as `{ status: "cancelled", mayHaveRun: true }`, and the error notification still shows.
+
 ## Idempotency keys
 
-`idempotencyKey: true` generates a key once per dispatch, a random UUIDv4, and every retry of that dispatch reuses it. So does the error notification's retry button: its new dispatch sends the failed dispatch's key. Within the row's replay window, a server that may have run the write replays its answer rather than running it again. After the window, an httpwire server answers `idempotency_record_expired` and runs nothing; with `idempotency_record_stale` it also runs nothing. On either code the dispatch fails with that code and the message "it may already be saved; check before sending it again", no retry runs, and the notification has no retry button. No new key is minted on its own: a write the person sends again after checking is a new dispatch. A function returns the key from the arguments. `run()` reads it as `ctx.idempotencyKey`.
+`idempotencyKey: true` generates a key once per dispatch, a random UUIDv4, and every retry of that dispatch reuses it. A keyed `apiAction` dispatch builds its request once: its URL, body and headers, with `prepareHeaders` called once. Every retry and the error notification's retry button send that same request under the same key, never a request `request(args)` would build now. The retry button works once, joins no other dispatch, and does nothing 30 days after the first send, when the server may have forgotten the key. Within the row's replay window, a server that may have run the write replays its answer rather than running it again. After the window, an httpwire server answers `idempotency_record_expired` and runs nothing; with `idempotency_record_stale` it also runs nothing. On either code the dispatch fails with that code and the message "it may already be saved; check before sending it again", no retry runs, and the notification has no retry button. No new key is minted on its own: a write the person sends again after checking is a new dispatch. A function returns the key from the arguments. `run()` reads it as `ctx.idempotencyKey`.
 
-- `apiAction` sends it in the `Idempotency-Key` header, exported as `IDEMPOTENCY_HEADER`, as an RFC 9651 String: `"<key>"`. A key holding a character outside printable ASCII fails the dispatch with code `invalid`, and nothing is sent.
+- `apiAction` sends it in the `Idempotency-Key` header, exported as `IDEMPOTENCY_HEADER`, as an RFC 9651 String: `"<key>"`, set after `prepareHeaders` so neither the spec nor the hook can change it. A key that is not 22 to 255 letters, digits, `-` and `_`, the form httpwire takes, fails the dispatch with code `invalid`, and nothing is sent. On `idempotency_record_expired` and `idempotency_record_stale` the dispatch fails before `decodeError` runs.
 - `transportAction` adds it to the command as `idempotency_key`, exported as `IDEMPOTENCY_COMMAND_FIELD`.
 
 Import the two constants in a custom `run()` instead of copying the strings.

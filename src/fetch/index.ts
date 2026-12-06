@@ -3,7 +3,8 @@
 export { createFetch } from "./instance.js";
 export type { FetchInstance } from "./instance.js";
 
-export { keyedAction, newIdempotencyKey } from "./action.js";
+export { keyedAction } from "./action.js";
+export { newIdempotencyKey } from "./key.js";
 export type { KeyedAction, KeyedOutcome, KeyedSaved } from "./action.js";
 
 export { clientRequest, configureClient } from "./client.js";

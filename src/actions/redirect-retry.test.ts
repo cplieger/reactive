@@ -51,7 +51,12 @@ describe("apiAction and a refused redirect", () => {
     const outcome = await action.dispatch().outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { status: 0, code: "redirect", message: "redirect refused" },
+      error: {
+        status: 0,
+        code: "redirect",
+        message: "redirect refused: it may already be saved; check before sending it again",
+        mayHaveRun: true,
+      },
     });
     const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
     expect(hits).toEqual({ from: 1, to: 0, sent: [WRITE] });
@@ -107,7 +112,9 @@ describe("apiAction and a refused redirect", () => {
     const fetchA: typeof fetch = (input, init) => {
       record("A", input, init);
       callsA++;
-      return callsA === 1 ? Promise.reject(new TypeError("offline")) : fetch(input, init);
+      return callsA === 1
+        ? Promise.resolve(new Response(null, { status: 503 }))
+        : fetch(input, init);
     };
     const fetchB: typeof fetch = (input, init) => {
       record("B", input, init);
@@ -338,12 +345,15 @@ describe("apiAction and a redirect it cannot observe", () => {
     expect(hits).toEqual({ from: 1, to: 0, sent: [WRITE] });
   });
 
-  it("repeats the write under retryNetwork when CORS hides the 307", async () => {
+  it("sends the write once under retryNetwork when CORS hides the 307, as one that may have run", async () => {
     const id = newId();
     const outcome = await (await crossOrigin(id, true)).dispatch().outcome;
-    expect(outcome).toMatchObject({ status: "error", error: { status: 0, code: "network" } });
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { status: 0, code: "network", mayHaveRun: true },
+    });
     const hits = (await (await fetch(`/__redirect/hits/${id}`)).json()) as unknown;
-    expect(hits).toEqual({ from: 3, to: 0, sent: [WRITE, WRITE, WRITE] });
+    expect(hits).toEqual({ from: 1, to: 0, sent: [WRITE] });
   });
 
   it("sends the write once when the action sets no retry", async () => {

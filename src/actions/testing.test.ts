@@ -102,7 +102,7 @@ describe("resetActionFramework", () => {
   });
 
   it("cancels a dispatch in retry backoff, so neither test's fetchFn sends its retry", async () => {
-    const before = vi.fn(() => Promise.reject(new TypeError("offline")));
+    const before = vi.fn(() => Promise.resolve(new Response(null, { status: 503 })));
     const after = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
     configureApi({ fetchFn: before as unknown as typeof fetch });
     let backoff!: () => void;
