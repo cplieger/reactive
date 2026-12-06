@@ -1,6 +1,6 @@
 # Results and errors
 
-This page lists what every request returns, for a developer writing the code that branches on the result.
+This page lists what every request returns, for a developer writing the code that branches on the result. `clientRequest` has its own result type, listed in [The client transport](transport.md#results).
 
 ## The result type
 

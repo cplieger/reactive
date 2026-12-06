@@ -1,0 +1,164 @@
+# The client transport
+
+This page covers `clientRequest`, `configureClient` and `keyedAction` from `@cplieger/reactive/fetch`, for a developer whose front end calls a Go API built on [httpwire](https://github.com/cplieger/go/tree/dev/httpwire). A typed client that [wiregen](https://github.com/cplieger/go/blob/dev/wiregen/docs/http-client.md) generates calls `clientRequest` for every operation, and you can also write a request's spec by hand. `createFetch` stays the way to call any other JSON API.
+
+This part of the library is new in 2.6 and follows a contract that is still settling. [What may still change](#what-may-still-change) lists the parts that can move before 2.6.0.
+
+## Setting up
+
+Call `configureClient` once at startup, before the first request. A second call throws. A request made before it answers `invalid` and sends nothing.
+
+```typescript
+import { configureClient } from "@cplieger/reactive/fetch";
+import { WIRE_VERSION } from "./api/client.gen.js";
+
+configureClient({
+  wireVersion: WIRE_VERSION,
+  onWireChanged: () => showReloadBanner(),
+  onAuthLost: () => location.assign("/login"),
+  authLostCodes: AUTH_LOST_CODES,
+});
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `wireVersion` | required | The client's `WIRE_VERSION`, 16 lowercase hex digits. It names the API version the client was generated from |
+| `onWireChanged` | _(unset)_ | Called once with each other well-formed `Wire-Version` an answer carries, the cue to reload the page |
+| `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES` |
+| `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it. A bare 401 without an error body never calls it |
+| `fetchFn` | the global `fetch` | Another `fetch`, for tests. It returns the `Response` it got, or its `clone()`. A built `Response` loses the type that marks a stopped redirect |
+
+In tests, `resetActionFramework` from `@cplieger/reactive/actions/testing` undoes the call. Each setting is read once, as an own property of the object you pass. A malformed setting throws a `TypeError`. A throw from `onWireChanged` or `onAuthLost` is logged with `console.error`, and the result it came with stands.
+
+## A request
+
+```typescript
+import { clientRequest } from "@cplieger/reactive/fetch";
+
+const res = await clientRequest(spec, decodeNote, { signal, expect: accountHint });
+if (res.ok) render(res.data);
+else if (res.failure === "http") showError(res.code);
+```
+
+`clientRequest(spec, decode, opts?)` sends one request and resolves to a `ClientResult`. It never throws. `decode(value, status)` turns the body into your type. It gets the parsed JSON for a `json` answer and a `Blob` for a `bytes` answer. A throw from it gives a `decode` result.
+
+The spec, an `EndpointSpec`, describes the request and what its operation declares. A generated client builds it for you.
+
+| Field | Meaning |
+| --- | --- |
+| `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `path` | The path on the page's own origin, arguments percent-encoded and the query included. Never a URL |
+| `operation` | The operation's id, such as `notes.read` |
+| `route` | The method and path pattern, such as `POST /api/notes/{id}`, in the syntax of Go's `http.ServeMux` |
+| `headers` | The operation's own headers, such as `If-Match`, already formatted |
+| `body` | `{kind: "json", value}`, or `{kind: "bytes", value: Blob, type}` for an upload |
+| `answers` | Each declared success status, all 2xx, with its body: `{body: "none"}`, `{body: "json"}` or `{body: "bytes", types}` |
+| `codes` | Every error code the operation can answer |
+| `noEffect` | The codes of `codes` that mean the request had no effect |
+| `preLookup` | The codes of `noEffect` the server answers before it reads the idempotency key's record |
+| `setsAccount` | `true` on a request whose answer can sign in or out |
+| `replay` | `{windowMs}` on a write the server can replay for the same key. Such a call needs `opts.key` |
+| `ifNoneMatch` | A validator for a conditional GET. A 304 then answers `{ok: true, status: 304, notModified: true}` |
+
+| Option | Meaning |
+| --- | --- |
+| `signal` | Your `AbortSignal`. Aborting it gives `cancelled` |
+| `timeoutMs` | The time limit for this call, `API_TIMEOUT_MS` (30,000 ms) by default. It covers the body read too. 0 gives `timeout` without sending |
+| `key` | The idempotency key of a `replay` call. See [Keyed writes](#keyed-writes) |
+| `expect` | The account hint the page last received, `""` when signed out, sent as `Account-Expect`. See [The account](#the-account) |
+
+## What it sends
+
+Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "same-origin"` and `redirect: "manual"`, so a redirect is never followed. The library sets these headers, and a spec's `headers` may not carry any of them:
+
+- `Accept`: each declared `bytes` type, then `application/json` for the error body.
+- `Content-Type` from the body.
+- `Wire-Version` on every method but GET and HEAD.
+- `Idempotency-Key` from `opts.key`, `Account-Expect` from `opts.expect` and `If-None-Match` from `ifNoneMatch`, the first two as RFC 9651 Strings.
+
+`Authorization`, `Proxy-Authorization` and `Cookie` are refused in `headers` too. The browser sends the session cookie itself.
+
+## Results
+
+`ok` is `true` for a declared success, with `status`, `data` and `headers`. Each failure has a `failure` field. The library checks an answer in this order, and the first match decides:
+
+| `failure` | When | Fields |
+| --- | --- | --- |
+| `invalid` | The request breaks a rule below, so nothing was sent | `status` 0 |
+| `cancelled`, `timeout`, `network` | No answer arrived. Your abort is `cancelled`, the time limit `timeout`, anything else `network` | `status` 0, `sent`: whether `fetch` was called |
+| `unexpected` | A redirect, or an answer without one well-formed `Wire-Version`, such as a proxy's login page. On a write, also an answer under another version | `status` (0 for a redirect), `headers`, `retryAfterMs` |
+| `decode` | An undeclared success status, a body off its declared shape or media type, invalid JSON, or a throw from `decode` | `status`, `headers` |
+| `http` | An error body whose code `codes` lists | `status`, `code`, `noEffect`, `preLookup`, `envelope`, `headers`, `retryAfterMs` |
+| `refused` | An error body whose code `codes` does not list, such as a newer server's | `status`, `code`, `envelope`, `headers`, `retryAfterMs` |
+| `truncated` | The body read failed after the headers arrived | `status`, `headers`, `retryAfterMs` |
+
+An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits. A read answered under another version still succeeds, and `onWireChanged` hears that version once.
+
+A 304 counts as `notModified` only on a conditional GET, and is `decode` anywhere else. A 3xx other than a redirect is `decode` too.
+
+On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and `refused` all leave unknown whether the write ran.
+
+## Bodies
+
+- A `none` answer must have an empty body, and gives `data: undefined` without calling `decode`.
+- A `json` answer needs the media type `application/json`, and a `bytes` answer one of its `types`. Types compare without case and without parameters, so `text/plain; charset=utf-8` matches `text/plain`. An empty `json` body is `decode`, and a zero-byte download is a success.
+- JSON is read as bytes and decoded as UTF-8, and a byte sequence that is not UTF-8 is `decode`. An object that names a member twice is refused, and so is a number that JavaScript cannot hold exactly, such as `9007199254740993`.
+- An error answer, 4xx or 5xx, is read as httpwire's error envelope. An HTML page, an empty body or JSON that is not an envelope makes it `unexpected`.
+
+## Retry-After
+
+`retryAfterMs` is the envelope's `retry_after_ms`, else the `Retry-After` header's seconds or its HTTP date, a past date giving 0. It is absent when neither is there. The library never retries on its own.
+
+## Requests that are never sent
+
+A request answers `invalid`, with nothing sent, when:
+
+- the path names another origin, carries a user name or password, or does not match `route` once resolved. A HEAD request matches its GET route
+- the method is unknown, a GET or HEAD request has a body, the JSON body cannot be serialized, or an upload body is not a `Blob` with a type
+- a header name or value is refused, a header is named twice, or it is one the library sets
+- `ifNoneMatch` is on another method than GET, or an answer status is outside 2xx
+- `setsAccount` is on a `replay` write, or `replay` is on a read, an upload or a write that answers bytes
+- a `replay` call has no `key`, a call without `replay` has one, or the key is not 22 to 255 characters of letters, digits, `-` and `_`
+- `expect` holds a character outside printable ASCII, or `signal` or `timeoutMs` is malformed.
+
+## Keyed writes
+
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key gets that record, and the write does not run again. `keyedAction(windowMs)` holds one intent, the thing the person asked for once:
+
+```typescript
+import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
+
+const intent = keyedAction(spec.replay.windowMs);
+const res = await intent.send((key) => clientRequest(spec, decodeNote, { key }));
+if (intent.outcome === "mayHaveRun" && intent.canSend()) offerResend();
+```
+
+- `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
+- `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It stays `undefined` until a copy may have been sent.
+- `canSend()` is true when nothing is in flight and either nothing was sent yet, or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window the server no longer replays, so a resend could run the write twice.
+- `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
+
+Nothing resends on its own. Show a `mayHaveRun` write as possibly sent, and let the person send it again.
+
+These results settle `mayHaveRun`:
+
+- no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
+- an `http` result whose code is in `preLookup`
+- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
+
+Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
+
+`newIdempotencyKey()` mints the same kind of key for code that keeps its own state. It works outside a secure context.
+
+## The account
+
+A write that must run only as the account its screen shows passes `expect`, the account hint the page last received. The server refuses it with `account_mismatch` when another account is signed in. On that refusal, read again who is signed in. The library does not replay the write.
+
+## What may still change
+
+The 2.6 dev releases follow httpwire's client contract while it settles. These parts can change before 2.6.0:
+
+- the `EndpointSpec` fields `route`, `setsAccount`, `preLookup` and `replay`, until wiregen generates them
+- the result arms and fields beyond `ok`, `http`, `unexpected`, `decode` and the no-answer arms: `refused`, `truncated`, `sent`, `noEffect`, `preLookup` and `retryAfterMs`
+- the codes that settle `mayHaveRun`, which follow httpwire's error codes
+- the shape of `keyedAction` and its outcomes

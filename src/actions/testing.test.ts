@@ -7,6 +7,7 @@ import { apiAction, configureApi } from "./api.js";
 import { configureTransport, transportAction } from "./transport.js";
 import { getActionLog, pendingCount } from "./registry.js";
 import { registerCleanup } from "./cleanup.js";
+import { configureClient } from "../fetch/client.js";
 
 beforeEach(() => {
   resetActionFramework();
@@ -146,6 +147,16 @@ describe("resetActionFramework", () => {
 
     expect(afterReset).toHaveBeenCalledOnce();
     expect(hook).not.toHaveBeenCalled();
+  });
+
+  it("clears the client transport's configuration, so configureClient can run again", () => {
+    configureClient({ wireVersion: "0123456789abcdef" });
+
+    resetActionFramework();
+
+    expect(() => {
+      configureClient({ wireVersion: "fedcba9876543210" });
+    }).not.toThrow();
   });
 
   it("is idempotent (safe to call repeatedly)", () => {

@@ -54,7 +54,8 @@ export interface NotModified {
 
 /**
  * Every outcome of {@link clientRequest}. `S` is the spec's declared 2xx statuses. On a write,
- * `sent: true` without an answer, `unexpected`, `truncated` and `refused` leave the outcome unknown.
+ * `sent: true` without an answer, `unexpected`, `decode`, `truncated` and `refused` leave the outcome
+ * unknown.
  */
 export type ClientResult<T, E extends string, S extends number = number> =
   | { readonly ok: true; readonly status: S; readonly data: T; readonly headers: Headers }
