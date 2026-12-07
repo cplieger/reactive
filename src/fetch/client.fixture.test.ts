@@ -46,6 +46,7 @@ function specOf(c: TransportCase): ConditionalSpec {
                 },
         }),
     ...(replay === undefined ? {} : { replay: { windowMs: replay.windowMs } }),
+    wire: TRANSPORT_FIXTURE.wireVersion,
   };
 }
 
@@ -63,7 +64,6 @@ async function run(c: TransportCase) {
     calls.reported++;
   });
   configureClient({
-    wireVersion: TRANSPORT_FIXTURE.wireVersion,
     onWireChanged: hook("onWireChanged"),
     onAuthLost: hook("onAuthLost"),
     authLostCodes: c.opts?.authLostCodes ?? [],

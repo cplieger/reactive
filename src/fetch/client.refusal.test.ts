@@ -17,6 +17,7 @@ afterEach(() => {
 
 const read: EndpointSpec = {
   method: "GET",
+  wire: WIRE,
   path: "/api/notes/n1",
   operation: "notes.read",
   route: "GET /api/notes/{id}",
@@ -56,7 +57,6 @@ function answer(
   }
   const text = typeof body === "string" ? body : JSON.stringify(body);
   configureClient({
-    wireVersion: WIRE,
     ...config,
     fetchFn: () =>
       Promise.resolve(new Response(new TextEncoder().encode(text), { status, headers: h })),
@@ -87,9 +87,10 @@ describe("clientRequest, an unkeyed write answered outcome_unknown", () => {
         }),
       ),
     );
-    configureClient({ wireVersion: WIRE, fetchFn });
+    configureClient({ fetchFn });
     const post: EndpointSpec = {
       method: "POST",
+      wire: WIRE,
       path: "/api/notes",
       operation: "notes.create",
       route: "POST /api/notes",
@@ -171,7 +172,6 @@ describe("clientRequest reads an error envelope", () => {
   it("as unexpected when its bytes are not UTF-8", async () => {
     const headers = { "Content-Type": "application/json", "Wire-Version": WIRE };
     configureClient({
-      wireVersion: WIRE,
       fetchFn: () =>
         Promise.resolve(new Response(new Uint8Array([0x7b, 0xff, 0x7d]), { status: 500, headers })),
     });
@@ -280,7 +280,6 @@ describe("clientRequest reads retryAfterMs", () => {
       "Retry-After": "2",
     };
     configureClient({
-      wireVersion: WIRE,
       fetchFn: () => Promise.resolve(new Response(body, { status: 503, headers })),
     });
     expect(await clientRequest(read, identity)).toEqual({
@@ -296,7 +295,6 @@ describe("clientRequest reads retryAfterMs", () => {
 describe("clientRequest and a refusal's body read", () => {
   it("is cancelled, sent, when the caller aborts during it", async () => {
     configureClient({
-      wireVersion: WIRE,
       fetchFn: (_input, init) => {
         const body = new ReadableStream<Uint8Array>({
           start(controller) {

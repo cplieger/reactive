@@ -49,6 +49,8 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
     ["a kept no-effect refusal", http("stale_version", true, false), "notRun"],
     ["a first copy's pre-lookup refusal", http("cross_origin_refused", true, true), "notRun"],
     ["a first copy's account_mismatch", http("account_mismatch", true, true), "notRun"],
+    ["idempotency_record_expired", http("idempotency_record_expired", true, false), "mayHaveRun"],
+    ["idempotency_record_stale", http("idempotency_record_stale", true, false), "mayHaveRun"],
     ["store_unavailable", http("store_unavailable", true, false), "mayHaveRun"],
     ["internal_error", http("internal_error", false, false), "mayHaveRun"],
     ["the handler's timeout code", http("timeout", false, false), "mayHaveRun"],
@@ -121,9 +123,12 @@ describe("keyedAction settles", () => {
     expect(action.outcome).toBeUndefined();
     await expect(action.send(() => Promise.resolve(result))).resolves.toBe(result);
     expect(action.outcome).toBe(want);
-    const ended = ["account_mismatch", "idempotency_credential_changed"].some((c) =>
-      name.includes(c),
-    );
+    const ended = [
+      "account_mismatch",
+      "idempotency_credential_changed",
+      "idempotency_record_expired",
+      "idempotency_record_stale",
+    ].some((c) => name.includes(c));
     expect(action.canSend()).toBe(want === "mayHaveRun" && !ended);
   });
 
@@ -148,6 +153,16 @@ describe("keyedAction settles", () => {
   it.each([
     ["a pre-lookup refusal", http("cross_origin_refused", true, true), true],
     ["account_mismatch, ending the key", http("account_mismatch", true, true), false],
+    [
+      "idempotency_record_expired, ending the key",
+      http("idempotency_record_expired", true, false),
+      false,
+    ],
+    [
+      "idempotency_record_stale, ending the key",
+      http("idempotency_record_stale", true, false),
+      false,
+    ],
     ["a library code without noEffect", http("not_found", false, false), true],
   ])("%s on a copy after a lost reply as mayHaveRun", async (_name, result, sendable) => {
     const action = keyedAction(WINDOW);
@@ -322,6 +337,7 @@ describe("keyedAction restored", () => {
 describe("keyedAction over clientRequest", () => {
   const save: EndpointSpec = {
     method: "POST",
+    wire: WIRE,
     path: "/api/jobs",
     operation: "jobs.start",
     route: "POST /api/jobs",
@@ -335,7 +351,7 @@ describe("keyedAction over clientRequest", () => {
 
   it("a spec whose getter throws as nothing sent, through clientRequest", async () => {
     const fetchFn = vi.fn<typeof fetch>();
-    configureClient({ wireVersion: WIRE, fetchFn });
+    configureClient({ fetchFn });
     const spec = Object.defineProperty({ ...save }, "path", {
       enumerable: true,
       get() {
@@ -354,7 +370,6 @@ describe("keyedAction over clientRequest", () => {
     const sent: (string | null)[] = [];
     let calls = 0;
     configureClient({
-      wireVersion: WIRE,
       fetchFn: (_url, init) => {
         sent.push(new Headers(init?.headers).get("Idempotency-Key"));
         calls += 1;
@@ -383,7 +398,7 @@ describe("keyedAction over clientRequest", () => {
   ])("a person's resend %s", async (_name, later, sends, runs) => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const row = keyedRow({ windowMs: WINDOW, wireVersion: WIRE, loseFirstReply: true });
-    configureClient({ wireVersion: WIRE, fetchFn: row.fetchFn });
+    configureClient({ fetchFn: row.fetchFn });
     const action = keyedAction(WINDOW);
     const send = () => action.send((key) => clientRequest(save, (v) => v, { key }));
     await expect(send()).resolves.toMatchObject({ failure: "network", sent: true });

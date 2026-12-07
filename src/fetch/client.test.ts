@@ -3,6 +3,7 @@ import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   clientRequest,
   configureClient,
+  type ClientConfig,
   type ClientResult,
   type ConditionalSpec,
   type EndpointSpec,
@@ -24,6 +25,7 @@ interface Job {
 type JobsStartError = "bad_body" | "idempotency_in_flight";
 const jobsStart: EndpointSpec = {
   method: "POST",
+  wire: WIRE,
   path: "/api/jobs",
   operation: "jobs.start",
   route: "POST /api/jobs",
@@ -36,6 +38,7 @@ const jobsStart: EndpointSpec = {
 };
 const coverGet: ConditionalSpec = {
   method: "GET",
+  wire: WIRE,
   path: "/api/covers/1",
   operation: "covers.get",
   route: "GET /api/covers/{id}",
@@ -47,6 +50,7 @@ const coverGet: ConditionalSpec = {
 };
 const fileUpload: EndpointSpec = {
   method: "PUT",
+  wire: WIRE,
   path: "/api/files/a.txt",
   operation: "files.put",
   route: "PUT /api/files/{name}",
@@ -61,16 +65,8 @@ const decodeBlob = (v: unknown): Blob => v as Blob;
 
 describe("configureClient", () => {
   it("takes one configuration per realm", () => {
-    configureClient({ wireVersion: WIRE });
-    expect(() => configureClient({ wireVersion: WIRE })).toThrow(Error);
-  });
-
-  it("refuses a wire version that is not 16 lowercase hex digits", () => {
-    for (const wireVersion of ["0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", ""]) {
-      expect(() => configureClient({ wireVersion })).toThrow(TypeError);
-    }
-    expect(() => configureClient({} as { wireVersion: string })).toThrow(TypeError);
-    configureClient({ wireVersion: WIRE });
+    configureClient({});
+    expect(() => configureClient({})).toThrow(Error);
   });
 
   it("refuses a hook that is not a function and codes that are not strings", () => {
@@ -81,43 +77,75 @@ describe("configureClient", () => {
       { authLostCodes: "session_expired" },
       { authLostCodes: ["session_expired", 1] },
     ]) {
-      expect(() => configureClient({ wireVersion: WIRE, ...bad } as never)).toThrow(TypeError);
+      expect(() => configureClient(bad as never)).toThrow(TypeError);
     }
-    configureClient({
-      wireVersion: WIRE,
-      authLostCodes: ["session_expired"],
-      onAuthLost: () => undefined,
-    });
+    configureClient({ authLostCodes: ["session_expired"], onAuthLost: () => undefined });
   });
 
-  it("answers invalid, sending nothing, before it is configured", async () => {
-    const sent = vi.spyOn(globalThis, "fetch");
+  it("is not needed to send: without it the global fetch sends and no hook is called", async () => {
+    const sent = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 204, headers: { "Wire-Version": WIRE } }));
     const r = await clientRequest(fileUpload, () => undefined);
-    expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
-    expect(sent).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ ok: true, status: 204 });
+    expect(sent).toHaveBeenCalledTimes(1);
   });
 
-  it("reads only the config's own properties, each once", () => {
-    const inherited = Object.create({ wireVersion: WIRE }) as { wireVersion: string };
-    expect(() => configureClient(inherited)).toThrow(TypeError);
+  it("reads only the config's own properties, each once", async () => {
+    const seen = vi.fn();
+    configureClient(Object.create({ onAuthLost: seen }) as ClientConfig);
+    _resetClientForTest();
     let reads = 0;
     configureClient({
-      get wireVersion() {
+      get authLostCodes() {
         reads++;
-        return WIRE;
+        return ["session_expired"];
       },
     });
     expect(reads).toBe(1);
+    expect(seen).not.toHaveBeenCalled();
   });
 
   it("can be configured again after the test reset", () => {
-    configureClient({ wireVersion: WIRE });
+    configureClient({});
     _resetClientForTest();
-    expect(() => configureClient({ wireVersion: "fedcba9876543210" })).not.toThrow();
+    expect(() => configureClient({})).not.toThrow();
+  });
+});
+
+describe("clientRequest and an undefined spec", () => {
+  it("answers invalid, sending nothing", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    configureClient({ fetchFn });
+    expect(await clientRequest(undefined, () => undefined)).toEqual({
+      ok: false,
+      failure: "invalid",
+      status: 0,
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 
 describe("clientRequest's types", () => {
+  it("carries a spec's status and method literals, and takes what a generated builder returns", () => {
+    const literal: EndpointSpec<200, "GET"> = { ...coverGet, ifNoneMatch: undefined };
+    expectTypeOf(literal.method).toEqualTypeOf<"GET">();
+    const conditional: ConditionalSpec<200> = coverGet;
+    const built = (etag?: string): ConditionalSpec<200> | EndpointSpec<200, "GET"> | undefined =>
+      etag === undefined ? literal : { ...conditional, ifNoneMatch: etag };
+    expectTypeOf(
+      clientRequest<Blob, "not_found", 200>(built("e"), decodeBlob),
+    ).resolves.toEqualTypeOf<ClientResult<Blob, "not_found", 200> | NotModified>();
+    // A stored spec whose type lost ifNoneMatch still answers NotModified.
+    const stored: EndpointSpec<200> | ConditionalSpec<200> = conditional;
+    expectTypeOf(clientRequest<Blob, never, 200>(stored, decodeBlob)).resolves.toEqualTypeOf<
+      ClientResult<Blob, never, 200> | NotModified
+    >();
+    expectTypeOf(clientRequest(undefined, decodeBlob)).resolves.toEqualTypeOf<
+      ClientResult<Blob, string>
+    >();
+  });
+
   it("answers NotModified only for a conditional spec", () => {
     expectTypeOf(
       clientRequest<Job, JobsStartError, 200 | 201>(jobsStart, decodeJob, { key: "k" }),

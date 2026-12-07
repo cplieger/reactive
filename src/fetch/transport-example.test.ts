@@ -30,6 +30,7 @@ interface View {
 
 const specOf = (draft: Draft): EndpointSpec => ({
   method: "POST",
+  wire: WIRE,
   path: "/api/notes",
   operation: "notes.create",
   route: "POST /api/notes",
@@ -53,7 +54,7 @@ function restore(draft: Draft, view: View): { intent?: KeyedAction; checkOnly: b
   } | null;
   const same = saved?.operation === spec.operation && saved.body === JSON.stringify(draft.body);
   const intent = same ? keyedAction(WINDOW, saved) : undefined;
-  const checkOnly = saved?.checkOnly === true || (saved !== null && saved.account !== view.expect);
+  const checkOnly = saved !== null && (saved.checkOnly === true || saved.account !== view.expect);
   return { ...(intent !== undefined && { intent }), checkOnly };
 }
 
@@ -85,7 +86,6 @@ describe("the documented keyed draft", () => {
     const row = keyedRow({ windowMs: WINDOW, wireVersion: WIRE, loseFirstReply: true });
     const savedAtSend: (string | null)[] = [];
     configureClient({
-      wireVersion: WIRE,
       fetchFn: (url, init) => {
         savedAtSend.push(sessionStorage.getItem("intent:a"));
         return row.fetchFn(url, init);
@@ -110,7 +110,7 @@ describe("the documented keyed draft", () => {
   });
 
   it("keeps two drafts apart and restores no entry saved for another request", async () => {
-    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.reject(new TypeError("lost")) });
+    configureClient({ fetchFn: () => Promise.reject(new TypeError("lost")) });
     const view = { expect: "ada" };
     const a = { id: "a", body: { text: "one" } };
     const b = { id: "b", body: { text: "two" } };
@@ -123,8 +123,14 @@ describe("the documented keyed draft", () => {
     expect(restore({ id: "a", body: { text: "edited" } }, view).intent).toBeUndefined();
   });
 
+  it("restores nothing for a fresh draft, which stays sendable", () => {
+    expect(restore({ id: "fresh", body: { text: "new" } }, { expect: "ada" })).toEqual({
+      checkOnly: false,
+    });
+  });
+
   it("restores a draft saved under another account as check-only", async () => {
-    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.reject(new TypeError("lost")) });
+    configureClient({ fetchFn: () => Promise.reject(new TypeError("lost")) });
     const draft = { id: "a", body: { text: "one" } };
     await send(keyedAction(WINDOW), draft, { expect: "ada" });
     expect(restore(draft, { expect: "bob" }).checkOnly).toBe(true);
@@ -153,7 +159,7 @@ describe("the documented account mismatch", () => {
     const fetchFn = vi.fn<typeof fetch>(
       () => new Promise<Response>((resolve) => answers.push(() => void mismatch().then(resolve))),
     );
-    configureClient({ wireVersion: WIRE, fetchFn });
+    configureClient({ fetchFn });
     let view: View & { suspended?: boolean } = { expect: "ada" };
     let finish!: () => void;
     const reload = vi.fn(

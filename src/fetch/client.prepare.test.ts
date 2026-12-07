@@ -20,6 +20,7 @@ afterEach(() => {
 
 const read: EndpointSpec = {
   method: "GET",
+  wire: WIRE,
   path: "/api/notes/n1",
   operation: "notes.read",
   route: "GET /api/notes/{id}",
@@ -30,6 +31,7 @@ const read: EndpointSpec = {
 };
 const save: EndpointSpec = {
   method: "PUT",
+  wire: WIRE,
   path: "/api/notes/n1",
   operation: "notes.save",
   route: "PUT /api/notes/{id}",
@@ -42,6 +44,7 @@ const save: EndpointSpec = {
 };
 const register: EndpointSpec = {
   method: "POST",
+  wire: WIRE,
   path: "/api/users",
   operation: "users.register",
   route: "POST /api/users",
@@ -54,6 +57,7 @@ const register: EndpointSpec = {
 };
 const cover: ConditionalSpec = {
   method: "GET",
+  wire: WIRE,
   path: "/api/files/f1?size=small",
   operation: "files.read",
   route: "GET /api/files/{id}",
@@ -65,6 +69,7 @@ const cover: ConditionalSpec = {
 };
 const upload: EndpointSpec = {
   method: "PUT",
+  wire: WIRE,
   path: "/api/files/f1",
   operation: "files.put",
   route: "PUT /api/files/{id}",
@@ -76,7 +81,7 @@ const upload: EndpointSpec = {
 };
 
 const ok = (spec: EndpointSpec | ConditionalSpec, opts?: ClientOpts) => {
-  const p = prepare(spec, opts, WIRE);
+  const p = prepare(spec, opts);
   if (p === undefined) {
     throw new Error("prepare refused a valid spec");
   }
@@ -162,7 +167,7 @@ describe("prepare builds", () => {
 
   it("routes in ServeMux syntax", () => {
     const at = (route: string, path: string) =>
-      prepare({ ...read, route, path }, undefined, WIRE) !== undefined;
+      prepare({ ...read, route, path }, undefined) !== undefined;
     expect(at("GET /api/files/{path...}", "/api/files/a/b")).toBe(true);
     expect(at("GET /api/files/{path...}", "/api/files/")).toBe(true);
     expect(at("GET /api/files/{path...}", "/api/files")).toBe(false);
@@ -279,14 +284,14 @@ describe("prepare refuses, so nothing is sent,", () => {
   ];
 
   it.each(cases)("%s", (_, spec, opts) => {
-    expect(prepare(spec, opts, WIRE)).toBeUndefined();
+    expect(prepare(spec, opts)).toBeUndefined();
   });
 });
 
 describe("prepare reads", () => {
   it("only the spec's own properties, each once", () => {
     const proto = Object.create(save) as EndpointSpec;
-    expect(prepare(proto, undefined, WIRE)).toBeUndefined();
+    expect(prepare(proto, undefined)).toBeUndefined();
     let reads = 0;
     const spec = {
       ...read,
@@ -295,20 +300,20 @@ describe("prepare reads", () => {
         return "/api/notes/n1";
       },
     };
-    expect(prepare(spec, undefined, WIRE)).toBeDefined();
+    expect(prepare(spec, undefined)).toBeDefined();
     expect(reads).toBe(1);
   });
 
   it("only the options' own properties", () => {
     const opts = Object.create({ key: KEY }) as ClientOpts;
-    expect(prepare(register, opts, WIRE)).toBeUndefined();
+    expect(prepare(register, opts)).toBeUndefined();
   });
 });
 
 describe("clientRequest", () => {
   it("sends nothing for a spec rule 1 refuses", async () => {
     const fetchFn = vi.fn<typeof fetch>();
-    configureClient({ wireVersion: WIRE, fetchFn });
+    configureClient({ fetchFn });
     const r = await clientRequest(register, () => undefined);
     expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
     expect(fetchFn).not.toHaveBeenCalled();

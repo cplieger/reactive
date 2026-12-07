@@ -23,9 +23,10 @@ export interface KeyedAction {
   /** The `Date.now()` at which the first copy that may have been sent was started. */
   readonly firstSentAt: number | undefined;
   /**
-   * Whether `send` would send: nothing in flight, no answer `idempotency_credential_changed` or
-   * `account_mismatch` yet, and either no copy sent or the outcome `mayHaveRun` within `windowMs`
-   * of the first send, where the server replays rather than runs.
+   * Whether `send` would send: nothing in flight, no answer yet whose code ends the key
+   * (`idempotency_credential_changed`, `account_mismatch`, `idempotency_record_expired`,
+   * `idempotency_record_stale`), and either no copy sent or the outcome `mayHaveRun` within
+   * `windowMs` of the first send, where the server replays rather than runs.
    */
   canSend(): boolean;
   /**
@@ -48,6 +49,8 @@ const MAY_HAVE_RUN_CODES = new Set([
   "idempotency_in_flight",
   "idempotency_key_reused",
   "idempotency_credential_changed",
+  "idempotency_record_expired",
+  "idempotency_record_stale",
 ]);
 
 /** httpwire's own codes: one its catalog does not flag NoEffect may come from a handler that ran. */
@@ -55,11 +58,13 @@ const LIBRARY_CODES: ReadonlySet<string> = new Set(WIRE_CODES);
 
 /**
  * @internal Codes a resend under the same key only meets again: the key belongs to another sign-in,
- * or another account is signed in.
+ * another account is signed in, or the server holds no answer for the key.
  */
 export const KEY_ENDED_CODES: ReadonlySet<string> = new Set([
   "idempotency_credential_changed",
   "account_mismatch",
+  "idempotency_record_expired",
+  "idempotency_record_stale",
 ]);
 
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);

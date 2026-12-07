@@ -6,14 +6,12 @@ This part of the library is new in 2.5.0-dev and follows a contract that is stil
 
 ## Setting up
 
-Call `configureClient` once at startup, before the first request. A second call throws. A request made before it answers `invalid` and sends nothing.
+Each spec carries the `WIRE_VERSION` of the client that built it as `wire`, so two generated clients, such as a product's and its host's, can share one page. `configureClient` only sets the hooks. Call it at most once, at startup; a second call throws. Without it the transport uses the global `fetch` and calls no hook.
 
 ```typescript
 import { configureClient } from "@cplieger/reactive/fetch";
-import { WIRE_VERSION } from "./api/client.gen.js";
 
 configureClient({
-  wireVersion: WIRE_VERSION,
   onWireChanged: () => showReloadBanner(),
   onAuthLost: () => location.assign("/login"),
   authLostCodes: AUTH_LOST_CODES,
@@ -22,8 +20,7 @@ configureClient({
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `wireVersion` | required | The client's `WIRE_VERSION`, 16 lowercase hex digits. It names the API version the client was generated from |
-| `onWireChanged` | _(unset)_ | Called once with each other well-formed `Wire-Version` an answer carries, the cue to reload the page |
+| `onWireChanged` | _(unset)_ | Called as `onWireChanged(specWire, answerWire)` once for each spec version and each other well-formed `Wire-Version` an answer to it carries, the cue to reload the page |
 | `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES` |
 | `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it. A bare 401 without an error body never calls it |
 | `fetchFn` | the global `fetch` | Another `fetch`, for tests. It returns the `Response` it got, or its `clone()`. A built `Response` loses the type that marks a stopped redirect |
@@ -42,11 +39,12 @@ else if (res.failure === "http") showError(res.code);
 
 `clientRequest(spec, decode, opts?)` sends one request and resolves to a `ClientResult`. It never throws. `decode(value, status)` turns the body into your type. It gets the parsed JSON for a `json` answer and a `Blob` for a `bytes` answer. A throw from it gives a `decode` result.
 
-The spec, an `EndpointSpec`, describes the request and what its operation declares. A generated client builds it for you.
+The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the request and what its operation declares. `S` is the declared success statuses and `M` the method, as literals, so `ClientResult<T, E, S>` narrows. A generated client builds it for you. A builder answers `undefined` for arguments it cannot send, and `clientRequest` answers that `invalid`, sending nothing. A spec typed as either kind answers `NotModified` too.
 
 | Field | Meaning |
 | --- | --- |
 | `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `wire` | The `WIRE_VERSION` of the API document the client was generated from, 16 lowercase hex digits. Sent as `Wire-Version` on a write, and the version a write's answer must carry |
 | `path` | The path on the page's own origin, arguments percent-encoded and the query included. Never a URL |
 | `operation` | The operation's id, such as `notes.read` |
 | `route` | The method and path pattern, such as `POST /api/notes/{id}`, in the syntax of Go's `http.ServeMux` |
@@ -73,7 +71,7 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 
 - `Accept`: each declared `bytes` type, then `application/json` for the error body.
 - `Content-Type` from the body.
-- `Wire-Version` on every method but GET and HEAD.
+- `Wire-Version`, the spec's `wire`, on every method but GET and HEAD.
 - `Idempotency-Key` from `opts.key`, `Account-Expect` from `opts.expect` and `If-None-Match` from `ifNoneMatch`, the first two as RFC 9651 Strings.
 
 `Authorization`, `Proxy-Authorization` and `Cookie` are refused in `headers` too. The browser sends the session cookie itself.
@@ -92,7 +90,7 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 | `refused` | An error body whose code `codes` does not list, such as a newer server's | `status`, `code`, `envelope`, `headers`, `retryAfterMs` |
 | `truncated` | The body read failed after the headers arrived, or an error body ran past httpwire's `MAX_ENVELOPE_BYTES` (65,536 bytes) | `status`, `headers`, `retryAfterMs` |
 
-An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits. A read answered under another version still succeeds, and `onWireChanged` hears that version once.
+An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits. A read answered under a version other than its spec's `wire` still succeeds, and `onWireChanged` hears that pair once.
 
 A 304 counts as `notModified` only on a conditional GET, and is `decode` anywhere else. A 3xx other than a redirect is `decode` too.
 
@@ -138,7 +136,7 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
 - `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
-- `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window a resend would run the write again, so `canSend()` is false: read what the write did before the person acts again. After either code a resend under the key only gets the same refusal back; the outcome stays as that answer settled it.
+- `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed`, `account_mismatch`, `idempotency_record_expired` or `idempotency_record_stale`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window a resend would run the write again, so `canSend()` is false: read what the write did before the person acts again. After any of these codes a resend under the key only gets the same refusal back; the outcome stays as that answer settled it.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
@@ -168,7 +166,7 @@ On reload, restore the entry only when it is this request, else treat the draft 
 const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null");
 const same = saved?.operation === spec.operation && saved?.body === JSON.stringify(draft.body);
 const intent = same ? keyedAction(spec.replay.windowMs, saved) : undefined;
-const checkOnly = saved?.checkOnly === true || saved?.account !== view.expect;
+const checkOnly = saved !== null && (saved.checkOnly === true || saved.account !== view.expect);
 ```
 
 - `keyedAction(windowMs, saved)` restores `{key, firstSentAt}` as `mayHaveRun`, so the person's resend carries the same key and `canSend()` still ends at the saved window. A saved key that is not 22 to 255 letters, digits, `-` and `_`, or a `firstSentAt` that is not a finite number, throws a `TypeError`.
@@ -179,7 +177,7 @@ These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
 - an `http` result whose code is in `preLookup`, on any copy after the first. On the first copy it is `notRun`
-- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
+- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 
 Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.

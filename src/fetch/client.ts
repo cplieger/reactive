@@ -18,9 +18,14 @@ export type AnswerShape =
   | { readonly body: "json" }
   | { readonly body: "bytes"; readonly types: readonly string[] };
 
-/** One request of a generated client: what its row declares and what this call sends. */
-export interface EndpointSpec {
-  readonly method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+/**
+ * One request of a generated client: what its row declares and what this call sends. `S` is the
+ * row's declared 2xx statuses and `M` its method (GET, HEAD, POST, PUT, PATCH or DELETE), as literals.
+ */
+export interface EndpointSpec<S extends number = number, M extends string = string> {
+  readonly method: M;
+  /** The `WIRE_VERSION` of the API document the spec was generated from: 16 lowercase hex digits. */
+  readonly wire: string;
   /** Prefix and row path, each argument percent-encoded, query folded in: a path on the page's origin, never a URL. */
   readonly path: string;
   /** The row's operationId. */
@@ -33,7 +38,7 @@ export interface EndpointSpec {
     | { readonly kind: "json"; readonly value: unknown }
     | { readonly kind: "bytes"; readonly value: Blob; readonly type: string };
   /** Each declared success status, all 2xx, and its body. */
-  readonly answers: Readonly<Record<number, AnswerShape>>;
+  readonly answers: Readonly<Record<S, AnswerShape>>;
   /** On a request whose answer can set or clear the session. Never with `replay`. */
   readonly setsAccount?: true;
   readonly ifNoneMatch?: undefined;
@@ -48,8 +53,10 @@ export interface EndpointSpec {
 }
 
 /** A conditional GET: `ifNoneMatch` is sent as If-None-Match, and a 304 answers {@link NotModified}. */
-export type ConditionalSpec = Omit<EndpointSpec, "method" | "ifNoneMatch"> & {
-  readonly method: "GET";
+export type ConditionalSpec<S extends number = number> = Omit<
+  EndpointSpec<S, "GET">,
+  "ifNoneMatch"
+> & {
   readonly ifNoneMatch?: string;
 };
 
@@ -137,10 +144,8 @@ export interface ClientOpts {
 
 /** The realm's one transport configuration. */
 export interface ClientConfig {
-  /** The client's `WIRE_VERSION`: 16 lowercase hex digits. */
-  readonly wireVersion: string;
-  /** Called once per new well-formed `Wire-Version` an answer carries. */
-  readonly onWireChanged?: (wireVersion: string) => void;
+  /** Called once per spec version and other well-formed `Wire-Version` an answer carries. */
+  readonly onWireChanged?: (specWire: string, answerWire: string) => void;
   /** Called with a refusal's code when `authLostCodes` lists it. */
   readonly onAuthLost?: (code: string) => void;
   /** The codes that mean the session is gone (access's `AUTH_LOST_CODES`). */
@@ -150,30 +155,36 @@ export interface ClientConfig {
 }
 
 interface Realm {
-  readonly wireVersion: string;
-  readonly onWireChanged: ((wireVersion: string) => void) | undefined;
+  readonly onWireChanged: ((specWire: string, answerWire: string) => void) | undefined;
   readonly onAuthLost: ((code: string) => void) | undefined;
   readonly authLostCodes: ReadonlySet<string>;
   readonly fetchFn: typeof fetch | undefined;
-  /** Every other version `onWireChanged` was called with. */
-  readonly announced: Set<string>;
+  /** By spec version, every other version `onWireChanged` was called with. */
+  readonly announced: Map<string, Set<string>>;
 }
 
-let realm: Realm | undefined;
+const unconfigured = (): Realm => ({
+  onWireChanged: undefined,
+  onAuthLost: undefined,
+  authLostCodes: new Set(),
+  fetchFn: undefined,
+  announced: new Map(),
+});
+
+let realm = unconfigured();
+let configured = false;
 
 /**
- * Configure the transport, once per realm; a second call throws. Each setting is read once, as an
- * own property of `config`. Throws a `TypeError` on a malformed setting.
+ * Set the transport's hooks, at most once per realm; a second call throws. Without it the
+ * transport calls no hook and uses the global `fetch`. Each setting is read once, as an own
+ * property of `config`. Throws a `TypeError` on a malformed setting.
  */
 export function configureClient(config: ClientConfig): void {
-  if (realm !== undefined) {
+  if (configured) {
     throw new Error("configureClient: the client is already configured");
   }
   const own = Object.assign(Object.create(null) as Partial<ClientConfig>, config);
-  const { wireVersion, authLostCodes = [] } = own;
-  if (typeof wireVersion !== "string" || !WIRE_VERSION.test(wireVersion)) {
-    throw new TypeError("configureClient: wireVersion must be 16 lowercase hex digits");
-  }
+  const { authLostCodes = [] } = own;
   if (!Array.isArray(authLostCodes) || !authLostCodes.every((c) => typeof c === "string")) {
     throw new TypeError("configureClient: authLostCodes must be an array of strings");
   }
@@ -183,18 +194,19 @@ export function configureClient(config: ClientConfig): void {
     }
   }
   realm = {
-    wireVersion,
     onWireChanged: own.onWireChanged,
     onAuthLost: own.onAuthLost,
     authLostCodes: new Set(authLostCodes),
     fetchFn: own.fetchFn,
-    announced: new Set(),
+    announced: new Map(),
   };
+  configured = true;
 }
 
 /** @internal Test-only. */
 export function _resetClientForTest(): void {
-  realm = undefined;
+  realm = unconfigured();
+  configured = false;
 }
 
 /** Header names a spec's `headers` may not carry: the transport sets or owns each. */
@@ -216,6 +228,8 @@ export interface Prepared {
   readonly url: string;
   readonly init: RequestInit;
   /** Every method but GET and HEAD. */
+  /** The spec's wire version, sent on a write and required of every answer. */
+  readonly wire: string;
   readonly write: boolean;
   readonly signal: AbortSignal | undefined;
   readonly timeoutMs: number;
@@ -303,15 +317,24 @@ function shapeOf(v: unknown): AnswerShape | undefined {
 export function prepare(
   spec: EndpointSpec | ConditionalSpec,
   opts: ClientOpts | undefined,
-  wireVersion: string,
 ): Prepared | undefined {
   const s: Fields<keyof ConditionalSpec> | undefined = ownCopy(spec);
   const o: Fields<keyof ClientOpts> | undefined = opts === undefined ? {} : ownCopy(opts);
   if (s === undefined || o === undefined) {
     return undefined;
   }
-  const { method, path, operation, route, setsAccount, ifNoneMatch, codes, noEffect, preLookup } =
-    s;
+  const {
+    method,
+    wire,
+    path,
+    operation,
+    route,
+    setsAccount,
+    ifNoneMatch,
+    codes,
+    noEffect,
+    preLookup,
+  } = s;
   const answers = ownCopy(s.answers);
   const body: Fields<"kind" | "value" | "type"> | undefined =
     s.body === undefined ? undefined : ownCopy(s.body);
@@ -322,6 +345,8 @@ export function prepare(
   if (
     typeof method !== "string" ||
     !METHODS.has(method) ||
+    typeof wire !== "string" ||
+    !WIRE_VERSION.test(wire) ||
     typeof path !== "string" ||
     typeof operation !== "string" ||
     typeof route !== "string" ||
@@ -433,7 +458,7 @@ export function prepare(
     accept.add("application/json");
     headers.set("Accept", [...accept].join(", "));
     if (write) {
-      headers.set("Wire-Version", wireVersion);
+      headers.set("Wire-Version", wire);
     }
     if (typeof key === "string") {
       headers.set("Idempotency-Key", `"${key}"`);
@@ -464,6 +489,7 @@ export function prepare(
   return {
     url: url.href,
     init,
+    wire,
     write,
     signal: signal instanceof AbortSignal ? signal : undefined,
     timeoutMs: typeof timeoutMs === "number" ? timeoutMs : API_TIMEOUT_MS,
@@ -478,32 +504,33 @@ export function prepare(
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
 
 /**
- * Send one request a generated client built, and answer how it went; never throws. A call before
- * {@link configureClient} is `invalid` and sends nothing.
+ * Send one request a generated client built, and answer how it went; never throws. An `undefined`
+ * spec, a generated builder's answer to arguments it cannot send, is `invalid` and sends nothing.
+ * A spec that is or may be a {@link ConditionalSpec} answers {@link NotModified} too.
  */
 export function clientRequest<T, E extends string, S extends number = number>(
-  spec: EndpointSpec,
+  spec: EndpointSpec<S> | undefined,
   decode: (value: unknown, status: number) => T,
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E, S>>;
 export function clientRequest<T, E extends string, S extends number = number>(
-  spec: ConditionalSpec,
+  spec: EndpointSpec<S> | ConditionalSpec<S> | undefined,
   decode: (value: unknown, status: number) => T,
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E, S> | NotModified>;
 export async function clientRequest<T, E extends string>(
-  spec: EndpointSpec | ConditionalSpec,
+  spec: EndpointSpec | ConditionalSpec | undefined,
   decode: (value: unknown, status: number) => T,
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E> | NotModified> {
   const cfg = realm;
   let p: Prepared | undefined;
   try {
-    p = cfg === undefined ? undefined : prepare(spec, opts, cfg.wireVersion);
+    p = spec === undefined ? undefined : prepare(spec, opts);
   } catch {
     // A throwing getter on the spec or the options: nothing was sent.
   }
-  if (cfg === undefined || p === undefined) {
+  if (p === undefined) {
     return INVALID;
   }
   if (p.signal?.aborted === true) {
@@ -533,7 +560,19 @@ export async function clientRequest<T, E extends string>(
     return unexpected(0, answer.headers);
   }
   const { status, headers } = answer;
-  if (!fromApi(headers, p.write, cfg.wireVersion, cfg.announced, cfg.onWireChanged)) {
+  const { wire } = p;
+  let announced = cfg.announced.get(wire);
+  if (announced === undefined) {
+    announced = new Set();
+    cfg.announced.set(wire, announced);
+  }
+  const hook = cfg.onWireChanged;
+  const onWireChanged =
+    hook &&
+    ((answerWire: string) => {
+      hook(wire, answerWire);
+    });
+  if (!fromApi(headers, p.write, wire, announced, onWireChanged)) {
     if (
       p.write &&
       status === 409 &&

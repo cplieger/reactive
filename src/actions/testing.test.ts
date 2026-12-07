@@ -150,12 +150,12 @@ describe("resetActionFramework", () => {
   });
 
   it("clears the client transport's configuration, so configureClient can run again", () => {
-    configureClient({ wireVersion: "0123456789abcdef" });
+    configureClient({});
 
     resetActionFramework();
 
     expect(() => {
-      configureClient({ wireVersion: "fedcba9876543210" });
+      configureClient({});
     }).not.toThrow();
   });
 

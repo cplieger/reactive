@@ -16,6 +16,7 @@ afterEach(() => {
 
 const read: EndpointSpec = {
   method: "GET",
+  wire: WIRE,
   path: "/api/notes/n1",
   operation: "notes.read",
   route: "GET /api/notes/{id}",
@@ -50,7 +51,6 @@ function answer(body: BodyInit | null, status = 200, type: string | null = "appl
   // A string body would bring its own text/plain Content-Type.
   const payload = typeof body === "string" ? new TextEncoder().encode(body) : body;
   configureClient({
-    wireVersion: WIRE,
     fetchFn: () => Promise.resolve(new Response(payload, { status, headers })),
   });
 }
@@ -236,14 +236,14 @@ describe("clientRequest and a failing body read", () => {
   }
 
   it("is truncated with its status and headers when the read fails", async () => {
-    configureClient({ wireVersion: WIRE, fetchFn: stalled(true) });
+    configureClient({ fetchFn: stalled(true) });
     const r = await clientRequest(read, identity);
     expect(r).toMatchObject(failed("truncated", 200));
     expect(r.ok === false && "headers" in r && r.headers?.get("Wire-Version")).toBe(WIRE);
   });
 
   it("is cancelled, sent, when the caller aborts during the read", async () => {
-    configureClient({ wireVersion: WIRE, fetchFn: stalled(false) });
+    configureClient({ fetchFn: stalled(false) });
     const caller = new AbortController();
     const pending = clientRequest(read, identity, { signal: caller.signal });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -252,7 +252,7 @@ describe("clientRequest and a failing body read", () => {
   });
 
   it("is timeout, sent, when the call's timeout fires during the read", async () => {
-    configureClient({ wireVersion: WIRE, fetchFn: stalled(false) });
+    configureClient({ fetchFn: stalled(false) });
     const r = await clientRequest(read, identity, { timeoutMs: 30 });
     expect(r).toEqual({ ok: false, failure: "timeout", status: 0, sent: true });
   });

@@ -17,6 +17,7 @@ afterEach(() => {
 
 const read: EndpointSpec = {
   method: "GET",
+  wire: WIRE,
   path: "/api/notes/n1",
   operation: "notes.read",
   route: "GET /api/notes/{id}",
@@ -51,7 +52,7 @@ describe("clientRequest and a redirect", () => {
   async function redirected(method: "GET" | "POST") {
     const id = crypto.randomUUID();
     const hits = async () => (await fetch(`/__redirect/hits/${id}`)).json() as Promise<object>;
-    configureClient({ wireVersion: WIRE });
+    configureClient({});
     const r = await clientRequest(
       {
         ...read,
@@ -82,7 +83,7 @@ describe("clientRequest and a redirect", () => {
       status: 302,
       headers: { Location: "/login", "Wire-Version": WIRE },
     });
-    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
+    configureClient({ fetchFn: () => Promise.resolve(res) });
     expect(await clientRequest(read, () => undefined)).toMatchObject(unexpected(0));
   });
 });
@@ -95,7 +96,7 @@ describe("clientRequest and Wire-Version", () => {
     ["doubled", `${WIRE}, ${WIRE}`],
   ])("answers unexpected with its status when the header is %s", async (_name, wire) => {
     const onWireChanged = vi.fn();
-    configureClient({ wireVersion: WIRE, fetchFn: answering(wire), onWireChanged });
+    configureClient({ fetchFn: answering(wire), onWireChanged });
     expect(await clientRequest(read, () => undefined)).toMatchObject(unexpected(200));
     expect(await clientRequest(save, () => undefined)).toMatchObject(unexpected(200));
     expect(onWireChanged).not.toHaveBeenCalled();
@@ -103,7 +104,7 @@ describe("clientRequest and Wire-Version", () => {
 
   it("reads an answer under the bundle's version, without calling onWireChanged", async () => {
     const onWireChanged = vi.fn();
-    configureClient({ wireVersion: WIRE, fetchFn: answering(WIRE), onWireChanged });
+    configureClient({ fetchFn: answering(WIRE), onWireChanged });
     expect(await clientRequest(save, () => undefined)).not.toMatchObject({
       failure: "unexpected",
     });
@@ -111,36 +112,67 @@ describe("clientRequest and Wire-Version", () => {
   });
 
   it("reads a read's answer under another version", async () => {
-    configureClient({ wireVersion: WIRE, fetchFn: answering(OTHER), onWireChanged: () => {} });
+    configureClient({ fetchFn: answering(OTHER), onWireChanged: () => {} });
     expect(await clientRequest(read, () => undefined)).not.toMatchObject({
       failure: "unexpected",
     });
   });
 
   it("answers unexpected to a write's answer under another version", async () => {
-    configureClient({ wireVersion: WIRE, fetchFn: answering(OTHER) });
+    configureClient({ fetchFn: answering(OTHER) });
     expect(await clientRequest(save, () => undefined)).toMatchObject(unexpected(200));
+  });
+
+  it("sends and checks each spec's own wire version, two clients in one realm", async () => {
+    const HOST = "1111222233334444";
+    const sent: (string | null)[] = [];
+    const onWireChanged = vi.fn();
+    configureClient({
+      onWireChanged,
+      fetchFn: (_u, init) => {
+        const wire = new Headers(init?.headers).get("Wire-Version");
+        sent.push(wire);
+        return answering(wire ?? undefined)("");
+      },
+    });
+    const host: EndpointSpec = { ...save, wire: HOST, operation: "host.save" };
+    expect(await clientRequest(save, () => undefined)).toMatchObject({ ok: true });
+    expect(await clientRequest(host, () => undefined)).toMatchObject({ ok: true });
+    expect(sent).toEqual([WIRE, HOST]);
+    expect(onWireChanged).not.toHaveBeenCalled();
+  });
+
+  it("answers invalid, sending nothing, for a spec without a well-formed wire", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    configureClient({ fetchFn });
+    for (const wire of ["0123456789ABCDEF", "0123456789abcde", "", undefined]) {
+      const r = await clientRequest({ ...save, wire } as EndpointSpec, () => undefined);
+      expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it("calls onWireChanged once per new version, on reads and writes", async () => {
     const third = "00000000ffffffff";
     let wire = OTHER;
     const onWireChanged = vi.fn();
-    configureClient({ wireVersion: WIRE, fetchFn: (...a) => answering(wire)(...a), onWireChanged });
+    configureClient({ fetchFn: (...a) => answering(wire)(...a), onWireChanged });
     await clientRequest(read, () => undefined);
     await clientRequest(save, () => undefined);
     wire = third;
     await clientRequest(save, () => undefined);
     wire = OTHER;
     await clientRequest(read, () => undefined);
-    expect(onWireChanged.mock.calls).toEqual([[OTHER], [third]]);
+    expect(onWireChanged.mock.calls).toEqual([
+      [WIRE, OTHER],
+      [WIRE, third],
+    ]);
   });
 
   it("reports a throwing onWireChanged with console.error and keeps the result", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const boom = new Error("boom");
     configureClient({
-      wireVersion: WIRE,
       fetchFn: answering(OTHER),
       onWireChanged: () => {
         throw boom;
@@ -167,7 +199,6 @@ describe("clientRequest and a write's refusal under another version", () => {
   it("is http for a 409 wire_mismatch, refused before anything ran, and reports the version", async () => {
     const onWireChanged = vi.fn();
     configureClient({
-      wireVersion: WIRE,
       onWireChanged,
       fetchFn: refusing(409, envelope("wire_mismatch"), OTHER),
     });
@@ -180,7 +211,7 @@ describe("clientRequest and a write's refusal under another version", () => {
       noEffect: true,
       preLookup: true,
     });
-    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith(OTHER);
+    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith(WIRE, OTHER);
   });
 
   it.each([
@@ -189,7 +220,7 @@ describe("clientRequest and a write's refusal under another version", () => {
     ["a malformed version", 409, envelope("wire_mismatch"), "FEDCBA9876543210"],
     ["a body that is not an envelope", 409, "<html></html>", OTHER],
   ])("is unexpected for %s", async (_name, status, body, wire) => {
-    configureClient({ wireVersion: WIRE, fetchFn: refusing(status, body, wire) });
+    configureClient({ fetchFn: refusing(status, body, wire) });
     const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
     expect(r).toMatchObject(unexpected(status));
   });
@@ -218,7 +249,7 @@ describe("clientRequest reads a write's 409 under another version once", () => {
   ])("answers %s as unexpected, without throwing", async (_name, make) => {
     const res = make();
     const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
-    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
+    configureClient({ fetchFn: () => Promise.resolve(res) });
     const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
     expect(r).toMatchObject(unexpected(409));
     expect(cancel).not.toHaveBeenCalled();
@@ -227,7 +258,7 @@ describe("clientRequest reads a write's 409 under another version once", () => {
   it("answers a cut body as truncated, without throwing", async () => {
     const res = new Response(cut(), { status: 409, headers: head });
     const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
-    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
+    configureClient({ fetchFn: () => Promise.resolve(res) });
     const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
     expect(r).toMatchObject({ ok: false, failure: "truncated", status: 409 });
     expect(cancel).not.toHaveBeenCalled();
@@ -243,7 +274,6 @@ describe("clientRequest reads a write's 409 under another version once", () => {
       },
     });
     configureClient({
-      wireVersion: WIRE,
       // As a browser's fetch does, the abort errors the body being read.
       fetchFn: (_u, init) => {
         init?.signal?.addEventListener("abort", () => {
@@ -280,7 +310,6 @@ describe("clientRequest bounds an error body as it reads it", () => {
       },
     });
     configureClient({
-      wireVersion: WIRE,
       fetchFn: () => Promise.resolve(new Response(body, { status: 500, headers: head })),
     });
     const r = await clientRequest(save, () => undefined);
@@ -294,7 +323,7 @@ describe("clientRequest bounds an error body as it reads it", () => {
       status: 409,
       headers: { ...head, "Content-Length": String(OVER) },
     });
-    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
+    configureClient({ fetchFn: () => Promise.resolve(res) });
     const r = await clientRequest({ ...save, codes: ["conflict"] }, () => undefined);
     expect(r).toMatchObject({ ok: false, failure: "truncated", status: 409 });
   });
@@ -312,7 +341,6 @@ describe("clientRequest bounds an error body as it reads it", () => {
       request_id: "q",
     });
     configureClient({
-      wireVersion: WIRE,
       fetchFn: () => Promise.resolve(new Response(body, { status: 409, headers: head })),
     });
     const r = await clientRequest({ ...save, codes: ["conflict"] }, () => undefined);

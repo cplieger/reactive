@@ -26,6 +26,7 @@ const hitsOf = async (id: string) =>
 function spec(kind: string, id: string, method: "GET" | "POST" = "GET"): EndpointSpec {
   return {
     method,
+    wire: WIRE,
     path: `/__redirect/${kind}/${id}`,
     operation: "notes.read",
     route: `${method} /__redirect/${kind}/{id}`,
@@ -46,7 +47,7 @@ describe("clientRequest over the network", () => {
   ])("sends nothing to a path naming another origin as %s", async (_name, form) => {
     const { origin } = (await (await fetch("/__redirect/origin")).json()) as { origin: string };
     const id = crypto.randomUUID();
-    configureClient({ wireVersion: WIRE });
+    configureClient({});
     const r = await clientRequest(
       { ...spec("from", id, "POST"), path: `${form(origin)}/__redirect/from/${id}` },
       identity,
@@ -59,7 +60,7 @@ describe("clientRequest over the network", () => {
     "answers a sign-in proxy's 302 on a %s as unexpected, status 0, with no hit on its target",
     async (method) => {
       const id = crypto.randomUUID();
-      configureClient({ wireVersion: WIRE });
+      configureClient({});
       const r = await clientRequest(spec("found", id, method), identity);
       expect(r).toMatchObject({ ok: false, failure: "unexpected", status: 0 });
       expect(await hitsOf(id)).toMatchObject({ from: 1, to: 0 });
@@ -70,7 +71,7 @@ describe("clientRequest over the network", () => {
     "answers a connection closed after a %s reached the server as network, sent",
     async (method) => {
       const id = crypto.randomUUID();
-      configureClient({ wireVersion: WIRE });
+      configureClient({});
       const r = await clientRequest(spec("drop", id, method), identity);
       expect(r).toEqual({ ok: false, failure: "network", status: 0, sent: true });
       expect((await hitsOf(id)).from).toBeGreaterThanOrEqual(1);
@@ -79,14 +80,14 @@ describe("clientRequest over the network", () => {
 
   describe.each(["cut-sized", "cut-chunked"])("a body cut mid-way (%s)", (kind) => {
     it("is truncated with its status on a JSON row, with no data", async () => {
-      configureClient({ wireVersion: WIRE });
+      configureClient({});
       const r = await clientRequest(spec(kind, crypto.randomUUID()), identity);
       expect(r).toMatchObject({ ok: false, failure: "truncated", status: 200 });
       expect(r).not.toHaveProperty("data");
     });
 
     it("is truncated on a download, with no file", async () => {
-      configureClient({ wireVersion: WIRE });
+      configureClient({});
       const r = await clientRequest(
         {
           ...spec(kind, crypto.randomUUID()),
@@ -100,13 +101,13 @@ describe("clientRequest over the network", () => {
   });
 
   it("answers a sign-in page's HTML 200 on a JSON row as decode", async () => {
-    configureClient({ wireVersion: WIRE });
+    configureClient({});
     const r = await clientRequest(spec("page", crypto.randomUUID()), identity);
     expect(r).toMatchObject({ ok: false, failure: "decode", status: 200 });
   });
 
   it("answers a sign-in page's HTML 200 on a download row without text/html as decode", async () => {
-    configureClient({ wireVersion: WIRE });
+    configureClient({});
     const r = await clientRequest(
       {
         ...spec("page", crypto.randomUUID()),
