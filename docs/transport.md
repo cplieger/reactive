@@ -88,9 +88,9 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 | `cancelled`, `timeout`, `network` | No answer arrived. Your abort is `cancelled`, the time limit `timeout`, anything else `network` | `status` 0, `sent`: whether `fetch` was called |
 | `unexpected` | A redirect, or an answer without one well-formed `Wire-Version`, such as a proxy's login page. On a write, also an answer under another version, except a 409 `wire_mismatch` refusal, which is `http` with `noEffect` and `preLookup` | `status` (0 for a redirect), `headers`, `retryAfterMs` |
 | `decode` | An undeclared success status, a body off its declared shape or media type, invalid JSON, or a throw from `decode` | `status`, `headers` |
-| `http` | An error body whose code `codes` lists | `status`, `code`, `noEffect`, `preLookup`, `envelope`, `headers`, `retryAfterMs` |
+| `http` | An error body whose code `codes` lists | `status`, `code`, `noEffect`, `preLookup`, `envelope`, `headers`, `retryAfterMs`, and the envelope's `upstream` and `detail` when it has them |
 | `refused` | An error body whose code `codes` does not list, such as a newer server's | `status`, `code`, `envelope`, `headers`, `retryAfterMs` |
-| `truncated` | The body read failed after the headers arrived | `status`, `headers`, `retryAfterMs` |
+| `truncated` | The body read failed after the headers arrived, or an error body ran past httpwire's `MAX_ENVELOPE_BYTES` (65,536 bytes) | `status`, `headers`, `retryAfterMs` |
 
 An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits. A read answered under another version still succeeds, and `onWireChanged` hears that version once.
 
@@ -103,7 +103,7 @@ On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and 
 - A `none` answer must have an empty body, and gives `data: undefined` without calling `decode`.
 - A `json` answer needs the media type `application/json`, and a `bytes` answer one of its `types`. Types compare without case and without parameters, so `text/plain; charset=utf-8` matches `text/plain`. An empty `json` body is `decode`, and a zero-byte download is a success.
 - JSON is read as bytes and decoded as UTF-8, and a byte sequence that is not UTF-8 is `decode`. An object that names a member twice is refused, and so is a number that JavaScript cannot hold exactly, such as `9007199254740993`.
-- An error answer, 4xx or 5xx, is read as httpwire's error envelope. An HTML page, an empty body or JSON that is not an envelope makes it `unexpected`.
+- An error answer, 4xx or 5xx, is read as httpwire's error envelope, its bytes handed to httpwire's `decodeEnvelope`. The read stops at `MAX_ENVELOPE_BYTES`, and a longer body is `truncated`. An HTML page, an empty body or JSON that is not an envelope makes it `unexpected`, and so does a member named twice, a byte order mark or an integer that would round.
 
 ## Retry-After
 

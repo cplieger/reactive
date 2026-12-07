@@ -215,13 +215,21 @@ describe("clientRequest reads a write's 409 under another version once", () => {
         }),
     ],
     ["a malformed body", () => new Response('{"code":', { status: 409, headers: head })],
-    ["a cut body", () => new Response(cut(), { status: 409, headers: head })],
   ])("answers %s as unexpected, without throwing", async (_name, make) => {
     const res = make();
     const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
     configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
     const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
     expect(r).toMatchObject(unexpected(409));
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("answers a cut body as truncated, without throwing", async () => {
+    const res = new Response(cut(), { status: 409, headers: head });
+    const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
+    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
+    const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
+    expect(r).toMatchObject({ ok: false, failure: "truncated", status: 409 });
     expect(cancel).not.toHaveBeenCalled();
   });
 
@@ -254,10 +262,10 @@ describe("clientRequest reads a write's 409 under another version once", () => {
 
 describe("clientRequest bounds an error body as it reads it", () => {
   const head = { "Content-Type": "application/json", "Wire-Version": WIRE };
-  // Over the largest envelope httpwire's member bounds allow, escaped: 7,523,712 bytes.
-  const OVER = 7_523_713;
+  // httpwire's MAX_ENVELOPE_BYTES, 65,536, plus one.
+  const OVER = 65_537;
 
-  it("answers an error body over the budget as unexpected, stopping the read", async () => {
+  it("answers an error body over the budget as truncated, stopping the read", async () => {
     let pulled = 0;
     const chunk = new Uint8Array(1 << 16).fill(0x20);
     // Finite, so a read that ignores the budget ends rather than growing without bound.
@@ -276,7 +284,7 @@ describe("clientRequest bounds an error body as it reads it", () => {
       fetchFn: () => Promise.resolve(new Response(body, { status: 500, headers: head })),
     });
     const r = await clientRequest(save, () => undefined);
-    expect(r).toMatchObject(unexpected(500));
+    expect(r).toMatchObject({ ok: false, failure: "truncated", status: 500 });
     expect(pulled).toBeLessThan(OVER + 4 * chunk.byteLength);
   });
 
@@ -288,13 +296,18 @@ describe("clientRequest bounds an error body as it reads it", () => {
     });
     configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
     const r = await clientRequest({ ...save, codes: ["conflict"] }, () => undefined);
-    expect(r).toMatchObject(unexpected(409));
+    expect(r).toMatchObject({ ok: false, failure: "truncated", status: 409 });
   });
 
   it("still reads an envelope within the budget", async () => {
     const body = JSON.stringify({
       code: "conflict",
       message: "m".repeat(4096),
+      fields: Array.from({ length: 12 }, (_, i) => ({
+        path: `/f${String(i)}`,
+        code: "bad",
+        message: "x".repeat(4096),
+      })),
       remediation: "r",
       request_id: "q",
     });

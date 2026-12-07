@@ -90,5 +90,8 @@
       "firefox",
       "webkit"
     ]
+  },
+  "dependencies": {
+    "@cplieger/httpwire": "1.0.0-dev.20"
   }
 }

@@ -1,4 +1,4 @@
-import { decodeEnvelope, type ErrorEnvelope } from "@cplieger/httpwire";
+import { decodeEnvelope, MAX_ENVELOPE_BYTES, type ErrorEnvelope } from "@cplieger/httpwire";
 
 import { KEY } from "./key.js";
 import {
@@ -78,6 +78,10 @@ export type ClientResult<T, E extends string, S extends number = number> =
       readonly envelope: ErrorEnvelope;
       readonly headers: Headers;
       readonly retryAfterMs?: number;
+      /** The envelope's `upstream`: what another service said. Untrusted text. */
+      readonly upstream?: ErrorEnvelope["upstream"];
+      /** The envelope's `detail`, the code's typed detail. Untrusted. */
+      readonly detail?: ErrorEnvelope["detail"];
     }
   | {
       readonly ok: false;
@@ -546,11 +550,8 @@ export async function clientRequest<T, E extends string>(
     release();
     return p.conditional ? { ok: true, status: 304, notModified: true, headers } : decodeFailed;
   }
-  const readFailed = (e?: unknown): ClientResult<never, never> =>
-    abortedRead(winner) ??
-    (e instanceof RangeError
-      ? unexpected(status, headers)
-      : { ok: false, failure: "truncated", status, headers, ...retryAfter(headers) });
+  const readFailed = (): ClientResult<never, never> =>
+    abortedRead(winner) ?? truncated(status, headers);
   const type = mediaType(headers);
   if (status >= 400) {
     if (type !== "application/json") {
@@ -560,8 +561,8 @@ export async function clientRequest<T, E extends string>(
     let bytes: ArrayBuffer;
     try {
       bytes = await readEnvelope(answer);
-    } catch (e) {
-      return readFailed(e);
+    } catch {
+      return readFailed();
     }
     return refusal(cfg, p, status, headers, bytes);
   }
@@ -599,18 +600,7 @@ export async function clientRequest<T, E extends string>(
   }
 }
 
-/**
- * Rules 7 and 8: a 4xx or 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its
- * code, `refused` otherwise; any other body is `unexpected`. `onAuthLost` hears only these codes.
- */
-/**
- * The most bytes an error body may take: every member at the length httpwire's envelope bounds
- * allow (four 4 KiB strings, 100 fields of three, upstream and detail), each byte written as a
- * six-byte `\uXXXX` escape.
- */
-const MAX_ENVELOPE_BYTES = 6 * (4 * 4096 + 64 + 100 * 3 * 4096 + 4096 + 512 + 4096);
-
-/** An error body's bytes, refusing more than {@link MAX_ENVELOPE_BYTES} as they arrive. */
+/** An error body's bytes; past httpwire's {@link MAX_ENVELOPE_BYTES} the read fails as it arrives. */
 async function readEnvelope(answer: Response): Promise<ArrayBuffer> {
   return new Blob(await readChunks(answer, MAX_ENVELOPE_BYTES)).arrayBuffer();
 }
@@ -628,7 +618,7 @@ function abortedRead(
 /** The error envelope `bytes` hold, or `undefined`. */
 function envelopeOf(bytes: ArrayBuffer): ErrorEnvelope | undefined {
   try {
-    return decodeEnvelope(parseJson(bytes));
+    return decodeEnvelope(bytes);
   } catch {
     return undefined;
   }
@@ -645,15 +635,13 @@ async function wireMismatch<E extends string>(
   winner: () => AbortSource | undefined,
 ): Promise<ClientResult<never, E>> {
   // Read once; the body is consumed either way, so it is never cancelled after.
-  let envelope: ErrorEnvelope | undefined;
+  let bytes: ArrayBuffer;
   try {
-    envelope = envelopeOf(await readEnvelope(answer));
+    bytes = await readEnvelope(answer);
   } catch {
-    const aborted = abortedRead(winner);
-    if (aborted !== undefined) {
-      return aborted;
-    }
+    return abortedRead(winner) ?? truncated(status, headers);
   }
+  const envelope = envelopeOf(bytes);
   if (envelope?.code !== "wire_mismatch") {
     return unexpected(status, headers);
   }
@@ -668,9 +656,14 @@ async function wireMismatch<E extends string>(
     envelope,
     headers,
     ...retryAfter(headers, envelope.retry_after_ms),
+    ...liftedOf(envelope),
   };
 }
 
+/**
+ * Rules 7 and 8: a 4xx or 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its
+ * code, `refused` otherwise; any other body is `unexpected`. `onAuthLost` hears only these codes.
+ */
 function refusal<E extends string>(
   cfg: Realm,
   p: Prepared,
@@ -701,7 +694,18 @@ function refusal<E extends string>(
     envelope,
     headers,
     ...retry,
+    ...liftedOf(envelope),
   };
+}
+
+/** The envelope's `upstream` and `detail`, as an `http` result carries them. */
+function liftedOf(envelope: ErrorEnvelope): Pick<ErrorEnvelope, "upstream" | "detail"> {
+  const { upstream, detail } = envelope;
+  return { ...(upstream !== undefined && { upstream }), ...(detail !== undefined && { detail }) };
+}
+
+function truncated(status: number, headers: Headers): ClientResult<never, never> {
+  return { ok: false, failure: "truncated", status, headers, ...retryAfter(headers) };
 }
 
 function unexpected(status: number, headers: Headers): ClientResult<never, never> {

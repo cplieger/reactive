@@ -523,16 +523,13 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
           WIRE_VERSION.test(res.headers.get("Wire-Version") ?? "")
         ) {
           // Read once; the body is consumed either way, so it is never cancelled after.
-          let err: ApiErr | undefined;
+          let err: ApiErr;
           try {
             err = await parseErrorResponse(res, cfg.maxResponseBytes);
           } catch (e) {
-            const source = winner();
-            if (source !== undefined) {
-              return classifyThrown(e, source, true);
-            }
+            return classifyThrown(e, winner(), true);
           }
-          return err?.code === "wire_mismatch"
+          return err.code === "wire_mismatch"
             ? err
             : makeErr(
                 statusOf(res),

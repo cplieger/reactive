@@ -167,34 +167,37 @@ describe("requestRaw and an answer not from this API", () => {
     expect(onWireChanged).toHaveBeenCalledExactlyOnceWith(OTHER);
   });
 
-  it.each([
-    ["a malformed body", () => '{"code":'],
-    [
-      "a cut body",
-      () =>
-        new ReadableStream<Uint8Array>({
-          start(c) {
-            c.enqueue(new TextEncoder().encode('{"code":"wire_'));
-            c.error(new TypeError("cut"));
-          },
-        }),
-    ],
-  ])(
-    "fails a write's 409 under another version with %s as unexpected, reading it once",
-    async (_n, body) => {
-      const res = new Response(body(), {
-        status: 409,
-        headers: { "Content-Type": "application/json", "Wire-Version": OTHER },
-      });
-      const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
-      const r = await createFetch({
-        fetchFn: () => Promise.resolve(res),
-        wireVersion: WIRE,
-      }).requestRaw("POST", "/api/x", { ignoreBody: true });
-      expect(r).toMatchObject(unexpected(409));
-      expect(cancel).not.toHaveBeenCalled();
-    },
-  );
+  const at409 = (body: BodyInit) => {
+    const res = new Response(body, {
+      status: 409,
+      headers: { "Content-Type": "application/json", "Wire-Version": OTHER },
+    });
+    const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
+    const pending = createFetch({
+      fetchFn: () => Promise.resolve(res),
+      wireVersion: WIRE,
+    }).requestRaw("POST", "/api/x", { ignoreBody: true });
+    return { pending, cancel };
+  };
+
+  it("fails a write's 409 under another version with a malformed body as unexpected, reading it once", async () => {
+    const { pending, cancel } = at409('{"code":');
+    expect(await pending).toMatchObject(unexpected(409));
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("fails a write's 409 under another version with a cut body as an unread answer, reading it once", async () => {
+    const { pending, cancel } = at409(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"code":"wire_'));
+          c.error(new TypeError("cut"));
+        },
+      }),
+    );
+    expect(await pending).toMatchObject({ ok: false, status: 0, code: "network", sent: true });
+    expect(cancel).not.toHaveBeenCalled();
+  });
 
   it("fails a write's other 409 under another version", async () => {
     const r = await answer("POST", { status: 409, body: '{"code":"conflict"}', wire: OTHER });
