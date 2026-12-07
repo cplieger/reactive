@@ -194,3 +194,115 @@ describe("clientRequest and a write's refusal under another version", () => {
     expect(r).toMatchObject(unexpected(status));
   });
 });
+
+describe("clientRequest reads a write's 409 under another version once", () => {
+  const head = { "Content-Type": "application/json", "Wire-Version": OTHER };
+  const cut = () =>
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('{"code":"wire_'));
+        c.error(new TypeError("cut"));
+      },
+    });
+
+  it.each([
+    [
+      "another code",
+      () =>
+        new Response('{"code":"conflict","message":"m","remediation":"r","request_id":"q"}', {
+          status: 409,
+          headers: head,
+        }),
+    ],
+    ["a malformed body", () => new Response('{"code":', { status: 409, headers: head })],
+    ["a cut body", () => new Response(cut(), { status: 409, headers: head })],
+  ])("answers %s as unexpected, without throwing", async (_name, make) => {
+    const res = make();
+    const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
+    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
+    const r = await clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined);
+    expect(r).toMatchObject(unexpected(409));
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("answers a body aborted mid-read as cancelled, sent", async () => {
+    const ac = new AbortController();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        stream = c;
+        c.enqueue(new TextEncoder().encode('{"code":'));
+      },
+    });
+    configureClient({
+      wireVersion: WIRE,
+      // As a browser's fetch does, the abort errors the body being read.
+      fetchFn: (_u, init) => {
+        init?.signal?.addEventListener("abort", () => {
+          stream.error(new DOMException("aborted", "AbortError"));
+        });
+        return Promise.resolve(new Response(body, { status: 409, headers: head }));
+      },
+    });
+    const pending = clientRequest({ ...save, codes: ["wire_mismatch"] }, () => undefined, {
+      signal: ac.signal,
+    });
+    setTimeout(() => ac.abort(), 20);
+    await expect(pending).resolves.toMatchObject({ ok: false, failure: "cancelled", sent: true });
+  });
+});
+
+describe("clientRequest bounds an error body as it reads it", () => {
+  const head = { "Content-Type": "application/json", "Wire-Version": WIRE };
+  // Over the largest envelope httpwire's member bounds allow, escaped: 7,523,712 bytes.
+  const OVER = 7_523_713;
+
+  it("answers an error body over the budget as unexpected, stopping the read", async () => {
+    let pulled = 0;
+    const chunk = new Uint8Array(1 << 16).fill(0x20);
+    // Finite, so a read that ignores the budget ends rather than growing without bound.
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (pulled > OVER + 16 * chunk.byteLength) {
+          c.close();
+          return;
+        }
+        pulled += chunk.byteLength;
+        c.enqueue(chunk);
+      },
+    });
+    configureClient({
+      wireVersion: WIRE,
+      fetchFn: () => Promise.resolve(new Response(body, { status: 500, headers: head })),
+    });
+    const r = await clientRequest(save, () => undefined);
+    expect(r).toMatchObject(unexpected(500));
+    expect(pulled).toBeLessThan(OVER + 4 * chunk.byteLength);
+  });
+
+  it("refuses a declared length over the budget before reading", async () => {
+    const envelope = '{"code":"conflict","message":"m","remediation":"r","request_id":"q"}';
+    const res = new Response(envelope, {
+      status: 409,
+      headers: { ...head, "Content-Length": String(OVER) },
+    });
+    configureClient({ wireVersion: WIRE, fetchFn: () => Promise.resolve(res) });
+    const r = await clientRequest({ ...save, codes: ["conflict"] }, () => undefined);
+    expect(r).toMatchObject(unexpected(409));
+  });
+
+  it("still reads an envelope within the budget", async () => {
+    const body = JSON.stringify({
+      code: "conflict",
+      message: "m".repeat(4096),
+      remediation: "r",
+      request_id: "q",
+    });
+    configureClient({
+      wireVersion: WIRE,
+      fetchFn: () => Promise.resolve(new Response(body, { status: 409, headers: head })),
+    });
+    const r = await clientRequest({ ...save, codes: ["conflict"] }, () => undefined);
+    expect(r).toMatchObject({ ok: false, failure: "http", code: "conflict" });
+  });
+});

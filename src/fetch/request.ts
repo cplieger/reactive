@@ -285,15 +285,17 @@ export function releaseQuietly(cancel: () => Promise<void> | undefined): void {
  *  over the cap is rejected up front and the streamed body is aborted the
  *  moment it exceeds the cap, so an untrusted upstream cannot force unbounded
  *  buffering. A null body reads as empty whatever its declared length, since
- *  a HEAD response advertises the GET's length with no body (RFC 9110 §9.3.2). */
-async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayBuffer>[]> {
+ *  a HEAD response advertises the GET's length with no body (RFC 9110 §9.3.2).
+ *  Over the cap it throws a `RangeError`. @internal */
+export async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayBuffer>[]> {
   const body = res.body;
   if (body === null) {
     return [];
   }
   const contentLength = res.headers.get("content-length");
   if (contentLength !== null && Number(contentLength) > max) {
-    throw new Error(`response exceeds ${max} bytes`);
+    releaseQuietly(() => body.cancel());
+    throw new RangeError(`response exceeds ${max} bytes`);
   }
   const reader = body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -306,7 +308,7 @@ async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayB
     total += result.value.byteLength;
     if (total > max) {
       releaseQuietly(() => reader.cancel());
-      throw new Error(`response exceeds ${max} bytes`);
+      throw new RangeError(`response exceeds ${max} bytes`);
     }
     chunks.push(result.value);
   }
@@ -520,10 +522,25 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
           statusOf(res) === 409 &&
           WIRE_VERSION.test(res.headers.get("Wire-Version") ?? "")
         ) {
-          const err = await parseErrorResponse(res, cfg.maxResponseBytes);
-          if (err.code === "wire_mismatch") {
-            return err;
+          // Read once; the body is consumed either way, so it is never cancelled after.
+          let err: ApiErr | undefined;
+          try {
+            err = await parseErrorResponse(res, cfg.maxResponseBytes);
+          } catch (e) {
+            const source = winner();
+            if (source !== undefined) {
+              return classifyThrown(e, source, true);
+            }
           }
+          return err?.code === "wire_mismatch"
+            ? err
+            : makeErr(
+                statusOf(res),
+                "answer not from this API",
+                "unexpected",
+                undefined,
+                res.headers,
+              );
         }
         releaseQuietly(() => res.body?.cancel());
         return makeErr(

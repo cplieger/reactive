@@ -5,11 +5,12 @@ import {
   callHook,
   fromApi,
   isStoppedRedirect,
+  readChunks,
   releaseQuietly,
   sfString,
   WIRE_VERSION,
 } from "./request.js";
-import { API_TIMEOUT_MS, requestSignal } from "./timeout.js";
+import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
 
 /** What a declared success status's body is. A `types` entry carries no parameters. */
 export type AnswerShape =
@@ -535,7 +536,7 @@ export async function clientRequest<T, E extends string>(
       WIRE_VERSION.test(headers.get("Wire-Version") ?? "") &&
       mediaType(headers) === "application/json"
     ) {
-      return wireMismatch(answer, status, headers);
+      return wireMismatch(answer, status, headers, winner);
     }
     release();
     return unexpected(status, headers);
@@ -545,13 +546,11 @@ export async function clientRequest<T, E extends string>(
     release();
     return p.conditional ? { ok: true, status: 304, notModified: true, headers } : decodeFailed;
   }
-  const readFailed = (): ClientResult<never, never> => {
-    const source = winner();
-    if (source !== undefined) {
-      return noAnswer(source === "caller" ? "cancelled" : "timeout", true);
-    }
-    return { ok: false, failure: "truncated", status, headers, ...retryAfter(headers) };
-  };
+  const readFailed = (e?: unknown): ClientResult<never, never> =>
+    abortedRead(winner) ??
+    (e instanceof RangeError
+      ? unexpected(status, headers)
+      : { ok: false, failure: "truncated", status, headers, ...retryAfter(headers) });
   const type = mediaType(headers);
   if (status >= 400) {
     if (type !== "application/json") {
@@ -560,9 +559,9 @@ export async function clientRequest<T, E extends string>(
     }
     let bytes: ArrayBuffer;
     try {
-      bytes = await answer.arrayBuffer();
-    } catch {
-      return readFailed();
+      bytes = await readEnvelope(answer);
+    } catch (e) {
+      return readFailed(e);
     }
     return refusal(cfg, p, status, headers, bytes);
   }
@@ -604,6 +603,28 @@ export async function clientRequest<T, E extends string>(
  * Rules 7 and 8: a 4xx or 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its
  * code, `refused` otherwise; any other body is `unexpected`. `onAuthLost` hears only these codes.
  */
+/**
+ * The most bytes an error body may take: every member at the length httpwire's envelope bounds
+ * allow (four 4 KiB strings, 100 fields of three, upstream and detail), each byte written as a
+ * six-byte `\uXXXX` escape.
+ */
+const MAX_ENVELOPE_BYTES = 6 * (4 * 4096 + 64 + 100 * 3 * 4096 + 4096 + 512 + 4096);
+
+/** An error body's bytes, refusing more than {@link MAX_ENVELOPE_BYTES} as they arrive. */
+async function readEnvelope(answer: Response): Promise<ArrayBuffer> {
+  return new Blob(await readChunks(answer, MAX_ENVELOPE_BYTES)).arrayBuffer();
+}
+
+/** `cancelled` or `timeout` when an abort source ended a body read, else `undefined`. */
+function abortedRead(
+  winner: () => AbortSource | undefined,
+): ClientResult<never, never> | undefined {
+  const source = winner();
+  return source === undefined
+    ? undefined
+    : noAnswer(source === "caller" ? "cancelled" : "timeout", true);
+}
+
 /** The error envelope `bytes` hold, or `undefined`. */
 function envelopeOf(bytes: ArrayBuffer): ErrorEnvelope | undefined {
   try {
@@ -621,12 +642,17 @@ async function wireMismatch<E extends string>(
   answer: Response,
   status: number,
   headers: Headers,
+  winner: () => AbortSource | undefined,
 ): Promise<ClientResult<never, E>> {
+  // Read once; the body is consumed either way, so it is never cancelled after.
   let envelope: ErrorEnvelope | undefined;
   try {
-    envelope = envelopeOf(await answer.arrayBuffer());
+    envelope = envelopeOf(await readEnvelope(answer));
   } catch {
-    envelope = undefined;
+    const aborted = abortedRead(winner);
+    if (aborted !== undefined) {
+      return aborted;
+    }
   }
   if (envelope?.code !== "wire_mismatch") {
     return unexpected(status, headers);
