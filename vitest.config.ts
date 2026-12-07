@@ -206,6 +206,43 @@ function redirectFixture(): Plugin {
   };
 }
 
+// A link the router follows in a frame is a real request: /__referer/to/<id> records the
+// search and Referer header it was sent with, and /__referer/hits/<id> lists them, then
+// forgets the id.
+function refererFixture(): Plugin {
+  const seen = new Map<string, { search: string; referer: string | null }[]>();
+  return {
+    name: "reactive-referer-fixture",
+    configureServer(server) {
+      server.middlewares.use("/__referer", (req, res) => {
+        const url = new URL(req.url ?? "", "http://fixture");
+        const [, kind = "", id = ""] = url.pathname.split("/");
+        res.setHeader("Cache-Control", "no-store");
+        if (!ID.test(id) || (kind !== "to" && kind !== "hits")) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        if (kind === "hits") {
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify(seen.get(id) ?? []));
+          seen.delete(id);
+          return;
+        }
+        const oldest = seen.keys().next();
+        if (seen.size >= MAX_IDS && !oldest.done) {
+          seen.delete(oldest.value);
+        }
+        seen.set(id, [
+          ...(seen.get(id) ?? []).slice(0, MAX_SENT - 1),
+          { search: url.search, referer: req.headers.referer ?? null },
+        ]);
+        res.end();
+      });
+    },
+  };
+}
+
 const EXCLUDE = ["**/node_modules/**", "**/.stryker-tmp/**"];
 
 const strict = {
@@ -270,6 +307,7 @@ export default defineConfig({
         },
       },
       {
+        plugins: [refererFixture()],
         test: {
           ...strict,
           name: "router",

@@ -19,10 +19,12 @@ const address = () => location.pathname + location.search + location.hash;
 /** A question the test answers. */
 class Asker {
   readonly asked: string[] = [];
+  readonly signals: (AbortSignal | undefined)[] = [];
   #answers: ((yes: boolean) => void)[] = [];
 
-  readonly ask = (to?: URL): Promise<boolean> => {
+  readonly ask = (to?: URL, signal?: AbortSignal): Promise<boolean> => {
     this.asked.push(to === undefined ? "" : to.pathname + to.search + to.hash);
+    this.signals.push(signal);
     return new Promise((resolve) => this.#answers.push(resolve));
   };
 
@@ -117,7 +119,10 @@ function uiLinkGuard(leavePage: () => Promise<boolean>): void {
 const testPage = location.href;
 let lifetime: AbortController;
 
-function start(at: string, confirmLeave?: (to?: URL) => Promise<boolean>): Router<GrelotRoute> {
+function start(
+  at: string,
+  confirmLeave?: (to?: URL, signal?: AbortSignal) => Promise<boolean>,
+): Router<GrelotRoute> {
   history.pushState(null, "", at);
   return startRouter({ routes: grelot, signal: lifetime.signal, confirmLeave });
 }
@@ -457,6 +462,56 @@ describe("guard on a link the router does not take", () => {
     caught.stop();
   });
 
+  it("follows an image map's link with the link's referrer policy, so no-referrer sends none", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    await new Promise((resolve) => {
+      frame.addEventListener("load", resolve, { once: true });
+      frame.src = "/__nothing";
+    });
+    const win = frame.contentWindow as (Window & typeof globalThis & { started?: true }) | null;
+    if (win === null) {
+      throw new Error("the frame has no window");
+    }
+    const doc = win.document;
+    const script = doc.createElement("script");
+    script.type = "module";
+    script.textContent = `
+      const { startRouter } = await import(${JSON.stringify(new URL("./index.ts", import.meta.url).href)});
+      const { grelot } = await import(${JSON.stringify(new URL("./test-helpers/fixtures.ts", import.meta.url).href)});
+      startRouter({ routes: grelot, signal: new AbortController().signal, confirmLeave: async () => true });
+      window.started = true;`;
+    doc.head.append(script);
+    await vi.waitFor(() => expect(win.started).toBe(true));
+    const id = crypto.randomUUID();
+    const a = doc.createElement("a");
+    a.href = `/__referer/to/${id}`;
+    a.referrerPolicy = "no-referrer";
+    const img = doc.createElement("img");
+    img.isMap = true;
+    img.style.cssText = "display: block; width: 40px; height: 40px";
+    a.append(img);
+    doc.body.append(a);
+    const box = img.getBoundingClientRect();
+
+    const followed = new Promise((resolve) =>
+      frame.addEventListener("load", resolve, { once: true }),
+    );
+    img.dispatchEvent(
+      new win.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: box.left + 3.2,
+        clientY: box.top + 4.2,
+      }),
+    );
+    await followed;
+
+    const hits: unknown = await (await fetch(`/__referer/hits/${id}`)).json();
+    expect(hits).toEqual([{ search: "?3,4", referer: null }]);
+  });
+
   it.each(leaving)("leaves a link to %s to the browser when nothing is left to ask", (_, href) => {
     const router = start("/messages/1");
     const screen = new AbortController();
@@ -606,7 +661,7 @@ describe("guard on Back and Forward", () => {
     expect(leave.asked).toHaveLength(3);
   });
 
-  it("asks once while a question waits, then restores from wherever the reader went", async () => {
+  it("abandons a waiting question for the entry the reader went on to, then restores from there", async () => {
     const leave = new Asker();
     const router = start("/messages/1", leave.ask);
     for (const n of [2, 3]) {
@@ -618,7 +673,11 @@ describe("guard on Back and Forward", () => {
 
     await travel(-1);
     await travel(-1);
-    expect(leave.asked.slice(2)).toEqual(["/messages/2"]);
+    expect(leave.asked.slice(2)).toEqual(["/messages/2", "/messages/1"]);
+    expect(leave.signals.slice(2).map((s) => s?.aborted)).toEqual([true, false]);
+    leave.answer(true);
+    await settle();
+    expect(router.current.value.route).toEqual(messages(3));
     const restored = popped();
     leave.answer(false);
     await restored;
@@ -628,7 +687,7 @@ describe("guard on Back and Forward", () => {
     expect(last()).toBe(true);
   });
 
-  it("asks again about where the reader went while a question waited, and commits there on a yes", async () => {
+  it("asks at once about where the reader went while a question waited, and commits there on a yes", async () => {
     const leave = new Asker();
     const router = start("/messages/1", leave.ask);
     const first = markEntry();
@@ -640,9 +699,9 @@ describe("guard on Back and Forward", () => {
 
     await travel(-1);
     await travel(-1);
-    leave.answer(true);
-    await settle();
     expect(leave.asked.slice(2)).toEqual(["/messages/2", "/messages/1"]);
+    leave.answer(false);
+    await settle();
     expect(router.current.value.route).toEqual(messages(3));
     leave.answer(true);
     await settle();
@@ -651,6 +710,29 @@ describe("guard on Back and Forward", () => {
     expect(first()).toBe(true);
     expect(router.current.value.route).toEqual(messages(1));
     expect(router.current.value.cause).toBe("pop");
+  });
+
+  it("dismisses the question when the reader returns to the shown entry, discarding nothing", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const going = router.go(messages(2));
+    leave.answer(true);
+    await going;
+    const shown = markEntry();
+
+    await travel(-1);
+    await travel(1);
+    expect(leave.asked.slice(1)).toEqual(["/messages/1"]);
+    expect(leave.signals[1]?.aborted).toBe(true);
+    leave.answer(true);
+    await settle();
+
+    expect(address()).toBe("/messages/2");
+    expect(shown()).toBe(true);
+    expect(router.current.value.route).toEqual(messages(2));
+    const again = router.go(messages(3));
+    leave.answer(true);
+    await expect(again).resolves.toBe(true);
   });
 
   it("restores from where the reader went when the second question is refused", async () => {
@@ -1014,6 +1096,206 @@ describe("with ui's link guard", () => {
     expect(questions).toBe(3);
     expect(address()).toBe("/messages/2");
     expect(router.current.value.route).toEqual(messages(2));
+  });
+});
+
+describe("one router per document", () => {
+  const root = document.documentElement;
+
+  it("refuses a second start while one runs, and leaves the first and its mark alone", async () => {
+    const router = start("/messages/1", () => Promise.resolve(true));
+    const second = new AbortController();
+    try {
+      expect(() => startRouter({ routes: grelot, signal: second.signal })).toThrow(
+        /abort the first router's signal/,
+      );
+    } finally {
+      second.abort();
+    }
+
+    expect(root.hasAttribute("data-router-links")).toBe(true);
+    await expect(router.go(messages(2))).resolves.toBe(true);
+    expect(address()).toBe("/messages/2");
+  });
+
+  it("starts again once the first router is stopped", async () => {
+    start("/messages/1", () => Promise.resolve(true));
+    lifetime.abort();
+
+    lifetime = new AbortController();
+    const router = start("/messages/1", () => Promise.resolve(true));
+
+    expect(root.hasAttribute("data-router-links")).toBe(true);
+    await expect(router.go(messages(3))).resolves.toBe(true);
+    expect(address()).toBe("/messages/3");
+  });
+
+  it("refuses a router started from the navigation its first address write makes", () => {
+    history.pushState(null, "", "/messages/1?unknown=1");
+    const second = new AbortController();
+    let thrown: unknown;
+    navigation.addEventListener(
+      "navigate",
+      () => {
+        try {
+          startRouter({ routes: grelot, signal: second.signal });
+        } catch (error) {
+          thrown = error;
+        }
+      },
+      { once: true, signal: lifetime.signal },
+    );
+    try {
+      startRouter({ routes: grelot, signal: lifetime.signal });
+      expect(address()).toBe("/messages/1");
+      expect(thrown).toBeInstanceOf(Error);
+    } finally {
+      second.abort();
+    }
+  });
+
+  it("gives the document back when its first address write throws", () => {
+    history.pushState(null, "", "/messages/1?unknown=1");
+    const failure = new Error("refused");
+    const write = vi.spyOn(history, "replaceState").mockImplementation(() => {
+      throw failure;
+    });
+    expect(() => startRouter({ routes: grelot, signal: lifetime.signal })).toThrow(failure);
+    write.mockRestore();
+
+    const next = new AbortController();
+    try {
+      expect(() => startRouter({ routes: grelot, signal: next.signal })).not.toThrow();
+    } finally {
+      next.abort();
+    }
+  });
+
+  it("refuses a second start from another copy of the router module", async () => {
+    const specifier = "./router.ts?copy";
+    const copy = (await import(/* @vite-ignore */ specifier)) as {
+      readonly startRouter: typeof startRouter;
+    };
+    start("/messages/1");
+    const second = new AbortController();
+    try {
+      expect(() => copy.startRouter({ routes: grelot, signal: second.signal })).toThrow(
+        /abort the first router's signal/,
+      );
+    } finally {
+      second.abort();
+    }
+  });
+
+  it("leaves a links mark the page replaced while it ran", () => {
+    start("/messages/1", () => Promise.resolve(true));
+    root.setAttribute("data-router-links", "");
+    try {
+      lifetime.abort();
+
+      expect(root.getAttribute("data-router-links")).toBe("");
+    } finally {
+      root.removeAttribute("data-router-links");
+    }
+  });
+
+  it("leaves a links mark it did not write when it stops", () => {
+    root.setAttribute("data-router-links", "");
+    try {
+      start("/messages/1", () => Promise.resolve(true));
+      lifetime.abort();
+
+      expect(root.hasAttribute("data-router-links")).toBe(true);
+    } finally {
+      root.removeAttribute("data-router-links");
+    }
+  });
+});
+
+describe("the move's signal", () => {
+  it("aborts the signal confirmLeave gets when the router stops during its question", async () => {
+    let asked: AbortSignal | undefined;
+    const router = start("/messages/1", (_to, signal) => {
+      asked = signal;
+      return new Promise<boolean>(() => undefined);
+    });
+
+    const moved = router.go(messages(2));
+    await settle();
+    expect(asked?.aborted).toBe(false);
+
+    lifetime.abort();
+    expect(asked?.aborted).toBe(true);
+    await expect(moved).resolves.toBe(false);
+    expect(address()).toBe("/messages/1");
+  });
+
+  it("aborts it when a newer move abandons the question", async () => {
+    const asked: (AbortSignal | undefined)[] = [];
+    const router = start("/messages/1", (_to, signal) => {
+      asked.push(signal);
+      return new Promise<boolean>(() => undefined);
+    });
+
+    const first = router.go(messages(2));
+    await settle();
+    void router.go(messages(3));
+    await settle();
+
+    expect(asked.map((s) => s?.aborted)).toEqual([true, false]);
+    await expect(first).resolves.toBe(false);
+  });
+
+  it("keeps a decided move's signal unaborted, for a route and for another origin's link", async () => {
+    const asked: (AbortSignal | undefined)[] = [];
+    const router = start("/messages/1", (_to, signal) => {
+      asked.push(signal);
+      return Promise.resolve(true);
+    });
+
+    await expect(router.go(messages(2))).resolves.toBe(true);
+    const caught = catchLoads();
+    click(link("https://example.com/elsewhere"));
+    await vi.waitFor(() => expect(caught.loads).toEqual(["push /elsewhere"]));
+    caught.stop();
+
+    expect(asked.map((s) => s?.aborted)).toEqual([false, false]);
+  });
+
+  it("keeps as newest a move that confirmLeave starts when its question is abandoned", async () => {
+    const asked: (AbortSignal | undefined)[] = [];
+    const router = start("/messages/1", (_to, signal) => {
+      if (asked.length === 0) {
+        signal?.addEventListener("abort", () => void router.go(messages(3)), { once: true });
+      }
+      asked.push(signal);
+      return new Promise<boolean>(() => undefined);
+    });
+
+    void router.go(messages(2));
+    await settle();
+    const newer = router.go(messages(4));
+    await settle();
+
+    expect(asked).toHaveLength(2);
+    await expect(newer).resolves.toBe(false);
+    lifetime.abort();
+    expect(asked.map((s) => s?.aborted)).toEqual([true, true]);
+  });
+});
+
+describe("a move made stale before its write", () => {
+  it("writes nothing when the question its fragment move abandons stops the router", async () => {
+    const router = start("/messages/1", (_to, signal) => {
+      signal?.addEventListener("abort", () => lifetime.abort(), { once: true });
+      return new Promise<boolean>(() => undefined);
+    });
+    const asked = router.go(messages(2));
+    await settle();
+
+    await expect(router.go(messages(1), { hash: "a" })).resolves.toBe(false);
+    await expect(asked).resolves.toBe(false);
+    expect(address()).toBe("/messages/1");
   });
 });
 

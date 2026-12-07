@@ -60,6 +60,24 @@ function click(target: Element, init: MouseEventInit = {}): Clicked {
   return { taken: seen === true, reached: seen !== null };
 }
 
+/**
+ * Runs run as on a top-level page, whose parent is itself. The tests run in a
+ * frame, and window.parent is replaceable where window.top is not.
+ */
+function atTop<T>(run: () => T): T {
+  const parent = Object.getOwnPropertyDescriptor(window, "parent");
+  Object.defineProperty(window, "parent", { configurable: true, get: () => window });
+  try {
+    return run();
+  } finally {
+    if (parent === undefined) {
+      Reflect.deleteProperty(window, "parent");
+    } else {
+      Object.defineProperty(window, "parent", parent);
+    }
+  }
+}
+
 function hashchanged(): Promise<void> {
   return new Promise((resolve) => {
     window.addEventListener("hashchange", () => resolve(), { once: true });
@@ -146,6 +164,103 @@ describe("link capture", () => {
       expect(click(link("/messages/5", { target: "_self" })).taken).toBe(true);
     } finally {
       base.remove();
+    }
+  });
+
+  it.each(["_top", "_TOP", "_parent"])(
+    "takes a link the base element targets at %s on a top-level page",
+    (target) => {
+      start("/messages");
+      const base = document.createElement("base");
+      base.target = target;
+      document.head.append(base);
+      try {
+        expect(atTop(() => click(link("/messages/5")).taken)).toBe(true);
+        expect(address()).toBe("/messages/5");
+      } finally {
+        base.remove();
+      }
+    },
+  );
+
+  it("leaves a link the base element targets at _top to the browser inside a frame", () => {
+    start("/messages");
+    const base = document.createElement("base");
+    base.target = "_top";
+    document.head.append(base);
+    try {
+      expect(click(link("/messages/5")).taken).toBe(false);
+    } finally {
+      base.remove();
+    }
+  });
+
+  it("leaves a link whose own target overrides the base element's _top", () => {
+    start("/messages");
+    const base = document.createElement("base");
+    base.target = "_top";
+    document.head.append(base);
+    try {
+      expect(atTop(() => click(link("/messages/5", { target: "_blank" })).taken)).toBe(false);
+      expect(address()).toBe("/messages");
+    } finally {
+      base.remove();
+    }
+  });
+
+  it("takes a link targeting this window by its name, matched case for case", () => {
+    start("/messages");
+    expect(window.name).not.toBe("");
+
+    expect(click(link("/messages/5", { target: window.name.toUpperCase() })).taken).toBe(false);
+    expect(click(link("/messages/5", { target: window.name })).taken).toBe(true);
+    expect(address()).toBe("/messages/5");
+  });
+
+  it("leaves to the browser an empty target engines read differently under the base element's _blank", () => {
+    start("/messages");
+    const base = document.createElement("base");
+    base.target = "_blank";
+    document.head.append(base);
+    try {
+      expect(click(link("/messages/5", { target: "" })).taken).toBe(false);
+      expect(address()).toBe("/messages");
+    } finally {
+      base.remove();
+    }
+  });
+
+  it.each(["new", "replace"])("leaves to the browser an SVG link with xlink:show=%s", (show) => {
+    start("/messages");
+    const holder = document.createElement("div");
+    holder.innerHTML =
+      '<svg viewBox="0 0 1 1"><a href="/messages/10"><rect width="1" height="1"></rect></a></svg>';
+    holder.querySelector("a")?.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:show", show);
+    document.body.append(holder);
+
+    expect(click(holder.querySelector("rect") ?? holder).taken).toBe(false);
+    expect(address()).toBe("/messages");
+  });
+
+  it.each(["noopener", "NoReferrer"])(
+    "leaves to the browser a link naming this window with rel=%s",
+    (rel) => {
+      start("/messages");
+
+      expect(click(link("/messages/5", { target: window.name, rel })).taken).toBe(false);
+      expect(address()).toBe("/messages");
+    },
+  );
+
+  it("reads a target with a newline and a < as _blank, as HTML does", () => {
+    start("/messages");
+    const name = window.name;
+    window.name = "a\n<b";
+    try {
+      expect(click(link("/messages/5", { target: "a\n<b" })).taken).toBe(false);
+      expect(address()).toBe("/messages");
+    } finally {
+      window.name = name;
     }
   });
 
