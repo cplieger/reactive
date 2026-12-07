@@ -24,10 +24,12 @@ const address = () => location.pathname + location.search + location.hash;
 /** A question the test answers. */
 class Asker {
   readonly asked: string[] = [];
+  readonly signals: (AbortSignal | undefined)[] = [];
   #answers: ((yes: boolean) => void)[] = [];
 
-  readonly ask = (to?: URL): Promise<boolean> => {
+  readonly ask = (to?: URL, signal?: AbortSignal): Promise<boolean> => {
     this.asked.push(to === undefined ? "" : to.pathname + to.search);
+    this.signals.push(signal);
     return new Promise((resolve) => this.#answers.push(resolve));
   };
 
@@ -64,15 +66,19 @@ async function closeByReader(dialog: HTMLDialogElement): Promise<void> {
 
 /**
  * A stand-in for ui's dialog guard: in the document's capture phase it holds
- * a cancel and closes the dialog once leavePage says yes, unless the dialog is
- * a route's.
+ * a cancel and closes the dialog once leavePage says yes, unless a running
+ * router marks the document and the dialog as its route's.
  */
 function uiDialogGuard(leavePage: () => Promise<boolean>): void {
   document.addEventListener(
     "cancel",
     (e) => {
       const d = e.target;
-      if (!(d instanceof HTMLDialogElement) || d.hasAttribute("data-router-dialog")) {
+      if (
+        !(d instanceof HTMLDialogElement) ||
+        (d.hasAttribute("data-router-dialog") &&
+          document.documentElement.hasAttribute("data-router-links"))
+      ) {
         return;
       }
       e.preventDefault();
@@ -90,13 +96,24 @@ const testPage = location.href;
 let lifetime: AbortController;
 let dialog: HTMLDialogElement;
 
-function start(at: string, confirmLeave?: (to?: URL) => Promise<boolean>): Router<GrelotRoute> {
+function start(
+  at: string,
+  confirmLeave?: (to?: URL, signal?: AbortSignal) => Promise<boolean>,
+): Router<GrelotRoute> {
   history.pushState(null, "", at);
   return startRouter({ routes: grelot, signal: lifetime.signal, confirmLeave });
 }
 
 function bind(router: Router<GrelotRoute>, life: AbortSignal = lifetime.signal): void {
   router.bindDialog(dialog, { open: opens, close: closes }, life);
+}
+
+/** A field in the dialog the reader has typed into. */
+function draft(): HTMLInputElement {
+  const input = document.createElement("input");
+  input.value = "edited";
+  dialog.append(input);
+  return input;
 }
 
 beforeEach(() => {
@@ -303,18 +320,20 @@ describe("bindDialog", () => {
     expect(dialog.open).toBe(true);
   });
 
-  it("ignores a close event that arrives once the dialog is open again", async () => {
+  it("unmarks the dialog as it closes, and follows that close without claiming an opening the page made since", async () => {
     const router = start("/statistics?problems=refused");
     bind(router);
 
     dialog.close();
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
     dialog.showModal();
     await settle();
     await settle();
 
-    expect(address()).toBe("/statistics?problems=refused");
-    expect(router.current.value.route).toEqual(statistics("refused"));
+    expect(address()).toBe("/statistics");
+    expect(router.current.value.route).toEqual(statistics(null));
     expect(dialog.open).toBe(true);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
   });
 
   it("stops following the route once its lifetime aborts", async () => {
@@ -407,16 +426,25 @@ describe("bindDialog and the reader's close request", () => {
 
   it("leaves open and unmarked a dialog already open when bound to a route that does not open it", async () => {
     const leave = new Asker();
+    let asked = 0;
+    uiDialogGuard(() => {
+      asked += 1;
+      return Promise.resolve(false);
+    });
     const router = start("/statistics", leave.ask);
+    const input = draft();
     dialog.showModal();
 
     bind(router);
     expect(dialog.open).toBe(true);
     expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
 
-    await closeByReader(dialog);
+    await userEvent.keyboard("{Escape}");
     await settle();
+    expect(asked).toBe(1);
     expect(leave.asked).toEqual([]);
+    expect(dialog.open).toBe(true);
+    expect(input.value).toBe("edited");
     expect(address()).toBe("/statistics");
   });
 
@@ -544,6 +572,63 @@ describe("bindDialog and the reader's close request", () => {
     expect(dialog.open).toBe(true);
   });
 
+  it("asks with the dialog open about a close nothing could hold, and keeps it and its draft on a refusal", async () => {
+    let open: boolean | undefined;
+    const router = start("/statistics?problems=push", () => {
+      open = dialog.open;
+      return Promise.resolve(false);
+    });
+    const input = draft();
+    bind(router);
+
+    await closeByReader(dialog);
+    await settle();
+
+    expect(open).toBe(true);
+    expect(dialog.open).toBe(true);
+    expect(input.value).toBe("edited");
+    expect(address()).toBe("/statistics?problems=push");
+  });
+
+  it("goes back by key past an entry an iframe added since the dialog was pushed", async () => {
+    const router = start("/statistics");
+    const before = markEntry();
+    bind(router);
+    await router.go(statistics("push"));
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    await new Promise((resolve) => {
+      frame.addEventListener("load", resolve, { once: true });
+      frame.src = "/__nothing";
+    });
+    frame.contentWindow?.history.pushState(null, "", "#added");
+
+    const back = popped();
+    await userEvent.keyboard("{Escape}");
+    await back;
+    await settle();
+
+    expect(address()).toBe("/statistics");
+    expect(before()).toBe(true);
+    expect(dialog.open).toBe(false);
+  });
+
+  it("abandons its close's question and moves nowhere when its binding ends while it waits", async () => {
+    const leave = new Asker();
+    const router = start("/statistics?problems=push", leave.ask);
+    const binding = new AbortController();
+    bind(router, binding.signal);
+
+    await userEvent.keyboard("{Escape}");
+    expect(leave.asked).toEqual(["/statistics"]);
+    binding.abort();
+    expect(leave.signals[0]?.aborted).toBe(true);
+    leave.answer(true);
+    await settle();
+
+    expect(address()).toBe("/statistics?problems=push");
+  });
+
   it("leaves a close request another listener held to it", async () => {
     const leave = new Asker();
     const router = start("/statistics?problems=push", leave.ask);
@@ -557,6 +642,70 @@ describe("bindDialog and the reader's close request", () => {
     await settle();
 
     expect(leave.asked).toEqual([]);
+    expect(dialog.open).toBe(true);
+  });
+});
+
+describe("bindDialog's ownership", () => {
+  it("writes no mark and holds no request when showModal's focus ends the binding", async () => {
+    const leave = new Asker();
+    const router = start("/statistics?problems=push", leave.ask);
+    const binding = new AbortController();
+    const input = draft();
+    input.addEventListener("focus", () => binding.abort(), { once: true });
+
+    bind(router, binding.signal);
+    expect(dialog.open).toBe(true);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
+
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    expect(leave.asked).toEqual([]);
+    expect(dialog.open).toBe(false);
+  });
+
+  it("leaves a dialog mark the page replaced when its binding ends", () => {
+    const binding = new AbortController();
+    bind(start("/statistics?problems=push"), binding.signal);
+    dialog.setAttribute("data-router-dialog", "");
+
+    binding.abort();
+    expect(dialog.getAttribute("data-router-dialog")).toBe("");
+  });
+
+  it("keeps the mark of a binding a new router makes inside the old router's abort event", () => {
+    bind(start("/statistics?problems=push", () => Promise.resolve(true)));
+    const next = new AbortController();
+    lifetime.signal.addEventListener(
+      "abort",
+      () => {
+        const router = startRouter({
+          routes: grelot,
+          signal: next.signal,
+          confirmLeave: () => Promise.resolve(true),
+        });
+        router.bindDialog(dialog, { open: opens, close: closes }, next.signal);
+      },
+      { once: true },
+    );
+    try {
+      lifetime.abort();
+
+      expect(dialog.hasAttribute("data-router-dialog")).toBe(true);
+    } finally {
+      next.abort();
+    }
+  });
+
+  it("refuses a second binding of the dialog while the first lives, and binds once it ends", async () => {
+    const router = start("/statistics");
+    const first = new AbortController();
+    bind(router, first.signal);
+
+    expect(() => bind(router)).toThrow(/abort the first binding's lifetime/);
+    first.abort();
+    bind(router);
+    await router.go(statistics("push"));
     expect(dialog.open).toBe(true);
   });
 });

@@ -217,6 +217,53 @@ describe("link capture", () => {
     expect(address()).toBe("/messages/5");
   });
 
+  it("leaves to the browser an empty target engines read differently under the base element's _blank", () => {
+    start("/messages");
+    const base = document.createElement("base");
+    base.target = "_blank";
+    document.head.append(base);
+    try {
+      expect(click(link("/messages/5", { target: "" })).taken).toBe(false);
+      expect(address()).toBe("/messages");
+    } finally {
+      base.remove();
+    }
+  });
+
+  it.each(["new", "replace"])("leaves to the browser an SVG link with xlink:show=%s", (show) => {
+    start("/messages");
+    const holder = document.createElement("div");
+    holder.innerHTML =
+      '<svg viewBox="0 0 1 1"><a href="/messages/10"><rect width="1" height="1"></rect></a></svg>';
+    holder.querySelector("a")?.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:show", show);
+    document.body.append(holder);
+
+    expect(click(holder.querySelector("rect") ?? holder).taken).toBe(false);
+    expect(address()).toBe("/messages");
+  });
+
+  it.each(["noopener", "NoReferrer"])(
+    "leaves to the browser a link naming this window with rel=%s",
+    (rel) => {
+      start("/messages");
+
+      expect(click(link("/messages/5", { target: window.name, rel })).taken).toBe(false);
+      expect(address()).toBe("/messages");
+    },
+  );
+
+  it("reads a target with a newline and a < as _blank, as HTML does", () => {
+    start("/messages");
+    const name = window.name;
+    window.name = "a\n<b";
+    try {
+      expect(click(link("/messages/5", { target: "a\n<b" })).taken).toBe(false);
+      expect(address()).toBe("/messages");
+    } finally {
+      window.name = name;
+    }
+  });
+
   it("finds a link inside an open shadow root", () => {
     start("/messages");
     const host = document.createElement("div");
