@@ -117,7 +117,10 @@ function uiLinkGuard(leavePage: () => Promise<boolean>): void {
 const testPage = location.href;
 let lifetime: AbortController;
 
-function start(at: string, confirmLeave?: (to?: URL) => Promise<boolean>): Router<GrelotRoute> {
+function start(
+  at: string,
+  confirmLeave?: (to?: URL, signal?: AbortSignal) => Promise<boolean>,
+): Router<GrelotRoute> {
   history.pushState(null, "", at);
   return startRouter({ routes: grelot, signal: lifetime.signal, confirmLeave });
 }
@@ -1014,6 +1017,85 @@ describe("with ui's link guard", () => {
     expect(questions).toBe(3);
     expect(address()).toBe("/messages/2");
     expect(router.current.value.route).toEqual(messages(2));
+  });
+});
+
+describe("one router per document", () => {
+  const root = document.documentElement;
+
+  it("refuses a second start while one runs, and leaves the first and its mark alone", async () => {
+    const router = start("/messages/1", () => Promise.resolve(true));
+    const second = new AbortController();
+    try {
+      expect(() => startRouter({ routes: grelot, signal: second.signal })).toThrow(
+        /abort the first router's signal/,
+      );
+    } finally {
+      second.abort();
+    }
+
+    expect(root.hasAttribute("data-router-links")).toBe(true);
+    await expect(router.go(messages(2))).resolves.toBe(true);
+    expect(address()).toBe("/messages/2");
+  });
+
+  it("starts again once the first router is stopped", async () => {
+    start("/messages/1", () => Promise.resolve(true));
+    lifetime.abort();
+
+    lifetime = new AbortController();
+    const router = start("/messages/1", () => Promise.resolve(true));
+
+    expect(root.hasAttribute("data-router-links")).toBe(true);
+    await expect(router.go(messages(3))).resolves.toBe(true);
+    expect(address()).toBe("/messages/3");
+  });
+
+  it("leaves a links mark it did not write when it stops", () => {
+    root.setAttribute("data-router-links", "");
+    try {
+      start("/messages/1");
+      lifetime.abort();
+
+      expect(root.hasAttribute("data-router-links")).toBe(true);
+    } finally {
+      root.removeAttribute("data-router-links");
+    }
+  });
+});
+
+describe("the move's signal", () => {
+  it("aborts the signal confirmLeave gets when the router stops during its question", async () => {
+    let asked: AbortSignal | undefined;
+    const router = start("/messages/1", (_to, signal) => {
+      asked = signal;
+      return new Promise<boolean>(() => undefined);
+    });
+
+    const moved = router.go(messages(2));
+    await settle();
+    expect(asked?.aborted).toBe(false);
+
+    lifetime.abort();
+    expect(asked?.aborted).toBe(true);
+    await expect(moved).resolves.toBe(false);
+    expect(address()).toBe("/messages/1");
+  });
+
+  it("aborts it when a newer move abandons the question", async () => {
+    const asked: (AbortSignal | undefined)[] = [];
+    const router = start("/messages/1", (_to, signal) => {
+      asked.push(signal);
+      return new Promise<boolean>(() => undefined);
+    });
+
+    const first = router.go(messages(2));
+    await settle();
+    void router.go(messages(3));
+    await settle();
+
+    expect(asked.map((s) => s?.aborted)).toEqual([true, false]);
+    await expect(first).resolves.toBe(false);
   });
 });
 

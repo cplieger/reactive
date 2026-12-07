@@ -357,13 +357,114 @@ describe("bindDialog", () => {
 });
 
 describe("bindDialog and the reader's close request", () => {
-  it("marks the dialog while it is bound, and only then", () => {
+  it("marks the dialog only while its route has it open", async () => {
+    const marked = () => dialog.hasAttribute("data-router-dialog");
+    const binding = new AbortController();
+    const router = start("/statistics");
+    bind(router, binding.signal);
+    expect(marked()).toBe(false);
+
+    await router.go(statistics("push"));
+    expect(marked()).toBe(true);
+    await router.go(statistics(null), { replace: true });
+    expect(dialog.open).toBe(false);
+    expect(marked()).toBe(false);
+
+    await router.go(statistics("refused"));
+    expect(marked()).toBe(true);
+    binding.abort();
+    expect(marked()).toBe(false);
+  });
+
+  it("leaves a dialog its opener showed, while its route does not open it, unmarked for ui to ask", async () => {
+    const leave = new Asker();
+    let asked = 0;
+    uiDialogGuard(() => {
+      asked += 1;
+      return Promise.resolve(true);
+    });
+    const router = start("/statistics", leave.ask);
+    dialog.id = "problems";
+    const opener = document.createElement("button");
+    opener.setAttribute("commandfor", "problems");
+    opener.setAttribute("command", "show-modal");
+    opener.textContent = "Problems";
+    document.body.append(opener);
+    bind(router);
+
+    await userEvent.click(opener);
+    expect(dialog.open).toBe(true);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
+
+    await userEvent.keyboard("{Escape}");
+    await settle();
+
+    expect(asked).toBe(1);
+    expect(leave.asked).toEqual([]);
+    expect(dialog.open).toBe(false);
+    expect(address()).toBe("/statistics");
+  });
+
+  it("leaves open and unmarked a dialog already open when bound to a route that does not open it", async () => {
+    const leave = new Asker();
+    const router = start("/statistics", leave.ask);
+    dialog.showModal();
+
+    bind(router);
+    expect(dialog.open).toBe(true);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
+
+    await closeByReader(dialog);
+    await settle();
+    expect(leave.asked).toEqual([]);
+    expect(address()).toBe("/statistics");
+  });
+
+  it("takes over a dialog already open when bound to a route that opens it", async () => {
+    const leave = new Asker();
+    const router = start("/statistics?problems=push", leave.ask);
+    dialog.showModal();
+
+    bind(router);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    expect(leave.asked).toEqual(["/statistics"]);
+    expect(dialog.open).toBe(true);
+
+    leave.answer(true);
+    await settle();
+    expect(address()).toBe("/statistics");
+    expect(dialog.open).toBe(false);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
+  });
+
+  it("keeps open a dialog its route did not open when a guard refuses Back", async () => {
+    const leave = new Asker();
+    const router = start("/messages/1", leave.ask);
+    const going = router.go(statistics(null));
+    leave.answer(true);
+    await going;
+    bind(router);
+    dialog.showModal();
+
+    await travel(-1);
+    const restored = popped();
+    leave.answer(false);
+    await restored;
+    await settle();
+
+    expect(address()).toBe("/statistics");
+    expect(dialog.open).toBe(true);
+  });
+
+  it("leaves a dialog mark it did not write when its binding ends", () => {
+    dialog.setAttribute("data-router-dialog", "");
     const binding = new AbortController();
     bind(start("/statistics"), binding.signal);
-    expect(dialog.hasAttribute("data-router-dialog")).toBe(true);
 
     binding.abort();
-    expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
+    expect(dialog.hasAttribute("data-router-dialog")).toBe(true);
   });
 
   it("keeps a dialog's draft that confirmLeave would discard when a guard refuses Escape", async () => {

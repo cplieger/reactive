@@ -52,12 +52,12 @@ export interface Router<R> {
    */
   shown(opts: { readonly root: Element; readonly title: string; readonly inPlace?: boolean }): void;
   /**
-   * Makes dialog a route, until lifetime aborts: it is shown as a modal while
-   * open(current) holds and closed when that stops, and carries
-   * data-router-dialog. The reader's close request is held while the router
-   * asks, and a close is followed: Back if the entry was pushed from
-   * close(route)'s address, else a replace with close(route). A refused or
-   * failed move leaves it open, or shows it again.
+   * Makes dialog a route, until lifetime aborts: shown as a modal while
+   * open(current) holds, closed when that stops, and marked data-router-dialog
+   * while the route has it open; one opened another way is left to its opener.
+   * The reader's close request is held while the router asks, and a close is
+   * followed: Back if the entry was pushed from close(route)'s address, else a
+   * replace with close(route). A refused or failed move leaves it open, or shows it again.
    */
   bindDialog(
     dialog: HTMLDialogElement,
@@ -70,8 +70,12 @@ export interface Router<R> {
 export interface RouterOptions<R> {
   /** The table whose routes the router reads and writes. */
   readonly routes: Routes<R>;
-  /** Asked last before every move to another page, with its address; ui's leavePage fits. */
-  readonly confirmLeave?: ((to: URL) => Promise<boolean>) | undefined;
+  /**
+   * Asked last before every move to another page, with its address and a
+   * signal that aborts if the move is abandoned or the router ends before the
+   * answer; ui's leavePage fits.
+   */
+  readonly confirmLeave?: ((to: URL, signal: AbortSignal) => Promise<boolean>) | undefined;
   /** Ends the router: its listeners go, and go resolves false. */
   readonly signal: AbortSignal;
 }
@@ -146,6 +150,26 @@ const targetOf = (link: Element): string =>
   document.querySelector("base[target]")?.getAttribute("target") ??
   "";
 
+// HTML "the rules for choosing a navigable": keywords in any case, then a window's own name.
+// Only a top-level window is its own parent.
+function inThisWindow(target: string): boolean {
+  switch (target.toLowerCase()) {
+    case "":
+    case "_self":
+      return true;
+    case "_parent":
+    case "_top":
+      return window.parent === window;
+    case "_blank":
+      return false;
+    default:
+      return target === window.name;
+  }
+}
+
+// One router follows a document's address: two would each move and ask.
+let running = false;
+
 /** The fragment's element, or the first heading inside one that is not a heading. */
 function fragmentTarget(hash: string): Element | null {
   let id: string;
@@ -174,47 +198,79 @@ const fragment = (hash: string | undefined): string =>
  * Back or Forward, reads Back and Forward into current, and takes a plain click on a same-origin link to a route as go
  * does. Another http(s) link is followed after the same questions. With
  * confirmLeave, <html> carries data-router-links while it runs, for a link
- * guard to leave clicks to the router.
+ * guard to leave clicks to the router. Throws while another router runs on
+ * the document.
  */
 export function startRouter<R extends { readonly name: string }>(
   opts: RouterOptions<R>,
 ): Router<R> {
   const { routes, confirmLeave, signal: lifetime } = opts;
+  if (running) {
+    throw new Error(
+      "router: a router already runs on this document; abort the first router's signal before starting another",
+    );
+  }
   const guards = new Set<{
     readonly ask: (to: URL) => boolean | Promise<boolean>;
     readonly pending: (() => boolean) | undefined;
   }>();
   const asks = () => guards.size > 0 || confirmLeave !== undefined;
-  const ended = new Promise<false>((resolve) => {
-    lifetime.addEventListener(
-      "abort",
-      () => {
-        resolve(false);
-      },
-      { once: true },
-    );
-  });
-  // One decision at a time: a newer move, or a Back or Forward, makes an older answer false.
+  // One decision at a time: a newer move, or a Back or Forward, makes an older answer false
+  // and aborts the signal of the decision still being asked.
   let turn = 0;
+  let deciding = new AbortController();
+  const next = () => {
+    deciding.abort();
+    deciding = new AbortController();
+    return ++turn;
+  };
+  lifetime.addEventListener(
+    "abort",
+    () => {
+      deciding.abort();
+    },
+    { once: true },
+  );
   // A Back or Forward question is waiting; no other move is made meanwhile.
   let asking = false;
   // The turn of a load the guards approved, which the browser's prompt does not ask about again.
   let approved = -1;
   const allowed = async (to: URL): Promise<boolean> => {
-    const mine = ++turn;
-    const live = () => mine === turn && !lifetime.aborted;
-    for (const g of [...guards]) {
-      if (!live()) {
+    next();
+    const decision = deciding;
+    const { signal } = decision;
+    const dropped = new Promise<false>((resolve) => {
+      signal.addEventListener(
+        "abort",
+        () => {
+          resolve(false);
+        },
+        { once: true },
+      );
+    });
+    try {
+      for (const g of [...guards]) {
+        if (signal.aborted) {
+          return false;
+        }
+        if (guards.has(g) && !(await Promise.race([g.ask(to), dropped]))) {
+          return false;
+        }
+      }
+      if (
+        !signal.aborted &&
+        confirmLeave !== undefined &&
+        !(await Promise.race([confirmLeave(to, signal), dropped]))
+      ) {
         return false;
       }
-      if (guards.has(g) && !(await Promise.race([g.ask(to), ended]))) {
-        return false;
+      return !signal.aborted;
+    } finally {
+      // A decided move's signal never aborts.
+      if (deciding === decision) {
+        deciding = new AbortController();
       }
     }
-    if (live() && confirmLeave !== undefined && !(await Promise.race([confirmLeave(to), ended]))) {
-      return false;
-    }
-    return live();
   };
   const page = () => location.pathname + location.search;
   // Every address the router writes or loads, built on the page's origin whatever <base> names.
@@ -253,9 +309,13 @@ export function startRouter<R extends { readonly name: string }>(
   // An entry's key survives a replace, so a refused Back or Forward returns to it by key.
   let key = navigation.currentEntry?.key;
   // An already ended router writes nothing, since no abort would undo it.
+  // A link guard reading this mark lets a guard's no come before leavePage discards a form.
+  const marks =
+    !lifetime.aborted && confirmLeave !== undefined && !root.hasAttribute("data-router-links");
   if (!lifetime.aborted) {
-    // A link guard reading this mark lets a guard's no come before leavePage discards a form.
-    if (confirmLeave !== undefined) {
+    running = true;
+    lifetime.addEventListener("abort", () => (running = false), { once: true });
+    if (marks) {
       root.setAttribute("data-router-links", "");
     }
     history.scrollRestoration = "manual";
@@ -309,7 +369,7 @@ export function startRouter<R extends { readonly name: string }>(
 
   const move = (to: URL, replace: boolean, parsed: Parsed<R>) => {
     leave();
-    turn += 1;
+    next();
     if (replace) {
       history.replaceState({ ...ownState(), scroll: null, focus: null }, "", to.href);
     } else {
@@ -333,7 +393,7 @@ export function startRouter<R extends { readonly name: string }>(
 
   // The document that loads replaces this one, so only the left entry's place is kept.
   const enter = (to: URL, replace: boolean) => {
-    approved = ++turn;
+    approved = next();
     if (replace) {
       location.replace(to.href);
       return;
@@ -401,7 +461,7 @@ export function startRouter<R extends { readonly name: string }>(
   );
 
   const arrive = (state: unknown, cause: Cause) => {
-    turn += 1;
+    next();
     key = navigation.currentEntry?.key;
     const parsed = canonicalise(state);
     current.value = {
@@ -525,8 +585,7 @@ export function startRouter<R extends { readonly name: string }>(
       if (link === null || link === passing || link.hasAttribute("download")) {
         return;
       }
-      const target = targetOf(link).toLowerCase();
-      if (target !== "" && target !== "_self") {
+      if (!inThisWindow(targetOf(link))) {
         return;
       }
       const url = hrefOf(link);
@@ -577,7 +636,7 @@ export function startRouter<R extends { readonly name: string }>(
           }
           leave();
           remember();
-          approved = ++turn;
+          approved = next();
           // Clicked again rather than loaded, so the link's referrer policy and ping apply.
           passing = link;
           link.dispatchEvent(
@@ -597,7 +656,9 @@ export function startRouter<R extends { readonly name: string }>(
     () => {
       clearTimeout(settle);
       history.scrollRestoration = restoration;
-      root.removeAttribute("data-router-links");
+      if (marks) {
+        root.removeAttribute("data-router-links");
+      }
     },
     { once: true },
   );
@@ -664,24 +725,38 @@ export function startRouter<R extends { readonly name: string }>(
     }
     // The reader's close is being decided: a move, or its refusal, ends it through sync.
     let closing = false;
+    // The route has the dialog open. One opened another way is its opener's to close and ask
+    // about, so binding a dialog already open on another route leaves its draft alone.
+    let owned = false;
+    let marked = false;
+    const own = (yes: boolean) => {
+      owned = yes;
+      if (yes && !dialog.hasAttribute("data-router-dialog")) {
+        dialog.setAttribute("data-router-dialog", "");
+        marked = true;
+      } else if (!yes && marked) {
+        dialog.removeAttribute("data-router-dialog");
+        marked = false;
+      }
+    };
     const sync = () => {
       closing = false;
       const wanted = open(current.peek().route);
       if (wanted && !dialog.open) {
         dialog.showModal();
-      } else if (!wanted && dialog.open) {
+      } else if (!wanted && owned && dialog.open) {
         dialog.close();
       }
+      own(wanted && dialog.open);
     };
     dialogs.add(sync);
     const stop = subscribe(current, sync);
-    dialog.setAttribute("data-router-dialog", "");
     bound.addEventListener(
       "abort",
       () => {
         stop();
         dialogs.delete(sync);
-        dialog.removeAttribute("data-router-dialog");
+        own(false);
       },
       { once: true },
     );
@@ -703,10 +778,10 @@ export function startRouter<R extends { readonly name: string }>(
           }
         });
     };
-    // Escape, light dismiss and a close command are held while the dialog is open, so a
+    // Escape, light dismiss and a close command are held while the route has it open, so a
     // refusal leaves it and its form as they were. A request another listener took is its own.
     const request = (event: Event) => {
-      if (event.defaultPrevented || !dialog.open || !open(current.peek().route)) {
+      if (event.defaultPrevented || !dialog.open || !owned) {
         return;
       }
       event.preventDefault();
@@ -729,7 +804,7 @@ export function startRouter<R extends { readonly name: string }>(
     dialog.addEventListener(
       "close",
       () => {
-        if (!dialog.open && open(current.peek().route) && !closing) {
+        if (!dialog.open && owned && !closing) {
           leaveRoute();
         }
       },

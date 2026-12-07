@@ -60,6 +60,24 @@ function click(target: Element, init: MouseEventInit = {}): Clicked {
   return { taken: seen === true, reached: seen !== null };
 }
 
+/**
+ * Runs run as on a top-level page, whose parent is itself. The tests run in a
+ * frame, and window.parent is replaceable where window.top is not.
+ */
+function atTop<T>(run: () => T): T {
+  const parent = Object.getOwnPropertyDescriptor(window, "parent");
+  Object.defineProperty(window, "parent", { configurable: true, get: () => window });
+  try {
+    return run();
+  } finally {
+    if (parent === undefined) {
+      Reflect.deleteProperty(window, "parent");
+    } else {
+      Object.defineProperty(window, "parent", parent);
+    }
+  }
+}
+
 function hashchanged(): Promise<void> {
   return new Promise((resolve) => {
     window.addEventListener("hashchange", () => resolve(), { once: true });
@@ -147,6 +165,56 @@ describe("link capture", () => {
     } finally {
       base.remove();
     }
+  });
+
+  it.each(["_top", "_TOP", "_parent"])(
+    "takes a link the base element targets at %s on a top-level page",
+    (target) => {
+      start("/messages");
+      const base = document.createElement("base");
+      base.target = target;
+      document.head.append(base);
+      try {
+        expect(atTop(() => click(link("/messages/5")).taken)).toBe(true);
+        expect(address()).toBe("/messages/5");
+      } finally {
+        base.remove();
+      }
+    },
+  );
+
+  it("leaves a link the base element targets at _top to the browser inside a frame", () => {
+    start("/messages");
+    const base = document.createElement("base");
+    base.target = "_top";
+    document.head.append(base);
+    try {
+      expect(click(link("/messages/5")).taken).toBe(false);
+    } finally {
+      base.remove();
+    }
+  });
+
+  it("leaves a link whose own target overrides the base element's _top", () => {
+    start("/messages");
+    const base = document.createElement("base");
+    base.target = "_top";
+    document.head.append(base);
+    try {
+      expect(atTop(() => click(link("/messages/5", { target: "_blank" })).taken)).toBe(false);
+      expect(address()).toBe("/messages");
+    } finally {
+      base.remove();
+    }
+  });
+
+  it("takes a link targeting this window by its name, matched case for case", () => {
+    start("/messages");
+    expect(window.name).not.toBe("");
+
+    expect(click(link("/messages/5", { target: window.name.toUpperCase() })).taken).toBe(false);
+    expect(click(link("/messages/5", { target: window.name })).taken).toBe(true);
+    expect(address()).toBe("/messages/5");
   });
 
   it("finds a link inside an open shadow root", () => {
