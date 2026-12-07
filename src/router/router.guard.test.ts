@@ -1054,7 +1054,7 @@ describe("one router per document", () => {
   it("leaves a links mark it did not write when it stops", () => {
     root.setAttribute("data-router-links", "");
     try {
-      start("/messages/1");
+      start("/messages/1", () => Promise.resolve(true));
       lifetime.abort();
 
       expect(root.hasAttribute("data-router-links")).toBe(true);
@@ -1096,6 +1096,43 @@ describe("the move's signal", () => {
 
     expect(asked.map((s) => s?.aborted)).toEqual([true, false]);
     await expect(first).resolves.toBe(false);
+  });
+
+  it("keeps a decided move's signal unaborted, for a route and for another origin's link", async () => {
+    const asked: (AbortSignal | undefined)[] = [];
+    const router = start("/messages/1", (_to, signal) => {
+      asked.push(signal);
+      return Promise.resolve(true);
+    });
+
+    await expect(router.go(messages(2))).resolves.toBe(true);
+    const caught = catchLoads();
+    click(link("https://example.com/elsewhere"));
+    await vi.waitFor(() => expect(caught.loads).toEqual(["push /elsewhere"]));
+    caught.stop();
+
+    expect(asked.map((s) => s?.aborted)).toEqual([false, false]);
+  });
+
+  it("keeps as newest a move that confirmLeave starts when its question is abandoned", async () => {
+    const asked: (AbortSignal | undefined)[] = [];
+    const router = start("/messages/1", (_to, signal) => {
+      if (asked.length === 0) {
+        signal?.addEventListener("abort", () => void router.go(messages(3)), { once: true });
+      }
+      asked.push(signal);
+      return new Promise<boolean>(() => undefined);
+    });
+
+    void router.go(messages(2));
+    await settle();
+    const newer = router.go(messages(4));
+    await settle();
+
+    expect(asked).toHaveLength(2);
+    await expect(newer).resolves.toBe(false);
+    lifetime.abort();
+    expect(asked.map((s) => s?.aborted)).toEqual([true, true]);
   });
 });
 

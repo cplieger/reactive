@@ -461,7 +461,8 @@ describe("bindDialog and the reader's close request", () => {
   it("leaves a dialog mark it did not write when its binding ends", () => {
     dialog.setAttribute("data-router-dialog", "");
     const binding = new AbortController();
-    bind(start("/statistics"), binding.signal);
+    bind(start("/statistics?problems=push"), binding.signal);
+    expect(dialog.open).toBe(true);
 
     binding.abort();
     expect(dialog.hasAttribute("data-router-dialog")).toBe(true);

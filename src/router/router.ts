@@ -52,12 +52,12 @@ export interface Router<R> {
    */
   shown(opts: { readonly root: Element; readonly title: string; readonly inPlace?: boolean }): void;
   /**
-   * Makes dialog a route, until lifetime aborts: shown as a modal while
-   * open(current) holds, closed when that stops, and marked data-router-dialog
-   * while the route has it open; one opened another way is left to its opener.
-   * The reader's close request is held while the router asks, and a close is
-   * followed: Back if the entry was pushed from close(route)'s address, else a
-   * replace with close(route). A refused or failed move leaves it open, or shows it again.
+   * Makes dialog a route, until lifetime aborts: shown as a modal while open(current) holds,
+   * closed when that stops, and marked data-router-dialog while the route has it open (a mark
+   * the page wrote stays); one opened another way is left to its opener. The reader's close
+   * request is held while the router asks, and a close is followed: Back if the entry was pushed
+   * from close(route)'s address, else a replace with close(route). A refused or failed move
+   * leaves it open, or shows it again.
    */
   bindDialog(
     dialog: HTMLDialogElement,
@@ -219,10 +219,13 @@ export function startRouter<R extends { readonly name: string }>(
   // and aborts the signal of the decision still being asked.
   let turn = 0;
   let deciding = new AbortController();
-  const next = () => {
-    deciding.abort();
-    deciding = new AbortController();
-    return ++turn;
+  // The newer decision is in place before the older aborts, so a move its abort listener starts is newest.
+  const next = (decision = new AbortController()) => {
+    const old = deciding;
+    deciding = decision;
+    const ours = ++turn;
+    old.abort();
+    return ours;
   };
   lifetime.addEventListener(
     "abort",
@@ -236,8 +239,8 @@ export function startRouter<R extends { readonly name: string }>(
   // The turn of a load the guards approved, which the browser's prompt does not ask about again.
   let approved = -1;
   const allowed = async (to: URL): Promise<boolean> => {
-    next();
-    const decision = deciding;
+    const decision = new AbortController();
+    next(decision);
     const { signal } = decision;
     const dropped = new Promise<false>((resolve) => {
       signal.addEventListener(
@@ -308,10 +311,16 @@ export function startRouter<R extends { readonly name: string }>(
   const restoration = history.scrollRestoration;
   // An entry's key survives a replace, so a refused Back or Forward returns to it by key.
   let key = navigation.currentEntry?.key;
-  // An already ended router writes nothing, since no abort would undo it.
+  const current = signal<Located<R>>({
+    ...canonicalise(history.state),
+    cause: "load",
+    ...savedOf(history.state),
+    hash: location.hash,
+  });
+  // Claimed after canonicalise, which can throw. An already ended router writes nothing,
+  // since no abort would undo it.
   // A link guard reading this mark lets a guard's no come before leavePage discards a form.
-  const marks =
-    !lifetime.aborted && confirmLeave !== undefined && !root.hasAttribute("data-router-links");
+  const marks = confirmLeave !== undefined && !root.hasAttribute("data-router-links");
   if (!lifetime.aborted) {
     running = true;
     lifetime.addEventListener("abort", () => (running = false), { once: true });
@@ -320,12 +329,6 @@ export function startRouter<R extends { readonly name: string }>(
     }
     history.scrollRestoration = "manual";
   }
-  const current = signal<Located<R>>({
-    ...canonicalise(history.state),
-    cause: "load",
-    ...savedOf(history.state),
-    hash: location.hash,
-  });
 
   // Forward needs the entry Back left, whose state popstate no longer
   // reaches, so the live entry follows the reader's scroll and focus. WebKit
