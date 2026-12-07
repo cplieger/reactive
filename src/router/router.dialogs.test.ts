@@ -323,11 +323,14 @@ describe("bindDialog", () => {
   it("unmarks the dialog as it closes, and follows that close without claiming an opening the page made since", async () => {
     const router = start("/statistics?problems=refused");
     bind(router);
+    const closed = new Promise((resolve) =>
+      dialog.addEventListener("close", resolve, { once: true }),
+    );
 
     dialog.close();
     expect(dialog.hasAttribute("data-router-dialog")).toBe(false);
     dialog.showModal();
-    await settle();
+    await closed;
     await settle();
 
     expect(address()).toBe("/statistics");
