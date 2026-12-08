@@ -12,7 +12,7 @@ import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { IDEMPOTENCY_HEADER, _resetForTest as resetDefine } from "./define.js";
 import { retryNetwork } from "./error.js";
 import { notifyError } from "./notifier.js";
-import { _resetForTest as resetRegistry } from "./registry.js";
+import { isPending, _resetForTest as resetRegistry } from "./registry.js";
 import { RETRY_STANDARD } from "./types.js";
 
 const WIRE = "0123456789abcdef";
@@ -327,12 +327,13 @@ describe("apiAction, a failed write to an httpwire API", () => {
     expect(keyOf(fetchFn.mock.calls[1]?.[1])).toBe(keyOf(fetchFn.mock.calls[0]?.[1]));
   });
 
-  it("answered a post-lookup refusal on a Retry after a lost reply settles that nothing ran", async () => {
-    const fetchFn = vi.fn<typeof fetch>(lost);
-    configureApi({ fetchFn, wireVersion: WIRE });
-    const { action, rollback } = optimisticSave({
-      idempotencyKey: true,
+  /** A keyed save whose optimistic update inserts a local row, and whose rollback removes it. */
+  const insertingSave = () => {
+    const rows: number[] = [];
+    let next = 0;
+    const action = write({
       retry: undefined,
+      retryable: () => true,
       request: (id: string) => ({
         method: "POST",
         path: `/api/notes/${id}`,
@@ -340,18 +341,49 @@ describe("apiAction, a failed write to an httpwire API", () => {
         replay: { windowMs: WINDOW },
         noEffect: ["stale_version"],
       }),
+      optimistic: () => {
+        next += 1;
+        rows.push(next);
+        return next;
+      },
+      rollback: (_id: string, op: number | undefined) => {
+        rows.splice(rows.indexOf(op ?? -1), 1);
+      },
     });
+    return { action, rows };
+  };
+
+  it("answered a post-lookup refusal on a Retry after a lost reply settles that nothing ran", async () => {
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const { action, rows } = insertingSave();
     await action.dispatch("n1").outcome;
-    expect(rollback).not.toHaveBeenCalled();
+    expect(rows).toEqual([1]);
     fetchFn.mockImplementation(() => json(envelope("stale_version"), 409));
     retryOf(0)?.onClick();
     await vi.waitFor(() => {
       expect(notifyError).toHaveBeenCalledTimes(2);
     });
     expect(fetchFn).toHaveBeenCalledTimes(2);
-    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(rows).toEqual([]);
     expect(messageOf(1)).not.toContain("it may already be saved");
     expect(retryOf(1)).toBeDefined();
+  });
+
+  it("keeps one local row for a lost reply its Retry then saves", async () => {
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const { action, rows } = insertingSave();
+    await action.dispatch("n1").outcome;
+    fetchFn.mockImplementation(() => json({}));
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    await vi.waitFor(() => {
+      expect(isPending("test.may_have_run")).toBe(false);
+    });
+    expect(rows).toEqual([1]);
   });
 
   it("is retried on a read", async () => {
@@ -682,5 +714,78 @@ describe("apiAction, an httpwire write a proxy redirects", () => {
       to: number;
     };
     expect(hits).toMatchObject({ from: 1, to: 0 });
+  });
+});
+
+describe("apiAction, an upload answered upload_over_cap that a spec lists", () => {
+  it.each([
+    ["noEffect alone", { noEffect: ["upload_over_cap"] }],
+    ["both lists", { noEffect: ["upload_over_cap"], preLookup: ["upload_over_cap"] }],
+  ])("in %s is sent once as may have run, with no Retry", async (_name, lists) => {
+    const fetchFn = vi.fn<typeof fetch>(() => json(envelope("upload_over_cap"), 413));
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const outcome = await write({
+      idempotencyKey: undefined,
+      retryable: () => true,
+      request: (id: string) => ({ method: "POST", path: `/api/up/${id}`, body: {}, ...lists }),
+    }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true } });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+});
+
+describe("apiAction, a write whose answer came after a followed redirect", () => {
+  it("answered 429 by the redirect's target is sent once as may have run", async () => {
+    const fetchFn = vi.fn<typeof fetch>(() => {
+      const res = new Response("slow down", { status: 429 });
+      Object.defineProperty(res, "redirected", { value: true });
+      return Promise.resolve(res);
+    });
+    configureApi({ fetchFn });
+    const outcome = await apiAction<string>({
+      name: "test.redirected_write",
+      request: (id) => ({ method: "POST", path: `/api/notes/${id}`, body: {} }),
+      retryable: retryNetwork,
+      retry: RETRY_STANDARD,
+      networkMode: "always",
+      error: "Save failed",
+    }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { status: 429, mayHaveRun: true } });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+});
+
+describe("apiAction, an httpwire write answered with a code but no envelope", () => {
+  it.each([
+    ["a listed refusal", 409, "name_taken", WIRE],
+    ["a wire_mismatch under another version", 409, "wire_mismatch", "fedcba9876543210"],
+  ])("as %s is sent once as may have run, with no Retry", async (_name, status, code, wire) => {
+    const fetchFn = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code }), {
+          status,
+          headers: { "Content-Type": "application/json", "Wire-Version": wire },
+        }),
+      ),
+    );
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const outcome = await write({
+      idempotencyKey: undefined,
+      retryable: () => true,
+      request: (id: string) => ({
+        method: "POST",
+        path: `/api/notes/${id}`,
+        body: {},
+        noEffect: ["name_taken"],
+      }),
+    }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "unexpected", mayHaveRun: true },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
   });
 });

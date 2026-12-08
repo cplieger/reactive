@@ -77,7 +77,16 @@ describe("configureApi's transport settings", () => {
   it("calls onAuthLost for a listed code", async () => {
     const onAuthLost = vi.fn();
     configureApi({
-      fetchFn: answering(401, '{"code":"session_expired"}', WIRE),
+      fetchFn: answering(
+        401,
+        JSON.stringify({
+          code: "session_expired",
+          message: "m",
+          remediation: "r",
+          request_id: "q",
+        }),
+        WIRE,
+      ),
       wireVersion: WIRE,
       authLostCodes: ["session_expired"],
       onAuthLost,

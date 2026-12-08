@@ -1,6 +1,4 @@
-// One table decides whether a failed write may have run, before any app hook sees the failure.
-// It reads the same flags as keyedAction's `settled`, and the two agree for any spec whose
-// preLookup codes are all noEffect, which wiregen guarantees.
+// Whether a failed write may have run, decided before any app hook sees the failure.
 
 import { MAY_HAVE_RUN_CODES } from "../fetch/action.js";
 
@@ -27,6 +25,13 @@ interface Failure {
   readonly code?: string | undefined;
   readonly sent?: boolean | undefined;
   readonly body?: unknown;
+  readonly redirected?: boolean | undefined;
+}
+
+/** A failed attempt: the error's words and what the attempt proves about the write. */
+export interface Failed {
+  readonly error: ActionErrorLike;
+  readonly outcome: WriteOutcome;
 }
 
 /**
@@ -47,6 +52,10 @@ export function writeOutcome(
       err.sent === false && (code === "network" || code === "timeout" || code === "cancelled");
     return code === "invalid" || unsent ? copy : "mayHaveRun";
   }
+  // A followed redirect answers for another request, after this one may have run.
+  if (err.redirected === true) {
+    return "mayHaveRun";
+  }
   const clientError = status >= 400 && status < 500;
   if (code === undefined) {
     return clientError && !httpwire ? copy : "mayHaveRun";
@@ -54,6 +63,8 @@ export function writeOutcome(
   if (
     (code === "decode" && ((status >= 200 && status < 300) || status === 304)) ||
     (code === "unexpected" && err.body === undefined) ||
+    // httpwire's wire.md: the handler stored part of the upload before the cap stopped it.
+    code === "upload_over_cap" ||
     MAY_HAVE_RUN_CODES.has(code)
   ) {
     return "mayHaveRun";
@@ -65,7 +76,7 @@ export function writeOutcome(
   if (lists.noEffect.has(code)) {
     return lists.preLookup.has(code) ? copy : "notRun";
   }
-  return clientError && !httpwire && code !== "upload_over_cap" ? copy : "mayHaveRun";
+  return clientError && !httpwire ? copy : "mayHaveRun";
 }
 
 /** One dispatch's sends, shared by its retries and its Retry. */
@@ -74,6 +85,25 @@ export interface Sends {
   firstAt?: number;
   /** A copy may have run, and no answer since has settled it. */
   uncertain: boolean;
+}
+
+/** Whether a resend under the key is past the window the server replays it in. */
+export function windowEnded(sends: Sends, keyed: boolean, windowMs: number | undefined): boolean {
+  return (
+    sends.uncertain &&
+    keyed &&
+    windowMs !== undefined &&
+    sends.firstAt !== undefined &&
+    Date.now() >= sends.firstAt + windowMs
+  );
+}
+
+/** The failure of a resend stopped at its deadline: the server may run it again rather than replay it. */
+export function windowEndedFailure(): Failed {
+  return {
+    error: new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true }),
+    outcome: "mayHaveRun",
+  };
 }
 
 /**

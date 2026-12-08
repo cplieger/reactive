@@ -118,12 +118,14 @@ describe("deduped joiner of a write cancelled after it was sent", () => {
   });
 });
 
-describe("deduped joiner of a primary that threw before running", () => {
+describe("deduped joiner of a primary that failed before running", () => {
+  // Scoped, so the primary starts after the joiner has joined it.
   it("fires the joiner's onSettled when the primary's idempotencyKey throws", async () => {
     const settled: string[] = [];
     const action = defineAction<void, string>({
       name: "dedupe.primary_setup_throws",
       dedupe: true,
+      scope: "s",
       error: false,
       idempotencyKey: () => {
         throw new Error("key generator failed");
@@ -132,9 +134,6 @@ describe("deduped joiner of a primary that threw before running", () => {
     });
 
     const primary = action.dispatch();
-    // The primary's own promise rejects here, which is the state the joiner has
-    // to recover from; its rejection is not this test's subject.
-    primary.catch(() => undefined);
     const joiner = action.dispatch(undefined, {
       onSettled: () => {
         settled.push("joiner");
@@ -142,13 +141,15 @@ describe("deduped joiner of a primary that threw before running", () => {
     });
 
     await expect(joiner).resolves.toBeNull();
+    await expect(primary).resolves.toBeNull();
     expect(settled).toEqual(["joiner"]);
   });
 
-  it("reports the primary's thrown setup error as the joiner's outcome", async () => {
+  it("reports the primary's setup error as the joiner's outcome", async () => {
     const action = defineAction<void, string>({
       name: "dedupe.primary_setup_throws_outcome",
       dedupe: true,
+      scope: "s",
       error: false,
       idempotencyKey: () => {
         throw new Error("key generator failed");
@@ -156,14 +157,96 @@ describe("deduped joiner of a primary that threw before running", () => {
       run: async () => "never reached",
     });
 
-    const primary = action.dispatch();
-    primary.catch(() => undefined);
+    action.dispatch();
     const joiner = action.dispatch();
 
     await expect(outcomeOrPending(joiner.outcome)).resolves.toMatchObject({
       status: "error",
-      error: { message: "key generator failed" },
+      error: { message: "key generator failed", final: true },
     });
+  });
+});
+
+describe("deduped dispatches of a key provider that throws", () => {
+  it("settles the leader as a final error and sends nothing", async () => {
+    const run = vi.fn(async () => "never reached");
+    const action = defineAction<void, string>({
+      name: "dedupe.key_throws_leader",
+      dedupe: true,
+      error: false,
+      idempotencyKey: () => {
+        throw new Error("key generator failed");
+      },
+      run,
+    });
+    const primary = action.dispatch();
+    const joiner = action.dispatch();
+    const want = { status: "error", error: { message: "key generator failed", final: true } };
+    await expect(outcomeOrPending(primary.outcome)).resolves.toMatchObject(want);
+    await expect(outcomeOrPending(joiner.outcome)).resolves.toMatchObject(want);
+    await expect(primary).resolves.toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe("default dedupe of a write", () => {
+  const gated = () => {
+    const releases: (() => void)[] = [];
+    const fetchFn = vi.fn<typeof fetch>(
+      () =>
+        new Promise<Response>((resolve) => {
+          const n = releases.length + 1;
+          releases.push(() => {
+            resolve(new Response(JSON.stringify({ n }), { status: 200 }));
+          });
+        }),
+    );
+    return { fetchFn, releaseAll: () => releases.forEach((r) => r()) };
+  };
+
+  it("sends two different pending form uploads, each getting its own answer", async () => {
+    const { fetchFn, releaseAll } = gated();
+    configureApi({ fetchFn });
+    const upload = apiAction<FormData, { n: number }>({
+      name: "dedupe.form_upload",
+      request: (f) => ({ method: "POST", path: "/upload", rawBody: f }),
+      dedupe: true,
+      error: false,
+    });
+    const formOf = (text: string) => {
+      const f = new FormData();
+      f.append("file", new File([text], `${text}.txt`));
+      return f;
+    };
+    const a = upload.dispatch(formOf("a"));
+    const b = upload.dispatch(formOf("b"));
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    releaseAll();
+    expect(await Promise.all([a, b])).toEqual([{ n: 1 }, { n: 2 }]);
+  });
+
+  it("joins no pending dispatch made through another configureApi layer", async () => {
+    const first = gated();
+    const second = gated();
+    configureApi({ fetchFn: first.fetchFn });
+    const save = apiAction<string, { n: number }>({
+      name: "dedupe.layer",
+      request: (id) => ({ method: "POST", path: `/notes/${id}`, body: {} }),
+      dedupe: true,
+      error: false,
+    });
+    const a = save.dispatch("n1");
+    configureApi({ fetchFn: second.fetchFn });
+    const b = save.dispatch("n1");
+    await vi.waitFor(() => {
+      expect(second.fetchFn).toHaveBeenCalledTimes(1);
+    });
+    first.releaseAll();
+    second.releaseAll();
+    await Promise.all([a, b]);
+    expect(first.fetchFn).toHaveBeenCalledTimes(1);
   });
 });
 

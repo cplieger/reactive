@@ -110,9 +110,13 @@ export interface ApiErr {
    *  server's error body, which can spoof a reserved one. Disambiguate by
    *  `status` and `body`, never by `code` alone: reserved codes carry
    *  `status === 0`, except `"decode"` its real 2xx status and `"unexpected"`
-   *  (an answer not from {@link FetchConfig.wireVersion}'s API) its real
-   *  status with no `body`; a lifted code always the real non-2xx status. */
+   *  (an answer not from {@link FetchConfig.wireVersion}'s API, or an error
+   *  answer from it that is not an httpwire error envelope) its real status
+   *  with no `body`; a lifted code always the real non-2xx status. */
   readonly code?: string;
+  /** Set on an error answer `fetch` reached by following a redirect: it answers
+   *  another request, after this one may have run. */
+  readonly redirected?: true;
   /** Lifted from the error body's `request_id` / `requestId`, when present. */
   readonly requestId?: string;
   /** The parsed JSON body of the failed response, present when a real HTTP

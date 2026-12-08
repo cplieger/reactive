@@ -135,6 +135,28 @@ describe("a request spec carries one body", () => {
   });
 });
 
+describe("an apiAction spec's noEffect and preLookup", () => {
+  it.each([
+    ["noEffect", "name_taken"],
+    ["noEffect", [1]],
+    ["preLookup", { length: 0 }],
+    ["preLookup", [null]],
+  ])("refuses a %s of %j as invalid and final, sending nothing", async (list, value) => {
+    vi.mocked(notifyError).mockClear();
+    const fetchFn = okFetch();
+    configureApi({ fetchFn });
+    const outcome = await apiAction<void, unknown>({
+      name: "test.boundary.bad-list",
+      error: "Failed",
+      retryable: () => true,
+      request: () => ({ method: "POST", path: "/items", body: {}, [list]: value }) as never,
+    }).dispatch().outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
 describe("a sensitive apiAction whose definition gains retry and retryable", () => {
   it("makes one request against a retryable failure", async () => {
     const fetchFn = vi.fn(() => Promise.resolve(new Response("{}", { status: 503 })));

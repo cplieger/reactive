@@ -326,11 +326,13 @@ describe("a dedupe joiner's cancellation", () => {
     expect(await leader).toBe("shared");
   });
 
-  it("settles a cancelled joiner once when the leader's setup then throws", async () => {
+  it("settles a cancelled joiner once when the leader's setup then fails", async () => {
     const onSettled = vi.fn();
     const action = defineAction<void, string>({
       name: "joinable.setup_throws",
       dedupe: true,
+      // Scoped, so the leader starts after the joiner has joined and been cancelled.
+      scope: "s",
       idempotencyKey: () => {
         throw new Error("key generator failed");
       },
@@ -339,12 +341,15 @@ describe("a dedupe joiner's cancellation", () => {
     const ac = new AbortController();
 
     const leader = action.dispatch();
-    leader.catch(() => undefined);
     const joiner = action.dispatch(undefined, { signal: ac.signal, onSettled });
     ac.abort();
 
     expect(await joiner.outcome).toEqual(CANCELLED);
-    await expect(leader).rejects.toThrow("key generator failed");
+    await expect(leader).resolves.toBeNull();
+    expect(await leader.outcome).toMatchObject({
+      status: "error",
+      error: { message: "key generator failed", final: true },
+    });
     await drain();
     expect(onSettled).toHaveBeenCalledTimes(1);
   });

@@ -475,13 +475,24 @@ describe("defineAction — retryable error notification", () => {
   });
 
   it("retry handler resends a FormData argument with every entry, in order", async () => {
-    const forms: [string, string][][] = [];
+    const forms: Promise<string[][]>[] = [];
     const fetchFn = vi.fn<typeof fetch>((_url, init) => {
-      const body = init?.body;
+      // Parsed from the bytes as sent, so a file that lost its contents fails.
+      const sent = new Request("http://upload.test/", {
+        method: "POST",
+        body: init?.body ?? null,
+        headers: new Headers(init?.headers),
+      });
       forms.push(
-        body instanceof FormData
-          ? [...body].map(([k, v]) => [k, typeof v === "string" ? v : v.name])
-          : [],
+        sent
+          .formData()
+          .then((f) =>
+            Promise.all(
+              [...f].map(async ([k, v]) =>
+                typeof v === "string" ? [k, v] : [k, v.name, await v.text()],
+              ),
+            ),
+          ),
       );
       return Promise.resolve(
         new Response(forms.length === 1 ? "slow down" : "{}", {
@@ -506,10 +517,10 @@ describe("defineAction — retryable error notification", () => {
     });
     const entries = [
       ["tag", "a"],
-      ["file", "photo.png"],
+      ["file", "photo.png", "x"],
       ["tag", "b"],
     ];
-    expect(forms).toEqual([entries, entries]);
+    expect(await Promise.all(forms)).toEqual([entries, entries]);
   });
 });
 

@@ -1,11 +1,13 @@
-import { decodeEnvelope, MAX_ENVELOPE_BYTES, type ErrorEnvelope } from "@cplieger/httpwire";
+import type { ErrorEnvelope } from "@cplieger/httpwire";
 
 import { KEY } from "./key.js";
 import {
   callHook,
+  envelopeOf,
   fromApi,
   isStoppedRedirect,
-  readChunks,
+  mediaType,
+  readEnvelope,
   releaseQuietly,
   sfString,
   WIRE_VERSION,
@@ -643,11 +645,6 @@ export async function clientRequest<T, E extends string>(
   }
 }
 
-/** An error body's bytes; past httpwire's {@link MAX_ENVELOPE_BYTES} the read fails as it arrives. */
-async function readEnvelope(answer: Response): Promise<ArrayBuffer> {
-  return new Blob(await readChunks(answer, MAX_ENVELOPE_BYTES)).arrayBuffer();
-}
-
 /** `cancelled` or `timeout` when an abort source ended a body read, else `undefined`. */
 function abortedRead(
   winner: () => AbortSource | undefined,
@@ -656,15 +653,6 @@ function abortedRead(
   return source === undefined
     ? undefined
     : noAnswer(source === "caller" ? "cancelled" : "timeout", true);
-}
-
-/** The error envelope `bytes` hold, or `undefined`. */
-function envelopeOf(bytes: ArrayBuffer): ErrorEnvelope | undefined {
-  try {
-    return decodeEnvelope(bytes);
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -798,11 +786,6 @@ function imfFixdate(v: string): string {
     return `${day}, ${date.trim().padStart(2, "0")} ${mon} ${year} ${time} GMT`;
   }
   return v;
-}
-
-/** The answer's media type, type and subtype lowercased, parameters dropped. */
-function mediaType(headers: Headers): string {
-  return (headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
 }
 
 const STRING_TOKEN = /"(?:[^"\\]|\\.)*"/y;

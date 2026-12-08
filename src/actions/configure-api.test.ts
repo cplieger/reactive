@@ -40,14 +40,14 @@ describe("configureApi — baseUrl", () => {
     expect(mockFetch.mock.calls[0]![0]).toBe("https://api.example.com/v1/items/42");
   });
 
-  it("works without baseUrl (relative path)", async () => {
+  it("resolves the path against the page's base URL without baseUrl", async () => {
     mockFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     const action = apiAction<string>({
       name: "no.base",
       request: (id) => ({ method: "GET", path: `/items/${id}` }),
     });
     await action.dispatch("1");
-    expect(mockFetch.mock.calls[0]![0]).toBe("/items/1");
+    expect(mockFetch.mock.calls[0]![0]).toBe(new URL("/items/1", document.baseURI).href);
   });
 
   it("collapses the double slash when baseUrl ends with '/' and path starts with '/'", async () => {

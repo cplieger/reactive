@@ -57,6 +57,31 @@ export function safeStringify(args: unknown): string {
   }
 }
 
+/** Whether `args` holds a value JSON reads as `{}` though it is not a plain object, such as a
+ *  `FormData`, `Blob`, `Map` or stream, or a cycle: its default dedupe key would not tell two
+ *  different values apart. */
+export function unstableKey(args: unknown): boolean {
+  let unstable = false;
+  try {
+    JSON.stringify(args, (_key, value: unknown) => {
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        Object.keys(value).length === 0 &&
+        !("toJSON" in value)
+      ) {
+        const proto: unknown = Object.getPrototypeOf(value);
+        unstable ||= proto !== Object.prototype && proto !== null;
+      }
+      return value;
+    });
+  } catch {
+    return true;
+  }
+  return unstable;
+}
+
 /** "chat.delete" -> "Delete failed". */
 export function defaultErrorPrefix(name: string): string {
   const parts = name.split(".");

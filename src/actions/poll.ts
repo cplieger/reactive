@@ -22,6 +22,8 @@ export interface PollOptions<TResult = unknown> {
 }
 
 /** Start polling an action in the background and return its stop function.
+ *  Polling is for a repeatable operation: a poll whose failure may have run a
+ *  write (`mayHaveRun`) stops the loop, so it never sends that write again.
  *  Single-flight: a tick, focus-triggered ones included, that lands during a
  *  dispatch is dropped. The first poll runs at once unless the document is
  *  hidden, then waits until it is shown. `stop()` is idempotent, runs on page
@@ -79,14 +81,23 @@ export function pollAction<TArgs, TResult>(
     inFlight = true;
     try {
       // `silent` is read when the success notice would fire, so a poll stopped in flight fires none.
-      const result = await action.dispatch(args, {
+      const handle = action.dispatch(args, {
         signal: loop.signal,
         get silent() {
           return loop.signal.aborted;
         },
       });
+      const result = await handle;
+      const outcome = await handle.outcome;
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- state changes during async
       if (stopped) {
+        return;
+      }
+      if (
+        (outcome.status === "error" && outcome.error.mayHaveRun === true) ||
+        (outcome.status === "cancelled" && outcome.mayHaveRun === true)
+      ) {
+        stop();
         return;
       }
       if (result === null) {

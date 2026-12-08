@@ -9,7 +9,7 @@ vi.mock("./notifier.js", () => ({
 
 import { _resetApiConfigForTest, apiAction, configureApi } from "./api.js";
 import { IDEMPOTENCY_HEADER, _resetForTest as resetDefine } from "./define.js";
-import { _resetForTest as resetRegistry, getActionLog } from "./registry.js";
+import { _resetForTest as resetRegistry, getActionLog, subscribe } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { ActionError } from "./error.js";
 import { notifyError } from "./notifier.js";
@@ -456,6 +456,55 @@ describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(optimistic).toHaveBeenCalledTimes(1);
+    expect(messageOf(1)).toBe("Failed: it may already be saved; check before sending it again");
+    expect(retryOf(1)).toBeUndefined();
+  });
+
+  it("keeps a Retry's uncertainty and deadline when its optimistic update would throw on the click", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(T0);
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    let applied = 0;
+    const optimistic = () => {
+      applied += 1;
+      if (applied > 1) {
+        throw new Error("already applied");
+      }
+      return "op";
+    };
+    await save({ optimistic }).dispatch("a").outcome;
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(2);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(retryOf(1)?.until).toBe(T0 + WINDOW);
+    now.mockReturnValue(T0 + WINDOW);
+    retryOf(1)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(3);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(retryOf(2)).toBeUndefined();
+  });
+
+  it("sends nothing when the click reaches the send at its deadline", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(T0);
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    await save().dispatch("a").outcome;
+    // The resend is recorded pending just before its send; a slow listener carries it past the deadline.
+    const off = subscribe((instance) => {
+      if (instance.status === "pending") {
+        now.mockReturnValue(T0 + WINDOW);
+      }
+    });
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(2);
+    });
+    off();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(messageOf(1)).toBe("Failed: it may already be saved; check before sending it again");
     expect(retryOf(1)).toBeUndefined();
   });

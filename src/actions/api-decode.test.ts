@@ -9,6 +9,7 @@ vi.mock("./notifier.js", () => ({
   _resetNotifierForTest: vi.fn(),
 }));
 import { apiAction, configureApi } from "./api.js";
+import { defineAction } from "./define.js";
 import type { ApiErrorInfo } from "./api.js";
 import { ActionError, hasErrorString, retryNetwork } from "./error.js";
 import { notifyError, notifySuccess } from "./notifier.js";
@@ -387,5 +388,67 @@ describe("apiAction, a write's hooks never make it safe to resend", () => {
       expect(mockFetch).not.toHaveBeenCalled();
       expect(retryOf(0)).toBeDefined();
     });
+  });
+});
+
+describe("apiAction, a write's asynchronous hooks", () => {
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+
+  it("fails a 200 whose decode rejects as may have run, sent once, with no Retry", async () => {
+    mockFetch.mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
+    const outcome = await apiAction<string, unknown>({
+      name: "decode.async_reject",
+      request: (id) => ({ method: "POST", path: `/notes/${id}`, body: {} }),
+      decode: () => Promise.reject(new Error("bad shape")),
+      retryable: () => true,
+      retry: RETRY_STANDARD,
+      networkMode: "always",
+      error: "Save failed",
+    }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true } });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+
+  it("delivers an asynchronous decodeError's words with the write's outcome", async () => {
+    mockFetch.mockImplementation(() => Promise.resolve(new Response("<html>", { status: 502 })));
+    const outcome = await apiAction<string>({
+      name: "decode.async_error",
+      request: (id) => ({ method: "POST", path: `/notes/${id}`, body: {} }),
+      decodeError: () =>
+        Promise.resolve({ kind: "error", error: { message: "Server busy" } }) as never,
+      retryable: () => true,
+      error: "Save failed",
+    }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { message: `Server busy: ${MAY_HAVE_RUN}`, mayHaveRun: true },
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+});
+
+describe("defineAction, a plain thrown error that carries safety flags", () => {
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+
+  it.each([
+    ["mayHaveRun", { mayHaveRun: true }],
+    ["final", { final: true }],
+  ])("keeps %s, running once with no Retry", async (_name, flags) => {
+    const run = vi.fn(async () => {
+      throw Object.assign(new Error("lost"), flags);
+    });
+    const outcome = await defineAction<string, string>({
+      name: "plain.flagged",
+      run,
+      retryable: () => true,
+      retry: RETRY_STANDARD,
+      networkMode: "always",
+      error: "Failed",
+    }).dispatch("x").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: flags });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
   });
 });

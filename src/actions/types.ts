@@ -190,8 +190,8 @@ export interface Action<TArgs, TResult> {
    *  and a per-dispatch abort() method (RTK pattern). */
   dispatch(args: TArgs, opts?: DispatchOptions<TArgs, TResult>): DispatchHandle<TResult>;
 
-  /** Cancel all in-flight instances. Each instance moves to status
-   *  "cancelled" and run()'s signal aborts. */
+  /** Abort the signal of every in-flight instance. One that ends on the
+   *  abort is "cancelled"; a run() that resolves anyway is a success. */
   cancel(): void;
 }
 

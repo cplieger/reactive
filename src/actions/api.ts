@@ -7,7 +7,7 @@ import { isStrings } from "../fetch/client.js";
 import { createFetch } from "../fetch/instance.js";
 import { KEY } from "../fetch/key.js";
 import type { FetchInstance } from "../fetch/instance.js";
-import { jsonPayload, ownField, sfString } from "../fetch/request.js";
+import { joinUrl, jsonPayload, ownField, sfString } from "../fetch/request.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
@@ -15,8 +15,14 @@ import { createAction, IDEMPOTENCY_HEADER } from "./define.js";
 import { copyBody } from "./define-helpers.js";
 import { ActionError, toActionError } from "./error.js";
 import type { Action, ActionDefinition, ActionErrorLike, RequestSpec } from "./types.js";
-import { failedAttempt, NO_LISTS, writeOutcome } from "./write-outcome.js";
-import type { Lists, Sends, WriteOutcome } from "./write-outcome.js";
+import {
+  failedAttempt,
+  NO_LISTS,
+  windowEnded,
+  windowEndedFailure,
+  writeOutcome,
+} from "./write-outcome.js";
+import type { Failed, Lists, Sends } from "./write-outcome.js";
 
 const JSON_CT = "application/json";
 
@@ -26,8 +32,9 @@ export interface ApiConfig {
   /** Base URL prepended to every RequestSpec.path (e.g. "https://api.example.com/v1").
    *  `RequestSpec.path` is treated as a RELATIVE path: when this is set, an absolute or
    *  protocol-relative path cannot override the origin (it is kept as a path segment).
-   *  When this is UNSET, `RequestSpec.path` is passed to fetch() verbatim, so the caller
-   *  owns the full URL and must never pass untrusted input as the whole path. */
+   *  When this is UNSET, `RequestSpec.path` is the whole URL, so the caller owns it and
+   *  must never pass untrusted input as the whole path. Either way the URL is resolved
+   *  against the page's base URL once per dispatch, and fetch() receives it absolute. */
   readonly baseUrl?: string;
   /** Inject headers on every request. Receives current headers + the request spec.
    *  Mutate and/or return the headers object. May be async (e.g. to read a token store). */
@@ -61,13 +68,14 @@ interface ApiLayer {
   readonly fetch: FetchInstance;
   readonly config: ApiConfig;
   readonly prepareHeaders: ApiConfig["prepareHeaders"];
+  /** Joined here, not by `fetch`, so a dispatch resolves its destination once. */
+  readonly baseUrl: string | undefined;
   /** `wireVersion` is set: the API is httpwire's. */
   readonly httpwire: boolean;
 }
 
 /** The settings configureApi hands its fetch instance as they are. */
 const FETCH_SETTINGS = [
-  "baseUrl",
   "credentials",
   "redirect",
   "fetchFn",
@@ -81,6 +89,7 @@ const NO_LAYER: ApiLayer = {
   fetch: createFetch(),
   config: {},
   prepareHeaders: undefined,
+  baseUrl: undefined,
   httpwire: false,
 };
 
@@ -106,6 +115,7 @@ export function configureApi(config: ApiConfig): void {
     fetch: createFetch(fetchConfig),
     config,
     prepareHeaders: own.prepareHeaders,
+    baseUrl: own.baseUrl,
     httpwire: own.wireVersion !== undefined,
   };
 }
@@ -180,58 +190,73 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
 /**
  * Build an Action that sends `def.request`'s {@link RequestSpec} through the
  * layer {@link configureApi} set (an isolated `@cplieger/reactive/fetch`
- * instance). Every hook is called as a method of `def`. A keyed dispatch
- * builds its request once, and every retry and the notification's Retry
- * resend those same bytes and headers. A write's failure is classified by
- * `writeOutcome` before `decodeError` runs, and no hook can unmark it.
+ * instance). Every hook is called as a method of `def`. A dispatch builds its
+ * request once, and every retry and the Retry resend its URL, headers and
+ * bytes. A write's failure is classified as may-have-run or not before
+ * `decodeError` runs, and no hook can clear `mayHaveRun`, `final` or `manualRetry`.
  */
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
-  return createAction<TArgs, TResult, TOp>(def, () => {
-    // Taken when dispatch() is called, before any callback or scope queue, so
-    // a configureApi call after it cannot change how this dispatch is sent.
-    const layer = apiLayer;
-    const sends: Sends = { uncertain: false };
-    let keyed: Promise<Call<TResult>> | undefined;
-    let write = false;
-    let windowMs: number | undefined;
-    return async (args, signal, ctx) => {
-      const key = ctx?.idempotencyKey;
-      const build = async (): Promise<Call<TResult>> => {
-        const spec = def.request(args);
-        const { method } = spec;
-        write = method !== "GET" && method !== "HEAD";
-        const call = await prepareCall<TResult>(layer, spec, method, key);
-        ({ windowMs } = call);
-        return call;
-      };
-      let failed: Failed;
-      try {
-        const call = await (key === undefined
-          ? build()
-          : (keyed ??= build().catch((e: unknown) => {
-              // Nothing was sent, so the next attempt builds the request again.
-              keyed = undefined;
-              throw e;
-            })));
-        sends.firstAt ??= Date.now();
-        const sent = await sendCall(layer, def, call, sends, signal);
-        if (sent.ok) {
-          return sent.value;
+  return createAction<TArgs, TResult, TOp>(
+    def,
+    () => {
+      // Taken when dispatch() is called, before any callback or scope queue, so
+      // a configureApi call after it cannot change how this dispatch is sent.
+      const layer = apiLayer;
+      const sends: Sends = { uncertain: false };
+      let prepared: Promise<Call<TResult>> | undefined;
+      let write = false;
+      let windowMs: number | undefined;
+      return async (args, signal, ctx) => {
+        const key = ctx?.idempotencyKey;
+        const build = async (): Promise<Call<TResult>> => {
+          const spec = def.request(args);
+          const { method } = spec;
+          write = method !== "GET" && method !== "HEAD";
+          const call = await prepareCall<TResult>(layer, spec, method, key);
+          ({ windowMs } = call);
+          return call;
+        };
+        const keyed = key !== undefined;
+        const fail = (f: Failed): never => {
+          throw failedAttempt(sends, f.error, f.outcome, {
+            keyed,
+            windowMs,
+            manualRetry: layer.httpwire && write,
+          });
+        };
+        let call: Call<TResult>;
+        try {
+          // Built once, so every attempt and the Retry send the dispatch's request, never a rebuilt one.
+          call = await (prepared ??= build().catch((e: unknown) => {
+            // Nothing was sent, so the next attempt builds the request again.
+            prepared = undefined;
+            throw e;
+          }));
+        } catch (e) {
+          // A throw from request, prepareHeaders or prepareCall's checks: nothing was sent.
+          return fail({
+            error: toActionError(e),
+            outcome: sends.uncertain ? "mayHaveRun" : "notRun",
+          });
         }
-        failed = sent;
-      } catch (e) {
-        // A throw from request, prepareHeaders or prepareCall's checks: nothing was sent.
-        failed = { error: toActionError(e), outcome: sends.uncertain ? "mayHaveRun" : "notRun" };
-      }
-      throw failedAttempt(sends, failed.error, failed.outcome, {
-        keyed: key !== undefined,
-        windowMs,
-        manualRetry: layer.httpwire && write,
-      });
-    };
-  });
+        // Checked at the send, after every callback the click ran.
+        if (windowEnded(sends, keyed, windowMs)) {
+          return fail(windowEndedFailure());
+        }
+        sends.firstAt ??= Date.now();
+        let sent: Awaited<ReturnType<typeof sendCall<TResult>>>;
+        try {
+          sent = await sendCall(layer, def, call, sends, signal);
+        } catch (e) {
+          sent = { ok: false, error: toActionError(e), outcome: write ? "mayHaveRun" : "notRun" };
+        }
+        return sent.ok ? sent.value : fail(sent);
+      };
+    },
+    () => apiLayer,
+  );
 }
 
 /** A request built once: what `requestRaw` sends, less the signal. */
@@ -239,16 +264,12 @@ interface Call<T> {
   readonly spec: RequestSpec;
   readonly method: RequestSpec["method"];
   readonly path: string;
+  /** The absolute URL every send of the call goes to. */
+  readonly url: string;
   readonly opts: RequestOptions<T>;
   /** The spec's `replay.windowMs`. */
   readonly windowMs: number | undefined;
   readonly lists: Lists;
-}
-
-/** A failed attempt: the error's words and what the attempt proves about the write. */
-interface Failed {
-  readonly error: ActionErrorLike;
-  readonly outcome: WriteOutcome;
 }
 
 /** `ActionError("…", { code: "invalid", final: true })`: the same request is refused again. */
@@ -305,12 +326,21 @@ async function prepareCall<T>(
   // Encoded here and sent as a raw body, so the fetch layer adds no
   // Content-Type after prepareHeaders and the hook's headers are final.
   const encoded = body == null ? undefined : encodeJson(body);
+  // Copied before any await, so a later change to the caller's object reaches no send.
+  const raw = rawBody === undefined ? undefined : copyBody(rawBody);
+  // Encoded once, so every send carries the same multipart bytes under the same boundary.
+  const form = raw instanceof FormData ? new Response(raw) : undefined;
+  const url = destination(layer.baseUrl, path);
   const specHeaders = ownField(spec, "headers");
   const expected = ownField(spec, "expect");
   // Content-Type is set before prepareHeaders so the hook can see/override it.
   const headers = new Headers();
   if (encoded !== undefined) {
     headers.set("Content-Type", JSON_CT);
+  }
+  const formType = form?.headers.get("Content-Type");
+  if (formType != null) {
+    headers.set("Content-Type", formType);
   }
   if (idempotencyKey !== undefined && !KEY.test(idempotencyKey)) {
     throw invalid("idempotency key is not 22 to 255 base64url characters");
@@ -320,14 +350,15 @@ async function prepareCall<T>(
       headers.set(k, v);
     }
   }
-  // A returned Headers wins (RTK convention), copied so a hook that hands every call one
-  // object cannot change this call's headers or key later.
+  // A returned Headers wins (RTK convention), copied as soon as the hook returns it, so a hook
+  // that hands every call one object cannot change this call's headers or key later.
   const prepare = layer.prepareHeaders;
-  const prepared =
-    prepare === undefined
-      ? undefined
-      : await Reflect.apply(prepare, layer.config, [headers, { spec }]);
-  const effectiveHeaders = new Headers(prepared ?? headers);
+  const returned =
+    prepare === undefined ? undefined : Reflect.apply(prepare, layer.config, [headers, { spec }]);
+  const effectiveHeaders =
+    returned instanceof Promise
+      ? await returned.then((h) => new Headers(h ?? headers))
+      : new Headers(returned ?? headers);
 
   // Stamped after every hook, so neither the spec nor the hook can change or drop the key.
   if (idempotencyKey !== undefined) {
@@ -344,9 +375,10 @@ async function prepareCall<T>(
   if (expected !== undefined) {
     opts.expect = expected;
   }
-  if (rawBody !== undefined) {
-    // Copied once, so every send of the call carries the bytes of the dispatch.
-    opts.rawBody = copyBody(rawBody);
+  if (form !== undefined) {
+    opts.rawBody = await form.arrayBuffer();
+  } else if (raw !== undefined) {
+    opts.rawBody = raw;
   } else if (encoded !== undefined) {
     opts.rawBody = jsonPayload(encoded, effectiveHeaders);
   }
@@ -354,6 +386,7 @@ async function prepareCall<T>(
     spec,
     method,
     path,
+    url,
     opts,
     windowMs: windowMs as number | undefined,
     lists,
@@ -372,13 +405,16 @@ async function sendCall<T>(
   const write = method !== "GET" && method !== "HEAD";
   const result = await layer.fetch.requestRaw<T>(
     method,
-    path,
+    call.url,
     Object.assign(Object.create(null) as RequestOptions<T>, call.opts, { signal }),
   );
   if (result.ok) {
     if (hooks.decode !== undefined) {
       try {
-        return { ok: true, value: hooks.decode(result.data, { status: result.status, spec }) };
+        const value = await Promise.resolve(
+          hooks.decode(result.data, { status: result.status, spec }),
+        );
+        return { ok: true, value };
       } catch (e) {
         // A write's server answered success, so its effect is unknown.
         return { ok: false, error: toActionError(e), outcome: write ? "mayHaveRun" : "notRun" };
@@ -411,15 +447,17 @@ async function sendCall<T>(
     return { ok: false, error: base, outcome };
   }
   try {
-    const decision = hooks.decodeError(
-      {
-        status: result.status,
-        message: result.error,
-        ...(result.code !== undefined && { code: result.code }),
-        ...(result.body !== undefined && { body: result.body }),
-        ...(result.headers !== undefined && { headers: result.headers }),
-      },
-      { spec },
+    const decision = await Promise.resolve(
+      hooks.decodeError(
+        {
+          status: result.status,
+          message: result.error,
+          ...(result.code !== undefined && { code: result.code }),
+          ...(result.body !== undefined && { body: result.body }),
+          ...(result.headers !== undefined && { headers: result.headers }),
+        },
+        { spec },
+      ),
     );
     if (decision === undefined) {
       return { ok: false, error: base, outcome };
@@ -472,6 +510,21 @@ function actionErrorFromApiErr(err: ApiErr): ActionError {
     opts.code = code;
   }
   return new ActionError(error, opts);
+}
+
+/** `path` joined to `baseUrl` and resolved against the page's base URL, where the runtime has one. */
+function destination(baseUrl: string | undefined, path: string): string {
+  const g = globalThis as {
+    readonly document?: { readonly baseURI: string };
+    readonly location?: { readonly href: string };
+  };
+  const base = g.document?.baseURI ?? g.location?.href;
+  try {
+    const joined = joinUrl(baseUrl, path);
+    return base === undefined ? joined : new URL(joined, base).href;
+  } catch (e) {
+    throw invalid("request path is not a URL", e);
+  }
 }
 
 /** `body` as JSON, or an `invalid` ActionError when it has no JSON form. */

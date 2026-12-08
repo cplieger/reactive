@@ -63,7 +63,18 @@ export function hasErrorString(v: unknown): v is { error: string } {
   return typeof v.error === "string";
 }
 
-/** Coerce any thrown value into an ActionErrorLike snapshot. */
+/** The safety flags a thrown value sets to `true` itself, which a snapshot of it keeps. */
+function flagsOf(e: object): Pick<ActionErrorLike, "mayHaveRun" | "final" | "manualRetry"> {
+  const f = e as { mayHaveRun?: unknown; final?: unknown; manualRetry?: unknown };
+  return {
+    ...(f.mayHaveRun === true && { mayHaveRun: true }),
+    ...(f.final === true && { final: true }),
+    ...(f.manualRetry === true && { manualRetry: true }),
+  };
+}
+
+/** Coerce any thrown value into an ActionErrorLike snapshot; a thrown value's own `mayHaveRun`,
+ *  `final` and `manualRetry` are kept. */
 export function toActionError(e: unknown): ActionErrorLike {
   if (e instanceof ActionError) {
     const r: {
@@ -126,6 +137,7 @@ export function toActionError(e: unknown): ActionErrorLike {
     const r: { message: string; status?: number; code?: string; cause: unknown } = {
       message: e.message,
       cause: e,
+      ...flagsOf(e),
     };
     if (status !== undefined) {
       r.status = status;
@@ -143,6 +155,7 @@ export function toActionError(e: unknown): ActionErrorLike {
     const r: { message: string; status?: number; code?: string; cause: unknown } = {
       message,
       cause: e,
+      ...flagsOf(e),
     };
     if (status !== undefined) {
       r.status = status;
