@@ -51,7 +51,7 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
     ["a first copy's account_mismatch", http("account_mismatch", true, true), "notRun"],
     ["idempotency_record_expired", http("idempotency_record_expired", true, false), "mayHaveRun"],
     ["idempotency_record_stale", http("idempotency_record_stale", true, false), "mayHaveRun"],
-    ["store_unavailable", http("store_unavailable", true, false), "mayHaveRun"],
+    ["a first copy's store_unavailable", http("store_unavailable", true, true), "notRun"],
     ["internal_error", http("internal_error", false, false), "mayHaveRun"],
     ["the handler's timeout code", http("timeout", false, false), "mayHaveRun"],
     ["outcome_unknown", http("outcome_unknown", false, false), "mayHaveRun"],
@@ -164,6 +164,7 @@ describe("keyedAction settles", () => {
       false,
     ],
     ["a library code without noEffect", http("not_found", false, false), true],
+    ["store_unavailable", http("store_unavailable", true, true), true],
   ])("%s on a copy after a lost reply as mayHaveRun", async (_name, result, sendable) => {
     const action = keyedAction(WINDOW);
     await action.send(() => Promise.resolve(LOST));

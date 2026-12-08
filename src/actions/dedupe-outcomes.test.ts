@@ -7,6 +7,7 @@ vi.mock("./notifier.js", () => ({
   notifyError: vi.fn(),
   _resetNotifierForTest: vi.fn(),
 }));
+import { _resetApiConfigForTest, apiAction, configureApi } from "./api.js";
 import { defineAction, _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
@@ -16,6 +17,7 @@ beforeEach(() => {
   resetDefine();
   resetRegistry();
   resetCleanup();
+  _resetApiConfigForTest();
   vi.clearAllMocks();
 });
 
@@ -73,6 +75,39 @@ describe("deduped joiner of a cancelled primary", () => {
 
     await expect(outcomeOrPending(joiner.outcome)).resolves.toEqual({ status: "cancelled" });
     await expect(primary.outcome).resolves.toEqual({ status: "cancelled" });
+  });
+});
+
+describe("deduped joiner of a write cancelled after it was sent", () => {
+  it("carries the primary's mayHaveRun", async () => {
+    const fetchFn = vi.fn<typeof fetch>(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        }),
+    );
+    configureApi({ fetchFn });
+    const action = apiAction<string>({
+      name: "dedupe.cancel_sent_write",
+      request: (id) => ({ method: "POST", path: `/api/notes/${id}`, body: {} }),
+      dedupe: true,
+      networkMode: "always",
+      error: false,
+    });
+
+    const primary = action.dispatch("n1");
+    const joiner = action.dispatch("n1");
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+    primary.abort();
+
+    const want = { status: "cancelled", mayHaveRun: true };
+    await expect(primary.outcome).resolves.toEqual(want);
+    await expect(outcomeOrPending(joiner.outcome)).resolves.toEqual(want);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
 

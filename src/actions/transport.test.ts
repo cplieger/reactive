@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { resetActionFramework } from "./test-helpers/action-test-setup.js";
 import { configureTransport, transportAction, _resetTransportForTest } from "./transport.js";
 import { getActionLog } from "./registry.js";
+import { retryNetwork } from "./error.js";
+import { notifyError } from "./notifier.js";
+import { RETRY_STANDARD } from "./types.js";
 
 vi.mock("./notifier.js", () => ({
   configure: vi.fn(),
@@ -190,5 +193,109 @@ describe("transportAction — idempotency key", () => {
     expect(mockSend).toHaveBeenCalledTimes(1);
     const sent = mockSend.mock.calls[0]![0] as { idempotency_key?: string };
     expect(sent.idempotency_key).toEqual(expect.any(String));
+  });
+});
+
+describe("transportAction, a command that may have been delivered", () => {
+  const WINDOW = 60_000;
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  interface Doc {
+    doc: { text: string };
+  }
+  const unkeyed = () =>
+    transportAction<{ chatID: string }>({
+      name: "test.transport_start",
+      command: ({ chatID }) => ({ type: "start", chat_id: chatID }),
+      retryable: retryNetwork,
+      retry: RETRY_STANDARD,
+      error: "Start failed",
+    });
+  // A non-literal definition, so the rows can pass options the type gains with the fix.
+  const keyed = (over: Record<string, unknown>, command: (a: Doc) => { type: string }) => {
+    const def = {
+      name: "test.transport_keyed",
+      idempotencyKey: true,
+      retryable: () => true,
+      error: "Save failed",
+      command,
+      ...over,
+    };
+    return transportAction<Doc>(def);
+  };
+
+  it("fails an unkeyed timeout after sending as mayHaveRun, sent once, with no Retry", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 0, code: "timeout" });
+    const outcome = await unkeyed().dispatch({ chatID: "c1" }).outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "timeout", mayHaveRun: true },
+    });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+
+  it("retries a timeout the adapter knows was never sent", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 0, code: "timeout", sent: false });
+    const outcome = await unkeyed().dispatch({ chatID: "c1" }).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "timeout" } });
+    expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+    expect(mockSend).toHaveBeenCalledTimes(3);
+  });
+
+  it("fails a throwing adapter as mayHaveRun, called once, with no Retry", async () => {
+    mockSend.mockRejectedValue(new Error("boom"));
+    const action = transportAction<{ chatID: string }>({
+      name: "test.transport_throws",
+      command: ({ chatID }) => ({ type: "start", chat_id: chatID }),
+      retryable: () => true,
+      retry: RETRY_STANDARD,
+      error: "Start failed",
+    });
+    const outcome = await action.dispatch({ chatID: "c1" }).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true } });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+
+  it("resends the command pinned at dispatch, under its key, after a lost reply", async () => {
+    const command = vi.fn((a: Doc) => ({ type: "save", doc: a.doc }));
+    const arg: Doc = { doc: { text: "t" } };
+    const sent: unknown[] = [];
+    mockSend.mockImplementation((cmd: unknown) => {
+      sent.push(structuredClone(cmd));
+      if (sent.length > 1) {
+        return Promise.resolve({ ok: true, status: 200 });
+      }
+      arg.doc.text = "changed";
+      return Promise.resolve({ ok: false, status: 0, code: "network" });
+    });
+    const outcome = await keyed({ replay: { windowMs: WINDOW } }, command).dispatch(arg).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true } });
+    expect(outcome.status === "error" && outcome.error.final).toBeFalsy();
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(mockSend).toHaveBeenCalledTimes(2);
+    });
+    expect(sent[0]).toMatchObject({ doc: { text: "t" }, idempotency_key: expect.any(String) });
+    expect(sent[1]).toEqual(sent[0]);
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails a keyed lost reply as final when the action gives no replay window", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
+    const action = keyed({}, (a) => ({ type: "save", doc: a.doc }));
+    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true, final: true } });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])("refuses a replay window of %s at definition", (windowMs) => {
+    expect(() => keyed({ replay: { windowMs } }, (a) => ({ type: "save", doc: a.doc }))).toThrow(
+      TypeError,
+    );
+    expect(mockSend).not.toHaveBeenCalled();
   });
 });
