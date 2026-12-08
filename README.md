@@ -130,7 +130,7 @@ When `count.value = 1` returns, every effect that depends on `count` has already
 - [Signals, stores and collections](docs/signals.md) and [Building and updating the DOM](docs/dom.md) give the exact rules of `/signal` and `/dom`.
 - [Results and errors](docs/results.md), [Requests, timeouts and runtimes](docs/requests.md) and [Base URLs and untrusted responses](docs/security-model.md) cover `/fetch`. [The client transport](docs/transport.md) covers `clientRequest` and keyed writes.
 - [Dispatch lifecycle](docs/lifecycle.md), [HTTP and streaming actions](docs/http.md) and [UI and polling helpers](docs/helpers.md) cover `/actions`.
-- [Routes and the router](docs/router.md) covers `/router`. In 2.6.0-dev, the codec set may still change.
+- [Routes and the router](docs/router.md) covers `/router`. In 2.5.0-dev, the codec set may still change.
 - [Moving to reactive 2.4](docs/migrating.md) maps each import from `@cplieger/ui` 1.x and lists what changed since reactive 2.3.
 
 ## Credits

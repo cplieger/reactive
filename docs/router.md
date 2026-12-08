@@ -2,7 +2,7 @@
 
 This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere; `startRouter` needs a browser.
 
-In 2.6.0-dev, the codec set may still change.
+In 2.5.0-dev, the codec set may still change.
 
 ## Declaring routes
 
