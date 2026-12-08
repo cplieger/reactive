@@ -211,6 +211,18 @@ describe("apiAction over a Keyed row", () => {
     expect(row.keys).toHaveLength(1);
   });
 
+  it("leaves an unkeyed write that may have run not final", async () => {
+    mockFetch.mockRejectedValue(new TypeError("connection reset"));
+    const outcome = await apiAction<undefined>({
+      name: "test.unkeyed_no_window",
+      request: () => ({ method: "POST", path: "/api/notes", body: {} }),
+      retryable: () => true,
+      error: false,
+    }).dispatch(undefined).outcome;
+    expect(outcome.status === "error" && outcome.error.mayHaveRun).toBe(true);
+    expect(outcome.status === "error" && outcome.error.final).toBeUndefined();
+  });
+
   it.each([0, -1, 1.5])("fails a replay window of %s as invalid, sending nothing", async (w) => {
     const action = apiAction<undefined>({
       name: "test.idem_bad_window",

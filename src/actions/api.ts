@@ -200,7 +200,8 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
       // Past the row's window the server no longer knows the key and would run the write again.
       if (
         sends.uncertain &&
-        (windowMs === undefined || Date.now() - (sends.firstAt ?? 0) >= windowMs)
+        windowMs !== undefined &&
+        Date.now() - (sends.firstAt ?? 0) >= windowMs
       ) {
         throw new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true });
       }
@@ -210,7 +211,7 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
       } catch (e) {
         const err = toActionError(e);
         sends.uncertain ||= err.mayHaveRun === true;
-        // With no window, the guard above refuses every resend under the key, so no Retry is offered.
+        // With no window, a copy that may have run is never resent under its key, so the error is final.
         const final =
           err.final === true || (call.keyed && sends.uncertain && windowMs === undefined);
         // An httpwire write is resent only by the person, from the notification's Retry.

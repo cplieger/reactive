@@ -26,7 +26,7 @@ A throw from `onSuccess`, `onError`, `onSettled`, `rollback` or a notification m
 - `success` on a definition sets the success message. With no `success`, nothing is shown.
 - `error` on a definition sets the error message. A string becomes `"<your text>: <error message>"`, a function returns the whole message, and `false` shows nothing.
 - With no `error`, the message is built from the last part of the action name, so `chat.delete` shows `"Delete failed: <error message>"`.
-- When the error passes the action's `retryable` classifier, `error(msg, retry)` also receives a retry handler that dispatches the same arguments again.
+- When the error passes the action's `retryable` classifier and may be resent, `error(msg, retry)` also receives a retry handler that dispatches the same arguments again. [Writes that may have run](#writes-that-may-have-run) and [Sensitive actions](#sensitive-actions) list the errors that get none.
 - `dispatch(args, { silent: true })` skips the success message for one call. Errors still show.
 
 An error message can carry text from the server's response, so render it as text, never as HTML.
