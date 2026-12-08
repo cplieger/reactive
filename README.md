@@ -2,7 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@cplieger/reactive)](https://www.npmjs.com/package/@cplieger/reactive) [![JSR](https://jsr.io/badges/@cplieger/reactive)](https://jsr.io/@cplieger/reactive) [![Mutation (TS)](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/cplieger/reactive/badges/mutation-ts.json)](https://github.com/cplieger/reactive/issues?q=label%3Astryker-tracker)
 
-`@cplieger/reactive` lets you build a TypeScript browser app without a framework, from signals, keyed DOM rendering, typed JSON requests and server actions.
+`@cplieger/reactive` lets you build a TypeScript browser app without a framework, from signals, keyed DOM rendering, typed JSON requests, server actions and a router.
 
 It replaces the change listeners, list re-renders, `try`/`catch` blocks and loading flags you would otherwise write between state, the server and the page. Its one runtime dependency is [`@cplieger/httpwire`](https://github.com/cplieger/go/tree/dev/httpwire), whose error-body reader the client transport uses. It ships as ESM-only TypeScript source, so it needs a bundler or runtime that compiles TypeScript 6 or later. It ships no widgets, icons or stylesheets. Those are in [`@cplieger/ui`](https://github.com/cplieger/ui). It is licensed under Apache-2.0.
 
@@ -14,6 +14,7 @@ It replaces the change listeners, list re-renders, `try`/`catch` blocks and load
 - `createCollection` and `bindList` render a keyed list: a changed item repaints only its row, and a reorder keeps the existing rows.
 - `el` builds elements without HTML strings, and `patch` updates a subtree in place, so focus and scroll position survive a re-render.
 - Requests never throw, and actions add optimistic updates, rollback and retry for failures you mark as transient.
+- A route table gives each screen one canonical address with typed query values, and the router asks before leaving unsaved work, restores focus and scroll on Back, and makes dialogs routes.
 - No subpath touches the DOM at import, so each one loads under Node, Deno, Bun or Workers.
 
 Consider [Solid](https://github.com/solidjs/solid) if you want components, JSX and server-side rendering. Consider [TanStack Query](https://tanstack.com/query/latest) if you also need a server-state cache.
@@ -86,6 +87,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 | `@cplieger/reactive/fetch` | typed JSON requests, and the client transport for an API built on httpwire |
 | `@cplieger/reactive/actions` | server actions |
 | `@cplieger/reactive/actions/testing` | `resetActionFramework` for tests |
+| `@cplieger/reactive/router` | the route table, its codecs and the router |
 
 `package.json` sets `"sideEffects": false`, so a bundler drops every subpath you do not import.
 
@@ -97,6 +99,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 - Requests, from `/fetch`: `createFetch` with its `apiGet`, `apiPost`, `apiPut`, `apiPatch` and `apiDelete` helpers, `withTimeout`, `API_TIMEOUT_MS` and the `RedirectMode` type of the `redirect` setting. A refused redirect fails with the code `redirect` and status 0. `HttpMethod` includes `HEAD` and `OPTIONS`. An instance given `wireVersion` checks each answer's `Wire-Version`, and fails an answer from elsewhere with the code `unexpected`.
 - The client transport, from `/fetch`: `configureClient`, `clientRequest`, `accountHintOf`, `keyedAction` and `newIdempotencyKey`. They are new in 2.5.0-dev and can still change before 2.5.0.
 - Actions, from `/actions`: `configure`, `configureApi`, `configureTransport`, `defineAction`, `apiAction`, `transportAction`, the errors and retry policy `ActionError`, `hasErrorString`, `classifyFetchError`, `retryNetwork` and `RETRY_STANDARD`, the idempotency names `IDEMPOTENCY_HEADER` and `IDEMPOTENCY_COMMAND_FIELD`, the helpers `debouncedDispatch`, `pollAction`, `pollUntil`, `bindLoadingState`, `withAsyncFeedback` and `registerCleanup`, and the state reads `isPending`, `pendingCount`, `subscribeToActions`, `subscribeByName` and `getActionLog`.
+- Routing, from `/router`: `defineRoutes`, `query`, `queryAll`, `codec` with `oneOf`, `text`, `int`, `flag` and `localPath`, and `startRouter`, whose router has `current`, `go`, `guard`, `shown` and `bindDialog`.
 
 The full reference, generated from the doc comments, is on [JSR](https://jsr.io/@cplieger/reactive/doc).
 
@@ -120,12 +123,14 @@ When `count.value = 1` returns, every effect that depends on `count` has already
 - The signal and DOM modules leave out ownership outside a root, an `onMount` lifecycle, server-side rendering, Suspense, a custom scheduler, a flush barrier such as `flushSync`, and controlled form inputs. [What the signal and DOM modules leave out](docs/signal-non-goals.md) gives the reasons.
 - The fetch module leaves out retries, interceptor chains, response caching, changeable settings and streamed responses. [What the fetch module leaves out](docs/fetch-non-goals.md) gives the reasons.
 - The actions module leaves out a query cache, framework adapters, a throttle helper and batch dispatch. [What the actions module leaves out](docs/actions-non-goals.md) gives the reasons.
+- The router leaves out a path prefix for an app served below `/` and restoring a page from the back-forward cache. [Routes and the router](docs/router.md#unsupported-by-design) lists them.
 
 ## Documentation
 
 - [Signals, stores and collections](docs/signals.md) and [Building and updating the DOM](docs/dom.md) give the exact rules of `/signal` and `/dom`.
 - [Results and errors](docs/results.md), [Requests, timeouts and runtimes](docs/requests.md) and [Base URLs and untrusted responses](docs/security-model.md) cover `/fetch`. [The client transport](docs/transport.md) covers `clientRequest` and keyed writes.
 - [Dispatch lifecycle](docs/lifecycle.md), [HTTP and streaming actions](docs/http.md) and [UI and polling helpers](docs/helpers.md) cover `/actions`.
+- [Routes and the router](docs/router.md) covers `/router`. In 2.6.0-dev, the codec set may still change.
 - [Moving to reactive 2.4](docs/migrating.md) maps each import from `@cplieger/ui` 1.x and lists what changed since reactive 2.3.
 
 ## Credits

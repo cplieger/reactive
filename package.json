@@ -9,7 +9,8 @@
     "./dom": "./src/dom/index.ts",
     "./fetch": "./src/fetch/index.ts",
     "./actions": "./src/actions/index.ts",
-    "./actions/testing": "./src/actions/testing.ts"
+    "./actions/testing": "./src/actions/testing.ts",
+    "./router": "./src/router/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -33,9 +34,9 @@
     "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "fast-check": "4.11.0",
-    "knip": "6.50.0",
+    "knip": "6.51.1",
     "playwright": "1.65.2",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "rolldown": "1.4.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.74.0",
@@ -55,7 +56,7 @@
     "!src/**/*-setup.ts",
     "!src/**/test-helpers/**"
   ],
-  "description": "Build framework-free TypeScript browser apps from signals, keyed DOM rendering, typed JSON requests and server actions",
+  "description": "Build framework-free TypeScript browser apps from signals, keyed DOM rendering, typed JSON requests, server actions and a router",
   "license": "Apache-2.0",
   "types": "./src/index.ts",
   "publishConfig": {
@@ -80,6 +81,7 @@
     "store",
     "fetch",
     "actions",
+    "router",
     "optimistic-updates",
     "zero-dependency",
     "typescript"

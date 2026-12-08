@@ -8,7 +8,8 @@
     "./dom": "./src/dom/index.ts",
     "./fetch": "./src/fetch/index.ts",
     "./actions": "./src/actions/index.ts",
-    "./actions/testing": "./src/actions/testing.ts"
+    "./actions/testing": "./src/actions/testing.ts",
+    "./router": "./src/router/index.ts"
   },
   "imports": {
     "@cplieger/httpwire": "npm:@cplieger/httpwire@1.0.0-dev.20"
