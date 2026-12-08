@@ -530,7 +530,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     if (def.dedupe === undefined || def.dedupe === false) {
       return null;
     }
-    // Two different forms or files both read `{}`, so default dedupe would join two intents.
+    // Two different forms or callbacks serialize alike, so default dedupe would join two intents.
     if (def.dedupe === true && unstableKey(args)) {
       return null;
     }

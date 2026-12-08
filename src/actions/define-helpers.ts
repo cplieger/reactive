@@ -46,9 +46,7 @@ export function safeStringify(args: unknown): string {
     const out = JSON.stringify(args, (_key, value: unknown) =>
       value === undefined ? "__undef__" : value,
     );
-    // A bare function makes JSON.stringify return `undefined` rather than throw,
-    // so the catch never fires; coerce so distinct functions don't collide on
-    // one dedupe key.
+    // JSON.stringify returns `undefined` for a bare function rather than throwing.
     // eslint-disable-next-line @typescript-eslint/no-base-to-string -- intentional fallback for non-serializable values
     return typeof out === "string" ? out : String(args);
   } catch {
@@ -57,14 +55,25 @@ export function safeStringify(args: unknown): string {
   }
 }
 
-/** Whether `args` holds a value JSON reads as `{}` though it is not a plain object, such as a
- *  `FormData`, `Blob`, `Map` or stream, or a cycle: its default dedupe key would not tell two
- *  different values apart. */
+/** Whether `args` holds something JSON drops or reads as `{}`: a function, a symbol value or
+ *  key, a non-plain object such as a `FormData`, `Blob`, `Map` or stream, or a cycle. Its
+ *  default dedupe key would not tell two different values apart. */
 export function unstableKey(args: unknown): boolean {
+  if (typeof args !== "object" && typeof args !== "function") {
+    return false; // safeStringify keys every primitive by value or identity
+  }
   let unstable = false;
   try {
     JSON.stringify(args, (_key, value: unknown) => {
-      if (
+      if (typeof value === "function" || typeof value === "symbol") {
+        unstable = true;
+      } else if (
+        typeof value === "object" &&
+        value !== null &&
+        Object.getOwnPropertySymbols(value).length > 0
+      ) {
+        unstable = true;
+      } else if (
         typeof value === "object" &&
         value !== null &&
         !Array.isArray(value) &&

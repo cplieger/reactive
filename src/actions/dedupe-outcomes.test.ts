@@ -224,7 +224,35 @@ describe("default dedupe of a write", () => {
       expect(fetchFn).toHaveBeenCalledTimes(2);
     });
     releaseAll();
-    expect(await Promise.all([a, b])).toEqual([{ n: 1 }, { n: 2 }]);
+    // The two sends may leave in either order; each dispatch gets a different answer.
+    const answers = (await Promise.all([a, b])).map((r) => r?.n);
+    expect(answers.sort()).toEqual([1, 2]);
+  });
+
+  const sym = Symbol("a");
+  it.each([
+    ["a callback", { id: "n1", onDone: () => 1 }, { id: "n1", onDone: () => 2 }],
+    ["a symbol value", { id: "n1", tag: Symbol("a") }, { id: "n1", tag: Symbol("b") }],
+    ["a symbol key", { id: "n1", [sym]: 1 }, { id: "n1", [sym]: 2 }],
+    ["a bare function", () => 1, () => 1],
+  ])("sends two pending dispatches whose args differ only in %s", async (_, x, y) => {
+    const { fetchFn, releaseAll } = gated();
+    configureApi({ fetchFn });
+    const save = apiAction<unknown, { n: number }>({
+      name: "dedupe.unserialisable",
+      request: () => ({ method: "POST", path: "/notes", body: {} }),
+      dedupe: true,
+      error: false,
+    });
+    const a = save.dispatch(x);
+    const b = save.dispatch(y);
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    releaseAll();
+    // The two sends may leave in either order; each dispatch gets a different answer.
+    const answers = (await Promise.all([a, b])).map((r) => r?.n);
+    expect(answers.sort()).toEqual([1, 2]);
   });
 
   it("joins no pending dispatch made through another configureApi layer", async () => {
