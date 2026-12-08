@@ -150,6 +150,7 @@ describe("apiAction — idempotency key", () => {
 
 describe("apiAction over a Keyed row", () => {
   const WINDOW = 90_000;
+  const WIRE = "0123456789abcdef";
   const keyedWrite = () =>
     apiAction<undefined>({
       name: "test.idem_keyed_row",
@@ -207,7 +208,7 @@ describe("apiAction over a Keyed row", () => {
 
   it.each([
     ["a plain API", undefined],
-    ["an httpwire API", "0123456789abcdef"],
+    ["an httpwire API", WIRE],
   ])("offers no Retry on a keyed write to %s whose spec gives no window", async (_n, wire) => {
     vi.mocked(notifyError).mockClear();
     const wired = wire === undefined ? {} : { wireVersion: wire };
