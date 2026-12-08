@@ -185,7 +185,7 @@ describe("DispatchOptions.signal on an unscoped dispatch", () => {
     expect(statusesOf("mid_run")).toEqual(["cancelled"]);
   });
 
-  it("discards a result that arrives after the abort", async () => {
+  it("settles a result that arrives after the abort as a success", async () => {
     const work = gate();
     const onSuccess = vi.fn();
     const action = defineAction<void, string>({
@@ -201,8 +201,8 @@ describe("DispatchOptions.signal on an unscoped dispatch", () => {
     ac.abort();
     work.open();
 
-    expect(await h.outcome).toEqual(CANCELLED);
-    expect(await h).toBeNull();
+    expect(await h.outcome).toEqual({ status: "success", value: "late", attempts: 1 });
+    expect(await h).toBe("late");
     expect(onSuccess).not.toHaveBeenCalled();
   });
 

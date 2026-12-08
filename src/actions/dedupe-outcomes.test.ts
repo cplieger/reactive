@@ -55,7 +55,7 @@ describe("deduped joiner of a cancelled primary", () => {
     await expect(primary.outcome).resolves.toEqual({ status: "cancelled" });
   });
 
-  it("reports cancelled when the primary's run completes after the abort", async () => {
+  it("reports success to both when the primary's run completes after the abort", async () => {
     let release!: (v: string) => void;
     const gate = new Promise<string>((r) => {
       release = r;
@@ -73,8 +73,15 @@ describe("deduped joiner of a cancelled primary", () => {
     primary.abort();
     release("late");
 
-    await expect(outcomeOrPending(joiner.outcome)).resolves.toEqual({ status: "cancelled" });
-    await expect(primary.outcome).resolves.toEqual({ status: "cancelled" });
+    await expect(outcomeOrPending(joiner.outcome)).resolves.toEqual({
+      status: "success",
+      value: "late",
+    });
+    await expect(primary.outcome).resolves.toEqual({
+      status: "success",
+      value: "late",
+      attempts: 1,
+    });
   });
 });
 

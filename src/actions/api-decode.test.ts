@@ -15,6 +15,8 @@ import { notifyError, notifySuccess } from "./notifier.js";
 import { getActionLog } from "./registry.js";
 import { RETRY_STANDARD } from "./types.js";
 
+const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
+
 const mockFetch = vi.fn();
 
 beforeEach(() => {
@@ -32,7 +34,7 @@ interface CmdResult {
 }
 
 describe("apiAction decode (2xx interpretation)", () => {
-  it("routes a 200 body with an error field to the error branch (rollback + notification + registry error)", async () => {
+  it("routes a write's 200 body with an error field to the error branch as may have run, with no rollback", async () => {
     mockFetch.mockResolvedValue(
       new Response(JSON.stringify({ error: "merge conflict" }), { status: 200 }),
     );
@@ -53,9 +55,9 @@ describe("apiAction decode (2xx interpretation)", () => {
     expect(result).toBeNull();
     const log = getActionLog()[0];
     expect(log?.status).toBe("error");
-    expect(log?.error?.message).toBe("merge conflict");
-    expect(log?.error?.code).toBe("git");
-    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(log?.error?.message).toBe(`merge conflict: ${MAY_HAVE_RUN}`);
+    expect(log?.error).toMatchObject({ code: "git", mayHaveRun: true });
+    expect(rollback).not.toHaveBeenCalled();
     expect(vi.mocked(notifyError)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(notifySuccess)).not.toHaveBeenCalled();
   });
@@ -308,7 +310,7 @@ describe("apiAction, a write's hooks never make it safe to resend", () => {
     }).dispatch().outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { message: "maybe saved", mayHaveRun: true },
+      error: { message: `maybe saved: ${MAY_HAVE_RUN}`, mayHaveRun: true },
     });
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(retryOf(0)).toBeUndefined();

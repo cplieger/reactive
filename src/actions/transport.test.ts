@@ -120,7 +120,7 @@ describe("transportAction — a successful send", () => {
 
 describe("transportAction — error classification defaults", () => {
   it("reports a cancelled result as cancelled even when the signal never aborted", async () => {
-    mockSend.mockResolvedValue({ ok: false, status: 0, code: "cancelled" });
+    mockSend.mockResolvedValue({ ok: false, status: 0, code: "cancelled", sent: false });
     const action = testAction();
     await action.dispatch({ chatID: "c1" });
     const err = getActionLog()[0]?.error;
@@ -135,12 +135,15 @@ describe("transportAction — error classification defaults", () => {
     await action.dispatch({ chatID: "c1" });
     const err = getActionLog()[0]?.error;
     expect(err?.code).toBe("timeout");
-    expect(err?.message).toBe("Request timed out");
+    expect(err?.message).toBe(
+      "Request timed out: it may already be saved; check before sending it again",
+    );
+    expect(err?.mayHaveRun).toBe(true);
     expect(err?.status).toBe(504);
   });
 
   it("supplies the default network message when the transport sends none", async () => {
-    mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
+    mockSend.mockResolvedValue({ ok: false, status: 0, code: "network", sent: false });
     const action = testAction();
     await action.dispatch({ chatID: "c1" });
     const err = getActionLog()[0]?.error;
@@ -297,5 +300,44 @@ describe("transportAction, a command that may have been delivered", () => {
       TypeError,
     );
     expect(mockSend).not.toHaveBeenCalled();
+  });
+});
+
+describe("transportAction, a command to an httpwire server that passes its row's lists", () => {
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const listed = () =>
+    transportAction<{ id: string }>({
+      name: "test.transport_listed",
+      command: ({ id }) => ({ type: "rename", id }),
+      retryable: () => true,
+      retry: RETRY_STANDARD,
+      noEffect: ["name_taken"],
+      preLookup: [],
+      error: "Rename failed",
+    });
+
+  it("fails a not_found the lists do not hold as mayHaveRun, sent once, with no Retry", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 404, code: "not_found" });
+    const outcome = await listed().dispatch({ id: "c1" }).outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "not_found", mayHaveRun: true },
+    });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(retryOf(0)).toBeUndefined();
+  });
+
+  it("retries a code in noEffect, which ran nothing", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 409, code: "name_taken" });
+    const outcome = await listed().dispatch({ id: "c1" }).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "name_taken" } });
+    expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+    expect(mockSend).toHaveBeenCalledTimes(3);
+    expect(retryOf(0)).toBeDefined();
+  });
+
+  it.each([[[1]], ["name_taken"]])("refuses a noEffect of %j at definition", (noEffect) => {
+    const def = { name: "test.transport_bad_list", command: () => ({ type: "x" }), noEffect };
+    expect(() => transportAction(def as never)).toThrow(TypeError);
   });
 });

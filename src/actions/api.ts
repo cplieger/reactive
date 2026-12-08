@@ -3,6 +3,7 @@
 // and maps fetch's ApiResult envelope onto ActionError.
 
 import { KEY_ENDED_CODES } from "../fetch/action.js";
+import { isStrings } from "../fetch/client.js";
 import { createFetch } from "../fetch/instance.js";
 import { KEY } from "../fetch/key.js";
 import type { FetchInstance } from "../fetch/instance.js";
@@ -11,8 +12,11 @@ import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
 import { createAction, IDEMPOTENCY_HEADER } from "./define.js";
+import { copyBody } from "./define-helpers.js";
 import { ActionError, toActionError } from "./error.js";
 import type { Action, ActionDefinition, ActionErrorLike, RequestSpec } from "./types.js";
+import { failedAttempt, NO_LISTS, writeOutcome } from "./write-outcome.js";
+import type { Lists, Sends, WriteOutcome } from "./write-outcome.js";
 
 const JSON_CT = "application/json";
 
@@ -154,18 +158,19 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
   /** Decode / validate a 2xx response body. Receives the raw decoded body
    *  (`undefined` for a 204 / empty-body response) and returns the action
    *  result; throw (an {@link ActionError}) to route the dispatch to the
-   *  error branch instead (rollback + error notification + registry error) —
-   *  the seam for 200-with-error envelopes. Absent: the body is returned as
-   *  `TResult` unchanged. */
+   *  error branch instead — the seam for 200-with-error envelopes. On a write
+   *  the throw fails `mayHaveRun`, with no rollback, as the server answered
+   *  success. Absent: the body is returned as `TResult` unchanged. */
   decode?: (data: unknown, ctx: ApiDecodeContext) => TResult;
 
   /** Reinterpret a failed request that produced a real HTTP response. Return
    *  `{ kind: "success", value }` to resolve the dispatch as success (e.g. a
    *  409 whose body is a meaningful payload), `{ kind: "error", error }` to
-   *  replace the default error, or `undefined` to keep the default
-   *  {@link ActionError} mapping. Transport failures (status 0: network /
-   *  timeout / cancelled / invalid / redirect) never reach this hook, so retry
-   *  classification and cancellation semantics are preserved. */
+   *  replace the default error's words, or `undefined` to keep the default
+   *  {@link ActionError} mapping. Runs after a write's failure is classified:
+   *  the replacement, or a throw, keeps its `mayHaveRun`, `final` and
+   *  `manualRetry`. Transport failures (status 0) and a code that ends the
+   *  key never reach this hook. */
   decodeError?: (
     info: ApiErrorInfo,
     ctx: { readonly spec: RequestSpec },
@@ -177,7 +182,8 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
  * layer {@link configureApi} set (an isolated `@cplieger/reactive/fetch`
  * instance). Every hook is called as a method of `def`. A keyed dispatch
  * builds its request once, and every retry and the notification's Retry
- * resend those same bytes and headers.
+ * resend those same bytes and headers. A write's failure is classified by
+ * `writeOutcome` before `decodeError` runs, and no hook can unmark it.
  */
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
@@ -186,49 +192,44 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
     // Taken when dispatch() is called, before any callback or scope queue, so
     // a configureApi call after it cannot change how this dispatch is sent.
     const layer = apiLayer;
+    const sends: Sends = { uncertain: false };
     let keyed: Promise<Call<TResult>> | undefined;
+    let write = false;
+    let windowMs: number | undefined;
     return async (args, signal, ctx) => {
       const key = ctx?.idempotencyKey;
-      const call = await (key === undefined
-        ? prepareCall<TResult>(layer, def.request(args), undefined)
-        : (keyed ??= prepareCall<TResult>(layer, def.request(args), key).catch((e: unknown) => {
-            // Nothing was sent, so the next attempt builds the request again.
-            keyed = undefined;
-            throw e;
-          })));
-      const { sends, windowMs } = call;
-      // Past the row's window no replay is certain: a server that has dropped the key would run
-      // the write again.
-      if (
-        sends.uncertain &&
-        windowMs !== undefined &&
-        Date.now() - (sends.firstAt ?? 0) >= windowMs
-      ) {
-        throw new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true });
-      }
-      sends.firstAt ??= Date.now();
+      const build = async (): Promise<Call<TResult>> => {
+        const spec = def.request(args);
+        const { method } = spec;
+        write = method !== "GET" && method !== "HEAD";
+        const call = await prepareCall<TResult>(layer, spec, method, key);
+        ({ windowMs } = call);
+        return call;
+      };
+      let failed: Failed;
       try {
-        return await sendCall(layer, def, call, signal);
-      } catch (e) {
-        const err = toActionError(e);
-        sends.uncertain ||= err.mayHaveRun === true;
-        // With no window, a copy that may have run is never resent under its key, so the error is final.
-        const final =
-          err.final === true || (call.keyed && sends.uncertain && windowMs === undefined);
-        // An httpwire write is resent only by the person, from the notification's Retry.
-        const manualRetry = layer.httpwire && call.method !== "GET" && call.method !== "HEAD";
-        if (!manualRetry && final === (err.final === true)) {
-          throw e;
+        const call = await (key === undefined
+          ? build()
+          : (keyed ??= build().catch((e: unknown) => {
+              // Nothing was sent, so the next attempt builds the request again.
+              keyed = undefined;
+              throw e;
+            })));
+        sends.firstAt ??= Date.now();
+        const sent = await sendCall(layer, def, call, sends, signal);
+        if (sent.ok) {
+          return sent.value;
         }
-        throw new ActionError(err.message, {
-          ...(err.status !== undefined && { status: err.status }),
-          ...(err.code !== undefined && { code: err.code }),
-          ...(err.cause !== undefined && { cause: err.cause }),
-          ...(err.mayHaveRun === true && { mayHaveRun: true }),
-          ...(final && { final: true }),
-          ...(manualRetry && { manualRetry: true }),
-        });
+        failed = sent;
+      } catch (e) {
+        // A throw from request, prepareHeaders or prepareCall's checks: nothing was sent.
+        failed = { error: toActionError(e), outcome: sends.uncertain ? "mayHaveRun" : "notRun" };
       }
+      throw failedAttempt(sends, failed.error, failed.outcome, {
+        keyed: key !== undefined,
+        windowMs,
+        manualRetry: layer.httpwire && write,
+      });
     };
   });
 }
@@ -239,29 +240,67 @@ interface Call<T> {
   readonly method: RequestSpec["method"];
   readonly path: string;
   readonly opts: RequestOptions<T>;
-  readonly keyed: boolean;
   /** The spec's `replay.windowMs`. */
   readonly windowMs: number | undefined;
-  /** When the first copy was sent, and whether a copy may have run. */
-  readonly sends: { firstAt?: number; uncertain: boolean };
+  readonly lists: Lists;
+}
+
+/** A failed attempt: the error's words and what the attempt proves about the write. */
+interface Failed {
+  readonly error: ActionErrorLike;
+  readonly outcome: WriteOutcome;
+}
+
+/** `ActionError("…", { code: "invalid", final: true })`: the same request is refused again. */
+function invalid(message: string, cause?: unknown): ActionError {
+  return new ActionError(message, {
+    code: "invalid",
+    final: true,
+    ...(cause !== undefined && { cause }),
+  });
+}
+
+/** A present `noEffect` or `preLookup` as a set, an absent one empty. */
+function listOf(v: unknown): ReadonlySet<string> {
+  if (v === undefined) {
+    return new Set();
+  }
+  if (!isStrings(v)) {
+    throw invalid("noEffect and preLookup must be string arrays");
+  }
+  return new Set(v);
 }
 
 async function prepareCall<T>(
   layer: ApiLayer,
   spec: RequestSpec,
+  method: RequestSpec["method"],
   idempotencyKey: string | undefined,
 ): Promise<Call<T>> {
   // The spec is read once, before prepareHeaders can let a caller change it.
-  const { method, path } = spec;
-  const sent = method !== "GET" && method !== "HEAD" ? spec : undefined;
+  const { path } = spec;
+  const sent =
+    method !== "GET" && method !== "HEAD"
+      ? (spec as Exclude<RequestSpec, { method: "GET" | "HEAD" }>)
+      : undefined;
   const body = sent?.body;
   const rawBody = sent?.rawBody;
   const windowMs: unknown = sent?.replay?.windowMs;
+  const noEffect: unknown = sent?.noEffect;
+  const preLookup: unknown = sent?.preLookup;
   if (windowMs !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
-    throw new ActionError("replay.windowMs must be a positive integer", { code: "invalid" });
+    throw invalid("replay.windowMs must be a positive integer");
   }
+  const lists =
+    noEffect === undefined && preLookup === undefined
+      ? NO_LISTS
+      : { noEffect: listOf(noEffect), preLookup: listOf(preLookup) };
   if (body != null && rawBody !== undefined) {
-    throw new ActionError("body and rawBody are mutually exclusive", { code: "invalid" });
+    throw invalid("body and rawBody are mutually exclusive");
+  }
+  // fetch sends a stream once, and a browser refuses a streamed upload without `duplex: "half"`.
+  if (rawBody instanceof ReadableStream) {
+    throw invalid("rawBody cannot be a ReadableStream");
   }
   // Encoded here and sent as a raw body, so the fetch layer adds no
   // Content-Type after prepareHeaders and the hook's headers are final.
@@ -274,25 +313,21 @@ async function prepareCall<T>(
     headers.set("Content-Type", JSON_CT);
   }
   if (idempotencyKey !== undefined && !KEY.test(idempotencyKey)) {
-    throw new ActionError("idempotency key is not 22 to 255 base64url characters", {
-      code: "invalid",
-    });
+    throw invalid("idempotency key is not 22 to 255 base64url characters");
   }
   if (specHeaders !== undefined) {
     for (const [k, v] of Object.entries(specHeaders)) {
       headers.set(k, v);
     }
   }
-  // A returned Headers wins (RTK convention); a throw here propagates before
-  // fetch is ever called.
-  let effectiveHeaders = headers;
+  // A returned Headers wins (RTK convention), copied so a hook that hands every call one
+  // object cannot change this call's headers or key later.
   const prepare = layer.prepareHeaders;
-  if (prepare !== undefined) {
-    const prepared = await Reflect.apply(prepare, layer.config, [headers, { spec }]);
-    if (prepared !== undefined) {
-      effectiveHeaders = prepared;
-    }
-  }
+  const prepared =
+    prepare === undefined
+      ? undefined
+      : await Reflect.apply(prepare, layer.config, [headers, { spec }]);
+  const effectiveHeaders = new Headers(prepared ?? headers);
 
   // Stamped after every hook, so neither the spec nor the hook can change or drop the key.
   if (idempotencyKey !== undefined) {
@@ -310,7 +345,8 @@ async function prepareCall<T>(
     opts.expect = expected;
   }
   if (rawBody !== undefined) {
-    opts.rawBody = rawBody;
+    // Copied once, so every send of the call carries the bytes of the dispatch.
+    opts.rawBody = copyBody(rawBody);
   } else if (encoded !== undefined) {
     opts.rawBody = jsonPayload(encoded, effectiveHeaders);
   }
@@ -319,19 +355,21 @@ async function prepareCall<T>(
     method,
     path,
     opts,
-    keyed: idempotencyKey !== undefined,
     windowMs: windowMs as number | undefined,
-    sends: { uncertain: false },
+    lists,
   };
 }
 
+/** Send `call` once; a hook's throw is returned as a failure with the attempt's outcome. */
 async function sendCall<T>(
   layer: ApiLayer,
   hooks: Pick<ApiActionDefinition<never, T>, "decode" | "decodeError">,
   call: Call<T>,
+  sends: Sends,
   signal: AbortSignal,
-): Promise<T> {
+): Promise<{ readonly ok: true; readonly value: T } | ({ readonly ok: false } & Failed)> {
   const { spec, method, path } = call;
+  const write = method !== "GET" && method !== "HEAD";
   const result = await layer.fetch.requestRaw<T>(
     method,
     path,
@@ -339,9 +377,12 @@ async function sendCall<T>(
   );
   if (result.ok) {
     if (hooks.decode !== undefined) {
-      // A decode throw routes the dispatch to the error branch — the seam
-      // for 200-with-error envelopes.
-      return hooks.decode(result.data, { status: result.status, spec });
+      try {
+        return { ok: true, value: hooks.decode(result.data, { status: result.status, spec }) };
+      } catch (e) {
+        // A write's server answered success, so its effect is unknown.
+        return { ok: false, error: toActionError(e), outcome: write ? "mayHaveRun" : "notRun" };
+      }
     }
     // fetch collapses a 204 and an empty-body 2xx to data === undefined.
     if (
@@ -354,24 +395,22 @@ async function sendCall<T>(
         `[actions] ${method} ${path} returned empty body — callers expecting data will receive undefined`,
       );
     }
-    return result.data;
+    return { ok: true, value: result.data };
   }
-  const write = method !== "GET" && method !== "HEAD";
-  // Decided before decodeError, so the hook can turn neither into a retry nor into a success.
+  const outcome = write
+    ? writeOutcome(result, call.lists, layer.httpwire, !sends.uncertain)
+    : "notRun";
+  const base = actionErrorFromApiErr(result);
   const { code } = result;
   if (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code)) {
-    // account_mismatch is answered before the key lookup: it says nothing ran, unless a copy may have.
-    const mayHaveRun = code !== "account_mismatch" || call.sends.uncertain;
-    throw new ActionError(mayHaveRun ? MAY_HAVE_RUN : result.error, {
-      status: result.status,
-      code,
-      final: true,
-      ...(mayHaveRun && { mayHaveRun }),
-    });
+    return { ok: false, error: { ...toActionError(base), final: true }, outcome };
   }
   // Transport failures (status 0) never reach decodeError, so retryNetwork
   // classification and cancellation semantics can't be rewritten by the hook.
-  if (hooks.decodeError !== undefined && result.status > 0) {
+  if (hooks.decodeError === undefined || result.status === 0) {
+    return { ok: false, error: base, outcome };
+  }
+  try {
     const decision = hooks.decodeError(
       {
         status: result.status,
@@ -382,54 +421,36 @@ async function sendCall<T>(
       },
       { spec },
     );
-    if (decision !== undefined) {
-      if (decision.kind === "success") {
-        return decision.value;
-      }
-      const e = decision.error;
-      throw e instanceof ActionError
-        ? e
-        : new ActionError(e.message, {
-            ...(e.status !== undefined && { status: e.status }),
-            ...(e.code !== undefined && { code: e.code }),
-            ...(e.cause !== undefined && { cause: e.cause }),
-          });
+    if (decision === undefined) {
+      return { ok: false, error: base, outcome };
     }
+    // A success settles even a write that may have run: the seam for a 409 whose body is the
+    // payload, and nothing is resent.
+    if (decision.kind === "success") {
+      return { ok: true, value: decision.value };
+    }
+    const e = decision.error;
+    const error = new ActionError(e.message, {
+      ...(e.status !== undefined && { status: e.status }),
+      ...(e.code !== undefined && { code: e.code }),
+      ...(e.cause !== undefined && { cause: e.cause }),
+      ...(e.mayHaveRun === true && { mayHaveRun: true }),
+      ...(e.final === true && { final: true }),
+      ...(e.manualRetry === true && { manualRetry: true }),
+    });
+    return { ok: false, error, outcome };
+  } catch (e) {
+    return { ok: false, error: toActionError(e), outcome };
   }
-  throw actionErrorFromApiErr(result, write);
-}
-
-/** Appended to a failure that leaves a write's effect unknown. */
-const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
-
-/** httpwire's codes for a handler that may have committed, keyed or not. */
-const MAY_HAVE_RUN_CODES = new Set(["outcome_unknown", "internal_error", "timeout"]);
-
-/** Whether `err` leaves a write's effect unknown: sent with no answer read, a refused redirect, an
- *  answer that is not this API's or does not parse, or one of {@link MAY_HAVE_RUN_CODES}. */
-function leavesUnknown(err: ApiErr): boolean {
-  const { status, code } = err;
-  return (
-    err.sent === true ||
-    (status === 0 && code === "redirect") ||
-    (code === "unexpected" && err.body === undefined) ||
-    (code === "decode" && status >= 200 && status < 300) ||
-    (code !== undefined && status > 0 && MAY_HAVE_RUN_CODES.has(code))
-  );
 }
 
 /**
  * Map a fetch {@link ApiErr} envelope onto an {@link ActionError}. A `status`
  * of 0 marks a transport failure (`code: network | timeout | cancelled |
- * invalid | redirect`); any other status is a real HTTP response. On a write,
- * a failure {@link leavesUnknown} is `mayHaveRun`.
+ * invalid | redirect`); any other status is a real HTTP response.
  */
-function actionErrorFromApiErr(err: ApiErr, write: boolean): ActionError {
+function actionErrorFromApiErr(err: ApiErr): ActionError {
   const { status, error, code } = err;
-  if (write && leavesUnknown(err)) {
-    const opts = { status, mayHaveRun: true, ...(code !== undefined && { code }) };
-    return new ActionError(`${error}: ${MAY_HAVE_RUN}`, opts);
-  }
   if (status === 0) {
     if (code === "cancelled") {
       return new ActionError("Request cancelled", { code: "cancelled" });
@@ -439,7 +460,7 @@ function actionErrorFromApiErr(err: ApiErr, write: boolean): ActionError {
     }
     if (code === "invalid") {
       // No HTTP status: retryNetwork treats a status-less error as non-retryable.
-      return new ActionError(error, { code: "invalid" });
+      return invalid(error);
     }
     if (code === "redirect") {
       return new ActionError(error, { status: 0, code: "redirect" });
@@ -461,7 +482,7 @@ function encodeJson(body: unknown): string {
       return encoded;
     }
   } catch (e) {
-    throw new ActionError("request body is not JSON-encodable", { code: "invalid", cause: e });
+    throw invalid("request body is not JSON-encodable", e);
   }
-  throw new ActionError("request body is not JSON-encodable", { code: "invalid" });
+  throw invalid("request body is not JSON-encodable");
 }

@@ -113,7 +113,7 @@ describe("apiAction and a refused redirect", () => {
       record("A", input, init);
       callsA++;
       return callsA === 1
-        ? Promise.resolve(new Response(null, { status: 503 }))
+        ? Promise.resolve(new Response(null, { status: 429 }))
         : fetch(input, init);
     };
     const fetchB: typeof fetch = (input, init) => {

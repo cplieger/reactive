@@ -191,10 +191,15 @@ describe("per-dispatch abort handle (RTK pattern)", () => {
     expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
-  it("abort() before the run starts records the dispatch as cancelled", async () => {
+  it("abort() records a run that honours its signal as cancelled", async () => {
     const action = defineAction({
       name: "handle.abort_pre_run",
-      run: async () => "should not reach",
+      run: (_args: string, signal) =>
+        new Promise<string>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(signal.reason as Error);
+          });
+        }),
     });
     const handle = action.dispatch("x");
     handle.abort();

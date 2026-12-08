@@ -78,7 +78,13 @@ export function pollAction<TArgs, TResult>(
     }
     inFlight = true;
     try {
-      const result = await action.dispatch(args, { signal: loop.signal });
+      // `silent` is read when the success notice would fire, so a poll stopped in flight fires none.
+      const result = await action.dispatch(args, {
+        signal: loop.signal,
+        get silent() {
+          return loop.signal.aborted;
+        },
+      });
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- state changes during async
       if (stopped) {
         return;

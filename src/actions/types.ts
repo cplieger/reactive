@@ -258,7 +258,8 @@ export type RequestSpec =
       /** Pre-encoded request body, sent as-is with NO JSON encoding and NO
        *  automatic Content-Type — set the type via `headers` (e.g. a YAML
        *  document with `Content-Type: text/yaml`). The request() function is
-       *  the encoder seam: compute the encoded payload there per dispatch. */
+       *  the encoder seam: compute the encoded payload there per dispatch. It is
+       *  copied when the request is built; a `ReadableStream` fails `invalid`. */
       readonly rawBody?: BodyInit;
     });
 

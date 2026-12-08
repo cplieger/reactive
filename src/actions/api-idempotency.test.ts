@@ -275,7 +275,6 @@ describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
     );
   const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
   const messageOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
-  const untilOf = (retry: unknown) => (retry as { until?: unknown } | undefined)?.until;
   const save = (over: Record<string, unknown> = {}) =>
     apiAction<string, unknown, string>({
       name: "test.idem_bound",
@@ -449,7 +448,7 @@ describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
     configureApi({ fetchFn });
     const optimistic = vi.fn(() => "op");
     await save({ optimistic }).dispatch("a").outcome;
-    expect(untilOf(retryOf(0))).toBe(T0 + WINDOW);
+    expect(retryOf(0)?.until).toBe(T0 + WINDOW);
     now.mockReturnValue(T0 + WINDOW);
     retryOf(0)?.onClick();
     await vi.waitFor(() => {
