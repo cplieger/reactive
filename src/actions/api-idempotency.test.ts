@@ -9,8 +9,9 @@ vi.mock("./notifier.js", () => ({
 
 import { _resetApiConfigForTest, apiAction, configureApi } from "./api.js";
 import { IDEMPOTENCY_HEADER, _resetForTest as resetDefine } from "./define.js";
-import { _resetForTest as resetRegistry, getActionLog } from "./registry.js";
+import { _resetForTest as resetRegistry, getActionLog, subscribe } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
+import { ActionError } from "./error.js";
 import { notifyError } from "./notifier.js";
 import { keyedRow } from "../fetch/test-helpers/keyed-row.js";
 
@@ -130,8 +131,23 @@ describe("apiAction — idempotency key", () => {
     const handle = action.dispatch(undefined);
     await expect(handle.outcome).resolves.toMatchObject({
       status: "error",
-      error: { code: "invalid" },
+      error: { code: "invalid", final: true },
     });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("fails a key factory's invalid key as final, offering no Retry", async () => {
+    vi.mocked(notifyError).mockClear();
+    const outcome = await apiAction<undefined>({
+      name: "test.idem_bad_factory",
+      request: () => ({ method: "POST", path: "/api/x", body: {} }),
+      idempotencyKey: () => "bad",
+      retryable: () => true,
+      error: "Failed",
+    }).dispatch(undefined).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
@@ -242,6 +258,255 @@ describe("apiAction over a Keyed row", () => {
       error: { code: "invalid" },
     });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
+  const WINDOW = 60_000;
+  const WIRE = "0123456789abcdef";
+  const T0 = 1_000_000;
+  const lost = () => Promise.reject(new TypeError("connection reset"));
+  const ok = () =>
+    Promise.resolve(
+      new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+      }),
+    );
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const messageOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
+  const save = (over: Record<string, unknown> = {}) =>
+    apiAction<string, unknown, string>({
+      name: "test.idem_bound",
+      request: (id) => ({
+        method: "POST",
+        path: `/api/notes/${id}`,
+        body: {},
+        replay: { windowMs: WINDOW },
+      }),
+      idempotencyKey: true,
+      retryable: () => true,
+      error: "Failed",
+      ...over,
+    });
+  // Read when sent: `new Response` copies a byte body synchronously.
+  const bytesOf = (sent: Promise<ArrayBuffer>[]) =>
+    Promise.all(sent.map(async (b) => [...new Uint8Array(await b)]));
+
+  beforeEach(() => {
+    vi.mocked(notifyError).mockClear();
+  });
+
+  it("resends a lost write under its own key when prepareHeaders returns one shared Headers", async () => {
+    const shared = new Headers();
+    const keys: (string | null)[] = [];
+    const fetchFn = vi.fn<typeof fetch>((_url, init) => {
+      keys.push(new Headers(init?.headers).get(IDEMPOTENCY_HEADER));
+      return keys.length === 1 ? lost() : ok();
+    });
+    configureApi({ fetchFn, prepareHeaders: () => shared });
+    const action = save();
+    await action.dispatch("a").outcome;
+    await action.dispatch("b").outcome;
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+    });
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
+  });
+
+  it("resends the bytes of the dispatch when its rawBody is changed after it", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    const sent: Promise<ArrayBuffer>[] = [];
+    const fetchFn = vi.fn<typeof fetch>((_url, init) => {
+      sent.push(new Response(init?.body).arrayBuffer());
+      return sent.length === 1 ? lost() : ok();
+    });
+    configureApi({ fetchFn });
+    const spec = {
+      method: "POST" as const,
+      path: "/api/x",
+      rawBody: bytes,
+      replay: { windowMs: WINDOW },
+    };
+    await save({ request: () => spec }).dispatch("a").outcome;
+    bytes[0] = 9;
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    expect(await bytesOf(sent)).toEqual([
+      [1, 2, 3],
+      [1, 2, 3],
+    ]);
+  });
+
+  it("sends exactly a subarray rawBody's bytes, as they were at dispatch, on every send", async () => {
+    const big = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const sent: Promise<ArrayBuffer>[] = [];
+    const fetchFn = vi.fn<typeof fetch>((_url, init) => {
+      sent.push(new Response(init?.body).arrayBuffer());
+      if (sent.length === 1) {
+        big[2] = 99;
+        return lost();
+      }
+      return ok();
+    });
+    configureApi({ fetchFn });
+    const spec = {
+      method: "POST" as const,
+      path: "/api/x",
+      rawBody: big.subarray(2, 5),
+      replay: { windowMs: WINDOW },
+    };
+    await save({ request: () => spec }).dispatch("a").outcome;
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    expect(await bytesOf(sent)).toEqual([
+      [2, 3, 4],
+      [2, 3, 4],
+    ]);
+  });
+
+  it("keeps a lost write's uncertainty through a Retry refused before the key lookup", async () => {
+    let calls = 0;
+    const fetchFn = vi.fn<typeof fetch>(() => {
+      calls += 1;
+      return calls === 1
+        ? lost()
+        : Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: "e",
+                code: "maintenance",
+                message: "m",
+                remediation: "r",
+                request_id: "q",
+              }),
+              {
+                status: 503,
+                headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+              },
+            ),
+          );
+    });
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const rollback = vi.fn();
+    const onError = vi.fn();
+    const spec = {
+      method: "POST" as const,
+      path: "/api/notes",
+      body: {},
+      replay: { windowMs: WINDOW },
+      noEffect: ["maintenance"],
+      preLookup: ["maintenance"],
+    };
+    await save({ request: () => spec, optimistic: () => "op", rollback, onError }).dispatch("a")
+      .outcome;
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(2);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(onError.mock.calls[1]?.[0]).toMatchObject({ code: "maintenance", mayHaveRun: true });
+    expect(messageOf(1)).toMatch(/: it may already be saved; check before sending it again$/);
+    expect(rollback).not.toHaveBeenCalled();
+    expect(retryOf(1)).toBeDefined();
+  });
+
+  it("delivers a lost reply that lands after its window as final, to a joiner and onError too", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(T0);
+    const fetchFn = vi.fn<typeof fetch>(() => {
+      now.mockReturnValue(T0 + WINDOW);
+      return lost();
+    });
+    configureApi({ fetchFn });
+    const onError = vi.fn();
+    const action = save({ dedupe: true, onError });
+    const leader = action.dispatch("a");
+    const joiner = action.dispatch("a");
+    const outcomes = await Promise.all([leader.outcome, joiner.outcome]);
+    for (const outcome of outcomes) {
+      expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true, final: true } });
+      expect(outcome.status === "error" && outcome.error).toBeInstanceOf(ActionError);
+    }
+    expect(onError).toHaveBeenCalledTimes(2);
+    for (const [err] of onError.mock.calls) {
+      expect(err).toMatchObject({ mayHaveRun: true, final: true });
+      expect(err).toBeInstanceOf(ActionError);
+    }
+    expect(retryOf(0)).toBeUndefined();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the Retry its deadline, and a click at it sends nothing and applies no optimistic state", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(T0);
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    const optimistic = vi.fn(() => "op");
+    await save({ optimistic }).dispatch("a").outcome;
+    expect(retryOf(0)?.until).toBe(T0 + WINDOW);
+    now.mockReturnValue(T0 + WINDOW);
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(2);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(optimistic).toHaveBeenCalledTimes(1);
+    expect(messageOf(1)).toBe("Failed: it may already be saved; check before sending it again");
+    expect(retryOf(1)).toBeUndefined();
+  });
+
+  it("keeps a Retry's uncertainty and deadline when its optimistic update would throw on the click", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(T0);
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    let applied = 0;
+    const optimistic = () => {
+      applied += 1;
+      if (applied > 1) {
+        throw new Error("already applied");
+      }
+      return "op";
+    };
+    await save({ optimistic }).dispatch("a").outcome;
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(2);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(retryOf(1)?.until).toBe(T0 + WINDOW);
+    now.mockReturnValue(T0 + WINDOW);
+    retryOf(1)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(3);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(retryOf(2)).toBeUndefined();
+  });
+
+  it("sends nothing when the click reaches the send at its deadline", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(T0);
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    await save().dispatch("a").outcome;
+    // The resend is recorded pending just before its send; a slow listener carries it past the deadline.
+    const off = subscribe((instance) => {
+      if (instance.status === "pending") {
+        now.mockReturnValue(T0 + WINDOW);
+      }
+    });
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(notifyError).toHaveBeenCalledTimes(2);
+    });
+    off();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(messageOf(1)).toBe("Failed: it may already be saved; check before sending it again");
+    expect(retryOf(1)).toBeUndefined();
   });
 });
 

@@ -22,9 +22,9 @@ configureApi({
 The options follow [RTK Query's `fetchBaseQuery`](https://redux.js.org/toolkit/rtk-query/api/fetchBaseQuery):
 
 - `baseUrl` goes before every `RequestSpec.path`. It and every other setting count only as the config's own properties, as [Settings objects](security-model.md#settings-objects) explains.
-- `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received. It is called as a method of the object passed to `configureApi`. A JSON body's `Content-Type` is set before the hook runs, so the headers it leaves or returns are the ones sent: a JSON body whose `Content-Type` the hook removes is sent with none. A dispatch calls the hook in force when `dispatch()` was called on every attempt, so a token it reads must be bound to the backend or session this configuration targets: when an app switches backends, give the new `configureApi` call a hook with its own token provider, never a shared `getToken()` the switch updates, or a retry in backoff sends the new token to the old backend.
+- `prepareHeaders(headers, { spec })` sets headers for each request. It may be async, and a `Headers` object it returns replaces the one it received. It is called as a method of the object passed to `configureApi`. A JSON body's `Content-Type` is set before the hook runs, so the headers it leaves or returns are the ones sent: a JSON body whose `Content-Type` the hook removes is sent with none. A dispatch calls the hook in force when `dispatch()` was called, once, when it builds its request, and every retry and the retry button send the headers it left, keyed or not. A token it reads is the token of that moment: a backend switch or a sign-in since reaches only later dispatches.
 - `credentials` is the `RequestInit.credentials` mode, for example `"include"` to send cookies. The browser attaches the cookies it holds when each attempt is sent, so a retry in backoff after a sign-in as another account is sent as that account. A write that must run only as the account its screen was built for carries `expect` in its `RequestSpec`, sent as `Account-Expect`, which the server checks.
-- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. With `wireVersion` set, every write is sent as `"error"`, so a proxy's redirect can neither carry the body to another handler nor answer a write with a read. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored.
+- `redirect` is `"follow"` or `"error"`, as on [a fetch instance](requests.md#redirects). A refused redirect fails the dispatch with status 0 and the code `redirect`, which `retryNetwork` does not retry. With `wireVersion` set, every write is sent as `"error"`, so a proxy's redirect can neither carry the body to another handler nor answer a write with a read. A write's error answer that `fetch` reached by following a redirect may have run, whatever its status. With `wireVersion` set, an error answer counts as the API's only when it is a JSON httpwire error envelope; any other body fails with the code `unexpected`, and `onWireChanged` and `onAuthLost` run once the answer has been read. The mode is set here only: a `redirect` field in the spec an action's `request` callback returns is ignored.
 - `fetchFn` replaces `fetch`, for server-side rendering or tests.
 - `wireVersion`, `onWireChanged`, `authLostCodes` and `onAuthLost` go to the layer's fetch instance as they are; see [The wire version](requests.md#the-wire-version). An answer not from the API fails the dispatch with its status and the code `unexpected`.
 
@@ -67,13 +67,15 @@ const saveConfig = apiAction<string, unknown>({
 });
 ```
 
-`body` and `rawBody` are mutually exclusive: a spec with both fails the dispatch with the code `invalid` before `prepareHeaders` runs, and nothing is sent. A `GET` or `HEAD` request carries neither.
+`body` and `rawBody` are mutually exclusive: a spec with both fails the dispatch with the code `invalid` before `prepareHeaders` runs, and nothing is sent. A `GET` or `HEAD` request carries neither. `rawBody` is copied when the request is built, before `prepareHeaders` runs, so a later change to the buffer, form or parameters passed changes no send. A `FormData` is encoded once then, and every send carries the same bytes under the same multipart `Content-Type`. A relative path is resolved against the page's base URL once, so a resend goes to the same URL after navigation. A `ReadableStream` fails the dispatch with the code `invalid`, as a stream can be sent only once.
+
+A write's `noEffect` and `preLookup` list the codes its row answers with no effect, and those answered before the key lookup, as its generated spec does. They decide whether a failure [may have run](lifecycle.md#writes-that-may-have-run).
 
 ## Decoding responses
 
 By default, any 2xx response is a success and its parsed body is the result, and any failure becomes an `ActionError`. Two optional hooks change that for servers with their own envelopes.
 
-`decode(data, { status, spec })` runs on every 2xx response and returns the result. A throw sends the dispatch to the error branch, with rollback, the error notification and an error entry in the action log. Use it for a server that answers HTTP 200 for failures too:
+`decode(data, { status, spec })` runs on every 2xx response and returns the result. A throw sends the dispatch to the error branch, with the error notification and an error entry in the action log. On a read, `rollback` runs. On a write, the server answered success, so the write [may have run](lifecycle.md#writes-that-may-have-run): no rollback and no automatic retry. Use it for a server that answers HTTP 200 for failures too:
 
 ```typescript
 const stage = apiAction<{ repo: string }, { output?: string }>({
@@ -92,9 +94,11 @@ const stage = apiAction<{ repo: string }, { output?: string }>({
 
 `decodeError(info, { spec })` runs on every failure that produced a real HTTP response. `info` carries `status`, `message`, `code`, the parsed JSON `body` and `headers`, the last three when present. The hook returns one of three values:
 
-- `{ kind: "success", value }` resolves the dispatch as a success, for example a 409 whose body is a meaningful payload.
-- `{ kind: "error", error }` replaces the default error.
+- `{ kind: "success", value }` resolves the dispatch as a success, for example a 409 whose body is a meaningful payload. It does so for a write that may have run too, and sends nothing again.
+- `{ kind: "error", error }` replaces the default error's message, status, code and cause.
 - `undefined` keeps the default error.
+
+On a write, whether the failure [may have run](lifecycle.md#writes-that-may-have-run) is decided before the hook runs. A replacement error can add `mayHaveRun`, `final` or `manualRetry`, never remove them, and a hook that throws fails the dispatch with its error and the same flags. A code that ends the key, such as `idempotency_record_expired`, never reaches the hook.
 
 ```typescript
 const deleteTool = apiAction<{ name: string }, DeleteToolResult>({
@@ -128,7 +132,10 @@ const stop = transportAction({
 });
 ```
 
-- `cmd` always has a `type` field, and `command(args)` builds it for each dispatch.
-- The send function returns `{ ok, status, error?, code? }`. `ok: false` sends the dispatch to the error branch.
+- `cmd` always has a `type` field. `command(args)` builds it once per dispatch, and every retry and the retry button send a copy taken then. A command that cannot be copied, holding a function for example, makes every failure of its dispatch final.
+- The send function returns `{ ok, status, error?, code?, sent? }`. `ok: false` sends the dispatch to the error branch. A failure with status 0 [may have run](lifecycle.md#writes-that-may-have-run) unless it carries `sent: false`, which the send function returns when it knows the command never left the page, for example before it called `fetch`. A throw from it may have run too.
+- With no lists, a 4xx is a refusal that ran nothing and a 5xx may have run. A command to an httpwire server must pass its row's lists on the definition, `noEffect` and `preLookup`, since an httpwire handler's 4xx can follow an effect; its failures are then read as an httpwire write's, and only the retry button resends one, as on an httpwire `apiAction`. `transportAction` throws a `TypeError` for a list that is not an array of strings.
+- A dispatch sends through the send function configured when `dispatch()` was called, its retries and retry button included, and each send gets its own copy of the command. A result the send function returns as a timeout or cancellation lands still read by its own status and code; a result with a status and no code that an abort cut short may have run. A status-0 `invalid` result or a code that ends the key is final.
+- `replay: { windowMs }` is the server's replay window for a keyed command, as [Idempotency keys](lifecycle.md#idempotency-keys) says. `transportAction` throws a `TypeError` unless it is a positive integer.
 - The action's result is `void`, because any reply arrives later through your own channel.
 - `configureTransport` is needed only when you use `transportAction`. Without it, a `transportAction` dispatch fails with the code `transport_not_configured`.

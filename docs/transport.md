@@ -177,7 +177,7 @@ These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
 - an `http` result whose code is in `preLookup`, on any copy after the first. On the first copy it is `notRun`
-- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `store_unavailable`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
+- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 
 Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.

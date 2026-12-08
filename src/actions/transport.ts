@@ -1,15 +1,31 @@
+import { KEY_ENDED_CODES } from "../fetch/action.js";
+import { isStrings } from "../fetch/client.js";
+
 import { createAction } from "./define.js";
-import { ActionError } from "./error.js";
-import type { Action, ActionContext, ActionDefinition } from "./types.js";
+import { ActionError, toActionError } from "./error.js";
+import type { Action, ActionDefinition } from "./types.js";
+import {
+  failedAttempt,
+  NO_LISTS,
+  windowEnded,
+  windowEndedFailure,
+  writeOutcome,
+} from "./write-outcome.js";
+import type { Failed, Lists, Sends, WriteOutcome } from "./write-outcome.js";
 
 /** Result returned by the transport send function.
  *  `ok: true` means the command was accepted; `ok: false` triggers the
- *  action's error branch (rollback + notification). */
+ *  action's error branch, and a failure that may have been delivered is
+ *  `mayHaveRun`: no automatic retry, no rollback. */
 export interface TransportSendResult {
   readonly ok: boolean;
+  /** The answer's HTTP status, or 0 when none was read. */
   readonly status: number;
   readonly error?: string;
   readonly code?: string;
+  /** On a failure with status 0, `false` only when the command never left the page. Absent, the
+   *  command may have been delivered. */
+  readonly sent?: boolean;
 }
 
 /** A command object sent via the transport layer. Must include a `type`
@@ -51,52 +67,164 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
   ActionDefinition<TArgs, void, TOp>,
   "run"
 > {
-  /** Build the command for this dispatch; called as a method of the definition. */
+  /** Build the command for this dispatch; called once per dispatch, as a method of the
+   *  definition, and every retry and the notification's Retry send a copy taken then. */
   command: (args: TArgs) => TransportCommand;
+  /** The server's replay window for the key: a keyed command that may have been delivered is
+   *  resent under its key, by the notification's Retry, only within `windowMs` of its first send.
+   *  Without it such a failure is final. */
+  readonly replay?: { readonly windowMs: number };
+  /** On an httpwire server, the row's codes answered with no effect, as `RequestSpec.noEffect`.
+   *  With either list, a failure is read by httpwire's rules and only the notification's Retry
+   *  resends it, as on an httpwire `apiAction`; with neither, a 4xx is a refusal and a 5xx may have
+   *  run. */
+  readonly noEffect?: readonly string[];
+  /** On an httpwire server, the row's codes answered before the key lookup, as
+   *  `RequestSpec.preLookup`. */
+  readonly preLookup?: readonly string[];
+}
+
+/** The lists a definition gives, or `NO_LISTS`; a list that is not strings is a `TypeError`. */
+function listsOf(noEffect: unknown, preLookup: unknown): Lists {
+  if (noEffect === undefined && preLookup === undefined) {
+    return NO_LISTS;
+  }
+  if (
+    !(noEffect === undefined || isStrings(noEffect)) ||
+    !(preLookup === undefined || isStrings(preLookup))
+  ) {
+    throw new TypeError("transportAction: noEffect and preLookup must be string arrays");
+  }
+  return { noEffect: new Set(noEffect), preLookup: new Set(preLookup) };
+}
+
+function sendError(r: TransportSendResult, aborted: boolean): ActionError {
+  if (aborted || r.code === "cancelled") {
+    return new ActionError("cancelled", { code: "cancelled" });
+  }
+  const fallback =
+    r.code === "timeout"
+      ? "Request timed out"
+      : r.code === "network"
+        ? "network error"
+        : `send failed with status ${String(r.status)}`;
+  return new ActionError(r.error ?? fallback, {
+    status: r.status,
+    ...(r.code !== undefined && { code: r.code }),
+  });
+}
+
+/** What a failed result proves: its own code decides, and an abort only changes the words. */
+function failureOf(
+  r: TransportSendResult,
+  aborted: boolean,
+  lists: Lists,
+  httpwire: boolean,
+  first: boolean,
+): Failed {
+  const { status, code } = r;
+  // An answer the abort cut short lost its code, so its effect is unknown.
+  const outcome: WriteOutcome =
+    aborted && status > 0 && code === undefined
+      ? "mayHaveRun"
+      : writeOutcome({ status, code, sent: r.sent }, lists, httpwire, first);
+  const error = sendError(r, aborted);
+  const ended =
+    (status === 0 && code === "invalid") ||
+    (status > 0 && code !== undefined && KEY_ENDED_CODES.has(code));
+  return { error: ended ? { ...toActionError(error), final: true } : error, outcome };
 }
 
 /** Build an Action from a transport command descriptor. The generated
  *  `run()` calls the configured send function and throws {@link ActionError}
  *  on `!ok`, so the dispatcher's error branch fires consistently. Every hook
- *  is called as a method of `def`. */
+ *  is called as a method of `def`. The key field is not checked against
+ *  httpwire's key format: the key is the transport server's. Throws a
+ *  `TypeError` unless `replay.windowMs` is a positive safe integer and each
+ *  list an array of strings. */
 export function transportAction<TArgs, TOp = unknown>(
   def: TransportActionDefinition<TArgs, TOp>,
 ): Action<TArgs, void> {
-  const attempt = async (args: TArgs, signal: AbortSignal, ctx?: ActionContext): Promise<void> => {
-    if (_send === undefined) {
-      throw new ActionError("Transport not configured. Call configureTransport() at boot.", {
-        code: "transport_not_configured",
-      });
-    }
-    const raw = def.command(args);
-    let cmd: TransportCommand;
-    if (ctx?.idempotencyKey !== undefined) {
-      cmd = { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: ctx.idempotencyKey };
-    } else {
-      cmd = raw;
-    }
-    const r = await _send(cmd, { signal });
-    if (!r.ok) {
-      if (signal.aborted || r.code === "cancelled") {
-        throw new ActionError("cancelled", { code: "cancelled" });
-      }
-      if (r.code === "timeout") {
-        throw new ActionError(r.error ?? "Request timed out", {
-          status: r.status,
-          code: "timeout",
-        });
-      }
-      if (r.code === "network") {
-        throw new ActionError(r.error ?? "network error", { status: r.status, code: "network" });
-      }
-      const errOpts: { status: number; code?: string } = { status: r.status };
-      if (r.code !== undefined) {
-        errOpts.code = r.code;
-      }
-      throw new ActionError(r.error ?? `send failed with status ${String(r.status)}`, errOpts);
-    }
-    return undefined;
-  };
+  const windowMs: unknown = def.replay?.windowMs;
+  if (def.replay !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
+    throw new TypeError("transportAction: replay.windowMs must be a positive integer");
+  }
+  const lists = listsOf(def.noEffect, def.preLookup);
+  // With lists the server is httpwire's, whose 4xx can come from a handler that ran.
+  const httpwire = lists !== NO_LISTS;
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
-  return createAction<TArgs, void, TOp>(def, () => attempt);
+  return createAction<TArgs, void, TOp>(
+    def,
+    () => {
+      // Taken when dispatch() is called, so a configureTransport call after it reaches no send of it.
+      const send = _send;
+      const sends: Sends = { uncertain: false };
+      let pinned: { readonly cmd: TransportCommand; readonly replayable: boolean } | undefined;
+      const attempt = async (
+        args: TArgs,
+        signal: AbortSignal,
+        key: string | undefined,
+      ): Promise<Failed | undefined> => {
+        // Nothing is sent before the adapter is called.
+        const unsent = (e: unknown): Failed => ({
+          error: toActionError(e),
+          outcome: sends.uncertain ? "mayHaveRun" : "notRun",
+        });
+        if (send === undefined) {
+          return unsent(
+            new ActionError("Transport not configured. Call configureTransport() at boot.", {
+              code: "transport_not_configured",
+            }),
+          );
+        }
+        if (pinned === undefined) {
+          let raw: TransportCommand;
+          try {
+            raw = def.command(args);
+          } catch (e) {
+            return unsent(e);
+          }
+          const cmd = key === undefined ? raw : { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: key };
+          // A copy, so a change to the args' nested objects reaches no later send; a command that
+          // cannot be copied cannot be replayed.
+          try {
+            pinned = { cmd: structuredClone(cmd), replayable: true };
+          } catch {
+            pinned = { cmd, replayable: false };
+          }
+        }
+        // Checked at the send, after every callback the click ran.
+        if (windowEnded(sends, key !== undefined, windowMs as number | undefined)) {
+          return windowEndedFailure();
+        }
+        sends.firstAt ??= Date.now();
+        // Each send gets its own copy, so an adapter that changes the command changes no later send.
+        const cmd = pinned.replayable ? structuredClone(pinned.cmd) : pinned.cmd;
+        try {
+          const r = await send(cmd, { signal });
+          return r.ok ? undefined : failureOf(r, signal.aborted, lists, httpwire, !sends.uncertain);
+        } catch (e) {
+          // The adapter was called, so a throw or a malformed result leaves the effect unknown.
+          return { error: toActionError(e), outcome: "mayHaveRun" };
+        }
+      };
+      return async (args, signal, ctx) => {
+        const key = ctx?.idempotencyKey;
+        const failed = await attempt(args, signal, key);
+        if (failed === undefined) {
+          return undefined;
+        }
+        const error =
+          pinned?.replayable === false
+            ? { ...toActionError(failed.error), final: true }
+            : failed.error;
+        throw failedAttempt(sends, error, failed.outcome, {
+          keyed: key !== undefined,
+          windowMs: windowMs as number | undefined,
+          manualRetry: httpwire,
+        });
+      };
+    },
+    () => _send,
+  );
 }

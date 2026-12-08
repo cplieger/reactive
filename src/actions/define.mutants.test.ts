@@ -161,7 +161,7 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
     expect(runs).toHaveLength(2);
   });
 
-  it("lets a dispatch made from onSettled after a late cancellation start its own run", async () => {
+  it("lets a dispatch made from onSettled after a run that resolves past its cancellation start its own run", async () => {
     const runs: ((v: string) => void)[] = [];
     let again = false;
     const action: Action<void, string> = defineAction<void, string>({
@@ -187,7 +187,7 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
     first.abort();
     runs[0]?.("late"); // completes anyway, after the abort
 
-    await expect(first).resolves.toBeNull();
+    await expect(first).resolves.toBe("late");
     await vi.waitFor(() => {
       expect(runs).toHaveLength(2);
     });
@@ -578,7 +578,6 @@ describe("a faulty user callback is reported, never swallowed silently", () => {
 
   it("logs a rollback that throws while undoing a cancellation", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const late = gate<string>();
     const action = defineAction<void, string, string>({
       name: "cancel.rollback_throws",
       error: false,
@@ -586,16 +585,20 @@ describe("a faulty user callback is reported, never swallowed silently", () => {
       rollback: () => {
         throw new Error("rollback broken");
       },
-      run: () => late.promise,
+      run: (_args, signal) =>
+        new Promise<string>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(signal.reason as Error);
+          });
+        }),
     });
 
     const handle = action.dispatch();
     handle.abort();
-    late.resolve("late");
 
     await expect(handle).resolves.toBeNull();
     expect(logged).toHaveBeenCalledWith(
-      "[actions] rollback (cancellation) for cancel.rollback_throws threw",
+      "[actions] rollback for cancel.rollback_throws threw",
       expect.any(Error),
     );
     expect(getActionLog()[0]?.status).toBe("cancelled");

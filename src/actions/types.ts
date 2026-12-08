@@ -16,12 +16,17 @@ export interface ActionErrorLike {
   readonly code?: string;
   readonly cause?: unknown;
   /** The write may have run: no automatic retry resends it, its optimistic state is not rolled
-   *  back, and only a keyed dispatch's notification offers Retry, under the same key. */
+   *  back, and only a keyed dispatch's notification offers Retry, under the same key, before
+   *  {@link replayUntil}. */
   readonly mayHaveRun?: boolean;
-  /** A resend would get the same answer, so neither a retry nor the notification's Retry runs. */
+  /** No retry and no Retry runs: a resend gets the same answer, or would run again a write the
+   *  server may have run. */
   readonly final?: boolean;
   /** No automatic retry resends it; only the notification's Retry, a person's resend. */
   readonly manualRetry?: boolean;
+  /** The `Date.now()` before which a resend under the dispatch's key is replayed, not run again.
+   *  A keyed `mayHaveRun` failure without it, or delivered at or past it, is final. */
+  readonly replayUntil?: number;
 }
 
 /** @internal The lifecycle fields every action-log record carries, sensitive
@@ -115,9 +120,10 @@ export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
   /** Optional optimistic mutation. Runs synchronously before run(). */
   optimistic?: (args: TArgs) => TOp | undefined;
 
-  /** Undo the optimistic mutation. Called on error OR cancellation (including a
-   *  cancellation that lands after run() resolves), never on success. The `err`
-   *  carries {code:'cancelled'} on the cancellation path. */
+  /** Undo the optimistic mutation. Called on error OR cancellation, never on
+   *  success, a run() that resolves after a cancellation included, and never
+   *  for a failure that says `mayHaveRun`. The `err` carries
+   *  {code:'cancelled'} on the cancellation path. */
   rollback?: (args: TArgs, op: TOp | undefined, err: ActionErrorLike) => void;
 
   /** Notification on success. Default: no notification. */
@@ -184,8 +190,8 @@ export interface Action<TArgs, TResult> {
    *  and a per-dispatch abort() method (RTK pattern). */
   dispatch(args: TArgs, opts?: DispatchOptions<TArgs, TResult>): DispatchHandle<TResult>;
 
-  /** Cancel all in-flight instances. Each instance moves to status
-   *  "cancelled" and run()'s signal aborts. */
+  /** Abort the signal of every in-flight instance. One that ends on the
+   *  abort is "cancelled"; a run() that resolves anyway is a success. */
   cancel(): void;
 }
 
@@ -252,7 +258,8 @@ export type RequestSpec =
       /** Pre-encoded request body, sent as-is with NO JSON encoding and NO
        *  automatic Content-Type — set the type via `headers` (e.g. a YAML
        *  document with `Content-Type: text/yaml`). The request() function is
-       *  the encoder seam: compute the encoded payload there per dispatch. */
+       *  the encoder seam: compute the encoded payload there per dispatch. It is
+       *  copied when the request is built; a `ReadableStream` fails `invalid`. */
       readonly rawBody?: BodyInit;
     });
 
@@ -266,6 +273,12 @@ interface BodyRequest extends RequestFields {
   /** The row's replay window, as `EndpointSpec.replay`: a keyed write that may have run is resent
    *  under its key only within `windowMs` of its first send. */
   readonly replay?: { readonly windowMs: number };
+  /** The row's codes answered with no effect, as `EndpointSpec.noEffect` from its generated spec
+   *  or the app's `ERROR_CODES` record. A failure's code outside them may have run. */
+  readonly noEffect?: readonly string[];
+  /** The row's codes answered before the key lookup, as `EndpointSpec.preLookup`: one also in
+   *  `noEffect` proves only that this copy ran nothing. */
+  readonly preLookup?: readonly string[];
 }
 
 interface RequestFields {

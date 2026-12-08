@@ -11,6 +11,7 @@ import { apiAction, configureApi, _resetApiConfigForTest } from "./api.js";
 import { _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
+import { notifyError } from "./notifier.js";
 
 const mockFetch = vi.fn();
 
@@ -39,14 +40,14 @@ describe("configureApi — baseUrl", () => {
     expect(mockFetch.mock.calls[0]![0]).toBe("https://api.example.com/v1/items/42");
   });
 
-  it("works without baseUrl (relative path)", async () => {
+  it("resolves the path against the page's base URL without baseUrl", async () => {
     mockFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     const action = apiAction<string>({
       name: "no.base",
       request: (id) => ({ method: "GET", path: `/items/${id}` }),
     });
     await action.dispatch("1");
-    expect(mockFetch.mock.calls[0]![0]).toBe("/items/1");
+    expect(mockFetch.mock.calls[0]![0]).toBe(new URL("/items/1", document.baseURI).href);
   });
 
   it("collapses the double slash when baseUrl ends with '/' and path starts with '/'", async () => {
@@ -341,6 +342,26 @@ describe("configureApi — fetchFn", () => {
     const result = await action.dispatch("x");
     expect(result).toBeNull();
     expect(getActionLog()[0]?.status).toBe("error");
+  });
+
+  it("sends an unkeyed write's Retry through the fetchFn that failed it, never one configured since", async () => {
+    const fetchA = vi.fn(() => Promise.resolve(new Response("slow down", { status: 429 })));
+    const fetchB = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.mocked(notifyError).mockClear();
+    configureApi({ fetchFn: fetchA });
+    await apiAction<string>({
+      name: "fetch.retry_layer",
+      request: (id) => ({ method: "POST", path: `/x/${id}`, body: {} }),
+      retryable: () => true,
+      error: "Failed",
+    }).dispatch("a").outcome;
+    configureApi({ fetchFn: fetchB });
+    vi.mocked(notifyError).mock.calls[0]?.[1]?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchA.mock.calls.length + fetchB.mock.calls.length).toBe(2);
+    });
+    expect(fetchA).toHaveBeenCalledTimes(2);
+    expect(fetchB).not.toHaveBeenCalled();
   });
 });
 

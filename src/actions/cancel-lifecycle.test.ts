@@ -224,37 +224,49 @@ describe("cancel() of a running scoped dispatch", () => {
 });
 
 describe("cancel arriving after the run already resolved", () => {
-  it("rolls back with a cancelled error and settles once", async () => {
+  it("settles as the success the run committed, without rollback", async () => {
     const rollback = vi.fn();
+    const defSuccess = vi.fn();
     const defSettled = vi.fn();
+    const optSuccess = vi.fn();
+    const optSettled = vi.fn();
+    const run = vi.fn<() => Promise<string>>();
     let release!: (v: string) => void;
-    const gate = new Promise<string>((r) => {
-      release = r;
-    });
+    run.mockReturnValue(
+      new Promise<string>((r) => {
+        release = r;
+      }),
+    );
     const action = defineAction<{ id: string }, string, string>({
       name: "cancel.after_run_resolved",
       error: false,
+      dedupe: true,
       optimistic: () => "snapshot",
       rollback,
+      onSuccess: defSuccess,
       onSettled: defSettled,
       // Deliberately signal-blind: the work completes even though the
       // dispatch was cancelled while it was in flight.
-      run: async () => gate,
+      run,
     });
 
-    const h = action.dispatch({ id: "a" });
+    const h = action.dispatch({ id: "a" }, { onSuccess: optSuccess, onSettled: optSettled });
+    const joiner = action.dispatch({ id: "a" });
     await Promise.resolve();
     h.abort();
     release("late");
-    await h;
-    await settleQueues();
 
-    expect(rollback).toHaveBeenCalledTimes(1);
-    expect(rollback).toHaveBeenCalledWith({ id: "a" }, "snapshot", {
-      message: "cancelled",
-      code: "cancelled",
-    });
-    expect(defSettled).toHaveBeenCalledTimes(1);
-    expect(terminalEntry("cancel.after_run_resolved")?.status).toBe("cancelled");
+    await expect(h).resolves.toBe("late");
+    await expect(h.outcome).resolves.toMatchObject({ status: "success", value: "late" });
+    await expect(joiner.outcome).resolves.toMatchObject({ status: "success", value: "late" });
+    await settleQueues();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(rollback).not.toHaveBeenCalled();
+    // The def hooks fire once for the dispatcher and once for the joiner.
+    expect(defSuccess).toHaveBeenCalledTimes(2);
+    expect(defSettled).toHaveBeenCalledTimes(2);
+    expect(optSuccess).not.toHaveBeenCalled();
+    expect(optSettled).toHaveBeenCalledTimes(1);
+    expect(terminalEntry("cancel.after_run_resolved")?.status).toBe("success");
   });
 });

@@ -40,12 +40,14 @@ export interface KeyedAction {
   ): Promise<R | ClientResult<never, never>>;
 }
 
-/** Codes whose `http` result leaves the effect unknown: the key's state, or a handler that may still commit. */
-const MAY_HAVE_RUN_CODES = new Set([
+/**
+ * @internal Codes whose `http` result leaves the effect unknown: the key's state, or a handler
+ * that may still commit.
+ */
+export const MAY_HAVE_RUN_CODES: ReadonlySet<string> = new Set([
   "internal_error",
   "timeout",
   "outcome_unknown",
-  "store_unavailable",
   "idempotency_in_flight",
   "idempotency_key_reused",
   "idempotency_credential_changed",

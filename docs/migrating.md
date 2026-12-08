@@ -32,3 +32,40 @@ The package root exports the same names, and they behave the same. Two things ch
 
 - The signal and DOM functions are also importable from `@cplieger/reactive/signal` and `@cplieger/reactive/dom`, and the package adds `/fetch`, `/actions` and `/actions/testing`.
 - The errors the package throws begin with `@cplieger/reactive:` instead of `reactive:`.
+
+## From @cplieger/reactive 2.5.0-dev.6
+
+A failed write is now resent automatically or rolled back only when its failure proves it ran nothing. A retry button is offered for such a failure, and for a keyed write that may have run while the server still replays its key. Each change below names what was before, what is now, and the edit, if any.
+
+1. **`apiAction` on a plain API.** Before, a write answered by a 5xx, a page with no code, a 413 `upload_over_cap` or a 2xx that `decode` refused was a plain error: rolled back, and retried or offered a retry button. Now it fails `mayHaveRun`: no automatic retry, no rollback, and a retry button only on a keyed dispatch inside its replay window. Another 4xx is a refusal that ran nothing, as before.
+2. **`apiAction` on an httpwire API.** Before, a code in an error envelope was a plain error unless it was one of a few the library knew. Now it is read from the request's `noEffect` and `preLookup` lists: a code in `noEffect` ran nothing and is rolled back, with a retry button; a code in both did so on the first send only; any other code but `wire_mismatch` fails `mayHaveRun`. Without lists that includes `rate_limited`, `maintenance`, `account_mismatch` and every app code. Edit: pass `noEffect: SPEC.noEffect, preLookup: SPEC.preLookup` from the row's generated spec, or from the app's `ERROR_CODES` record, in each write's `request`.
+3. **`decodeError`.** Before, it ran before a failure was classified, and a replacement error that was not an `ActionError` lost every flag. Now it runs after: a replacement error keeps the classified `mayHaveRun`, `final` and `manualRetry`, and so does a hook that throws. Returning `success` still resolves the dispatch.
+4. **`invalid` is final.** A key outside httpwire's form, a malformed `expect`, `replay` or list, a body with no JSON form, or a `ReadableStream` `rawBody` now fails with no retry and no retry button.
+5. **`transportAction`.**
+   - Before, `command(args)` was called on every attempt. Now it is called once per dispatch, and every retry and the retry button send a copy taken then.
+   - Before, a `timeout` or `network` result was retried. Now a failure with status 0 fails `mayHaveRun` unless the send function returns `sent: false`, which it does when it knows the command was not sent. Edit: return `sent: false` from the send function for a failure before `fetch` was called.
+   - A 4xx is a refusal and a 5xx `mayHaveRun`. A command to an httpwire server passes its row's `noEffect` and `preLookup` on the definition.
+   - A keyed transport action whose server replays a key gives `replay: { windowMs }` to keep its retry button after a lost reply; without it the failure is final.
+   - A command that cannot be copied, holding a function for example, makes every failure of its dispatch final.
+   - `transportAction` throws a `TypeError` at definition for a `replay.windowMs` that is not a positive integer or a list that is not an array of strings.
+   - With lists, no failure is resent automatically; only the retry button resends one, as on an httpwire `apiAction`.
+   - Before, a retry and the retry button called the send function configured when they ran. Now they call the one configured when `dispatch()` was called, and each send gets its own copy of the command.
+   - Before, a result that landed as the dispatch was aborted read as `cancelled`. Now its own status and code decide whether it may have run; a status-0 `invalid` result or a code that ends the key is final.
+6. **A keyed `defineAction` `run()`** that throws `mayHaveRun` now gets a retry button only when the error carries `replayUntil`, the `Date.now()` before which the server replays the key. Edit: set it, for example with `new ActionError(message, { mayHaveRun: true, replayUntil })`.
+7. **The retry button** carries `until`, when it stops sending. A notification adapter may read `retry.until` to retire the button.
+8. **`rawBody`** is copied when the request is built, so a later change to the value passed changes no send.
+9. **The retry button of an unkeyed dispatch** is sent through the API layer of the dispatch that failed, not the one in force when it is clicked, and makes its own send while a dispatch with the same `dedupe` key is in flight.
+10. **A `run()` that resolves after its dispatch was cancelled.** Before, its result was discarded, `rollback` ran and the outcome was `cancelled`. Now it is a success: no rollback, the handle resolves to the result, the outcome is `success`, a dispatch that joined it through `dedupe` gets the success, and the success notification, the definition's `onSuccess` and the `onSettled` callbacks run. Only the `onSuccess` passed to the cancelled `dispatch()` call is skipped.
+11. **A cancelled write that may have run** gives a dispatch that joined it through `dedupe` the outcome `{ status: "cancelled", mayHaveRun: true }`, as it gives its own.
+12. **A keyed write that may have run and is delivered past its replay window** is `final`, as its error notification, `onError` and a dispatch that joined it through `dedupe` all see.
+13. **An unkeyed `apiAction` dispatch** builds its request once, as a keyed one does: every retry and the retry button send the URL, headers and bytes of the first build. Before, a retry called `request(args)` and `prepareHeaders` again. A relative path is resolved against the page's base URL then, so `fetch` receives an absolute URL; a test that asserted a relative URL now sees it resolved. A `FormData` `rawBody` is encoded once, and every send carries the same multipart bytes.
+14. **Hooks.** An asynchronous `decode` or `decodeError` is awaited inside the classification: a rejected `decode` on a write fails `mayHaveRun`. A thrown plain object or `Error` keeps its own `mayHaveRun`, `final` and `manualRetry`.
+15. **Redirects.** A write's error answer that `fetch` reached by following a redirect fails `mayHaveRun`, whatever its status.
+16. **httpwire error bodies.** With `wireVersion` set, an error answer counts only when it is a JSON httpwire error envelope; a code-only body, or an envelope under another media type, fails with the code `unexpected`. `onWireChanged` and `onAuthLost` run after the answer is read. Edit: none for an httpwire server; a test fixture that answers `{"code": ...}` alone needs the envelope's `message`, `remediation` and `request_id`.
+17. **`upload_over_cap`** fails `mayHaveRun` even when a request lists it in `noEffect`.
+18. **The retry button of a write that may have run** keeps the dispatch's optimistic value: `optimistic` is not called again, and `rollback` receives the first value. A click whose callbacks carry it past the replay window sends nothing.
+19. **`dedupe: true`** keys on the API layer or transport adapter too, so a dispatch never joins one sent through another configuration, and it does not dedupe arguments holding something serialization drops or reads as `{}`: a function, a symbol value or key, or an object that is not plain, such as a `FormData` or a `File`.
+20. **A key function that throws** fails the dispatch `final`, its handle resolves `null`, and a dispatch that joined it gets the same error. Before, the leader's handle rejected.
+21. **`pollAction`** stops when a poll's failure may have run a write.
+22. **A custom `run()`** must reject on a failed or abandoned write: one that returns early on abort, or returns a failed `apiPost()`'s `null`, reports the write as done.
+23. **`keyedAction`** answers `store_unavailable` on a first copy `notRun`, as httpwire's catalog flags the code as answered before the key lookup.

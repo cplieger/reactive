@@ -12,6 +12,7 @@ import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { createRoot } from "../index.js";
 import { pollAction } from "./poll.js";
+import { ActionError } from "./error.js";
 import { notifyError, notifySuccess } from "./notifier.js";
 
 beforeEach(() => {
@@ -80,6 +81,40 @@ describe("pollAction — basic scheduling", () => {
       stop();
       stop();
     }).not.toThrow();
+  });
+});
+
+describe("pollAction — a poll whose write may have run", () => {
+  it("stops, dispatching nothing after it", async () => {
+    const run = vi.fn(async () => {
+      throw new ActionError("connection reset", { mayHaveRun: true });
+    });
+    const action = defineAction<undefined, number>({
+      name: "test.poll.may_have_run",
+      run,
+      error: false,
+    });
+    vi.useFakeTimers();
+    const stop = pollAction(action, undefined, { interval: 1000 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(run).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("keeps polling after a failure that ran nothing", async () => {
+    const run = vi.fn(async () => {
+      throw new ActionError("busy", { status: 503 });
+    });
+    const action = defineAction<undefined, number>({
+      name: "test.poll.not_run",
+      run,
+      error: false,
+    });
+    vi.useFakeTimers();
+    const stop = pollAction(action, undefined, { interval: 1000 });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(run).toHaveBeenCalledTimes(3);
+    stop();
   });
 });
 

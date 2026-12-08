@@ -46,9 +46,7 @@ export function safeStringify(args: unknown): string {
     const out = JSON.stringify(args, (_key, value: unknown) =>
       value === undefined ? "__undef__" : value,
     );
-    // A bare function makes JSON.stringify return `undefined` rather than throw,
-    // so the catch never fires; coerce so distinct functions don't collide on
-    // one dedupe key.
+    // JSON.stringify returns `undefined` for a bare function rather than throwing.
     // eslint-disable-next-line @typescript-eslint/no-base-to-string -- intentional fallback for non-serializable values
     return typeof out === "string" ? out : String(args);
   } catch {
@@ -57,10 +55,73 @@ export function safeStringify(args: unknown): string {
   }
 }
 
+/** Whether `args` holds something JSON drops or reads as `{}`: a function, a symbol value or
+ *  key, a non-plain object such as a `FormData`, `Blob`, `Map` or stream, or a cycle. Its
+ *  default dedupe key would not tell two different values apart. */
+export function unstableKey(args: unknown): boolean {
+  if (typeof args !== "object" && typeof args !== "function") {
+    return false; // safeStringify keys every primitive by value or identity
+  }
+  let unstable = false;
+  try {
+    JSON.stringify(args, (_key, value: unknown) => {
+      if (typeof value === "function" || typeof value === "symbol") {
+        unstable = true;
+      } else if (
+        typeof value === "object" &&
+        value !== null &&
+        Object.getOwnPropertySymbols(value).length > 0
+      ) {
+        unstable = true;
+      } else if (
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        Object.keys(value).length === 0 &&
+        !("toJSON" in value)
+      ) {
+        const proto: unknown = Object.getPrototypeOf(value);
+        unstable ||= proto !== Object.prototype && proto !== null;
+      }
+      return value;
+    });
+  } catch {
+    return true;
+  }
+  return unstable;
+}
+
 /** "chat.delete" -> "Delete failed". */
 export function defaultErrorPrefix(name: string): string {
   const parts = name.split(".");
   const tail = parts[parts.length - 1] ?? name;
   const readable = tail.replace(/[_-]/g, " ");
   return readable.charAt(0).toUpperCase() + readable.slice(1) + " failed";
+}
+
+/** A new `FormData` with `f`'s entries in order, repeated names and files included. */
+export function copyForm(f: FormData): FormData {
+  const out = new FormData();
+  for (const [name, value] of f) {
+    out.append(name, value);
+  }
+  return out;
+}
+
+/** `b` as it is now, so a later change to the caller's object reaches no send. A `Blob` and a
+ *  string cannot change; a view keeps exactly its bytes. */
+export function copyBody(b: XMLHttpRequestBodyInit): XMLHttpRequestBodyInit {
+  if (b instanceof ArrayBuffer) {
+    return b.slice(0);
+  }
+  if (ArrayBuffer.isView(b)) {
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice();
+  }
+  if (b instanceof URLSearchParams) {
+    return new URLSearchParams(b);
+  }
+  if (b instanceof FormData) {
+    return copyForm(b);
+  }
+  return b;
 }

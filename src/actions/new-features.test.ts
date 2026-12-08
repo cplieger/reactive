@@ -191,16 +191,24 @@ describe("per-dispatch abort handle (RTK pattern)", () => {
     expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
-  it("abort() before the run starts records the dispatch as cancelled", async () => {
-    const action = defineAction({
-      name: "handle.abort_pre_run",
-      run: async () => "should not reach",
-    });
+  it("abort() records a run that honours its signal as cancelled", async () => {
+    const run = vi.fn(
+      (_args: string, signal: AbortSignal) =>
+        new Promise<string>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(signal.reason as Error);
+          });
+        }),
+    );
+    const action = defineAction({ name: "handle.abort_in_flight", run });
     const handle = action.dispatch("x");
     handle.abort();
     const result = await handle;
     expect(result).toBeNull();
-    expect(getActionLog().find((e) => e.name === "handle.abort_pre_run")?.status).toBe("cancelled");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(getActionLog().find((e) => e.name === "handle.abort_in_flight")?.status).toBe(
+      "cancelled",
+    );
   });
 });
 

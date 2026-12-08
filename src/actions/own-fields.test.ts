@@ -60,7 +60,7 @@ describe("configureApi settings a polluted Object.prototype cannot supply", () =
       configureApi({ fetchFn });
       return send({ method: "GET", path: "/items/1" });
     });
-    expect(fetchFn.mock.calls[0]![0]).toBe("/items/1");
+    expect(fetchFn.mock.calls[0]![0]).toBe(new URL("/items/1", document.baseURI).href);
   });
 
   it("cannot set the mode fetch reads when the config has none", async () => {

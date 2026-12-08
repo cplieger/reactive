@@ -2,7 +2,13 @@
 // defaultErrorPrefix transform, exercised only indirectly via dispatch today.
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
-import { safeStringify, symbolId, _resetSymbols, defaultErrorPrefix } from "./define-helpers.js";
+import {
+  safeStringify,
+  symbolId,
+  _resetSymbols,
+  defaultErrorPrefix,
+  unstableKey,
+} from "./define-helpers.js";
 
 describe("safeStringify — primitive branches", () => {
   it("returns the literal 'undefined' for undefined", () => {
@@ -142,5 +148,25 @@ describe("_resetSymbols", () => {
     const second = Symbol("second");
     expect(safeStringify(second)).toBe("@@sym1");
     expect(safeStringify(first)).toBe("@@sym2");
+  });
+});
+
+describe("unstableKey", () => {
+  const sym = Symbol("k");
+  it.each([1n, Symbol("s"), "x", 0, null, undefined, { a: 1 }, [1, "b"], new Date(0)])(
+    "keeps %s dedupable",
+    (v) => {
+      expect(unstableKey(v)).toBe(false);
+    },
+  );
+  it.each([
+    ["a bare function", () => 1],
+    ["a callback", { cb: () => 1 }],
+    ["a symbol value", [Symbol("s")]],
+    ["a symbol key", { [sym]: 1 }],
+    ["a form", new FormData()],
+    ["a nested bigint", { id: 1n }],
+  ])("skips %s", (_, v) => {
+    expect(unstableKey(v)).toBe(true);
   });
 });

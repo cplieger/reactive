@@ -8,6 +8,7 @@ vi.mock("./notifier.js", () => ({
   _resetNotifierForTest: vi.fn(),
 }));
 
+import { apiAction, configureApi } from "./api.js";
 import { defineAction } from "./define.js";
 import { ActionError, retryNetwork } from "./error.js";
 import { getActionLog, subscribe, pendingCount } from "./registry.js";
@@ -471,6 +472,55 @@ describe("defineAction — retryable error notification", () => {
     });
     await action.dispatch({});
     expect(notifier.notifyError).not.toHaveBeenCalled();
+  });
+
+  it("retry handler resends a FormData argument with every entry, in order", async () => {
+    const forms: Promise<string[][]>[] = [];
+    const fetchFn = vi.fn<typeof fetch>((_url, init) => {
+      // Parsed from the bytes as sent, so a file that lost its contents fails.
+      const sent = new Request("http://upload.test/", {
+        method: "POST",
+        body: init?.body ?? null,
+        headers: new Headers(init?.headers),
+      });
+      forms.push(
+        sent
+          .formData()
+          .then((f) =>
+            Promise.all(
+              [...f].map(async ([k, v]) =>
+                typeof v === "string" ? [k, v] : [k, v.name, await v.text()],
+              ),
+            ),
+          ),
+      );
+      return Promise.resolve(
+        new Response(forms.length === 1 ? "slow down" : "{}", {
+          status: forms.length === 1 ? 429 : 200,
+        }),
+      );
+    });
+    configureApi({ fetchFn });
+    const form = new FormData();
+    form.append("tag", "a");
+    form.append("file", new File(["x"], "photo.png"));
+    form.append("tag", "b");
+    await apiAction<FormData>({
+      name: "test.retry_form",
+      request: (f) => ({ method: "POST", path: "/upload", rawBody: f }),
+      retryable: () => true,
+      error: "Failed",
+    }).dispatch(form).outcome;
+    vi.mocked(notifier.notifyError).mock.calls[0]?.[1]?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    const entries = [
+      ["tag", "a"],
+      ["file", "photo.png", "x"],
+      ["tag", "b"],
+    ];
+    expect(await Promise.all(forms)).toEqual([entries, entries]);
   });
 });
 

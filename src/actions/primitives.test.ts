@@ -76,7 +76,7 @@ describe("idempotencyKey", () => {
     const fetchSpy = vi.fn<typeof fetch>(() => {
       attempt++;
       if (attempt < 3) {
-        return Promise.resolve(new Response(null, { status: 503 }));
+        return Promise.resolve(new Response(null, { status: 429 }));
       }
       return Promise.resolve(new Response("{}", { status: 200 }));
     });

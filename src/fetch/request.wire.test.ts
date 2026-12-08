@@ -11,6 +11,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** An httpwire error envelope with `code`, as a JSON body. */
+const envelope = (code: string) =>
+  JSON.stringify({ code, message: "m", remediation: "r", request_id: "q" });
+
 interface Answer {
   readonly status?: number;
   readonly body?: string;
@@ -160,11 +164,60 @@ describe("requestRaw and an answer not from this API", () => {
     const onWireChanged = vi.fn();
     const r = await answer(
       "POST",
-      { status: 409, body: '{"code":"wire_mismatch"}', wire: OTHER },
+      { status: 409, body: envelope("wire_mismatch"), wire: OTHER },
       { onWireChanged },
     );
     expect(r).toMatchObject({ ok: false, status: 409, code: "wire_mismatch" });
     expect(onWireChanged).toHaveBeenCalledExactlyOnceWith(OTHER);
+  });
+
+  it("fails a write's 409 under another version whose body is a code with no envelope", async () => {
+    const r = await answer("POST", { status: 409, body: '{"code":"wire_mismatch"}', wire: OTHER });
+    expect(r).toMatchObject(unexpected(409));
+  });
+
+  it("calls onWireChanged once the 409 it answers is read", async () => {
+    const res = new Response(envelope("wire_mismatch"), {
+      status: 409,
+      headers: { "Content-Type": "application/json", "Wire-Version": OTHER },
+    });
+    const read: boolean[] = [];
+    await createFetch({
+      fetchFn: () => Promise.resolve(res),
+      wireVersion: WIRE,
+      onWireChanged: () => read.push(res.bodyUsed),
+    }).requestRaw("POST", "/api/x");
+    expect(read).toEqual([true]);
+  });
+
+  it.each([
+    ["a code with no envelope", '{"code":"name_taken","error":"no"}', "application/json"],
+    ["an envelope under another media type", envelope("name_taken"), "text/plain"],
+  ])(
+    "fails a refusal whose body is %s as unexpected, lifting nothing",
+    async (_name, body, type) => {
+      const s = server({ status: 409, body, type, wire: WIRE });
+      const r = await createFetch({ fetchFn: s.fetchFn, wireVersion: WIRE }).requestRaw(
+        "POST",
+        "/api/x",
+      );
+      expect(r).toMatchObject(unexpected(409));
+      expect(r).not.toHaveProperty("body");
+    },
+  );
+
+  it("lifts a refusal's envelope", async () => {
+    const s = server({ status: 409, body: envelope("name_taken"), wire: WIRE });
+    const r = await createFetch({ fetchFn: s.fetchFn, wireVersion: WIRE }).requestRaw(
+      "POST",
+      "/api/x",
+    );
+    expect(r).toMatchObject({
+      ok: false,
+      status: 409,
+      code: "name_taken",
+      body: { code: "name_taken" },
+    });
   });
 
   const at409 = (body: BodyInit) => {
@@ -348,11 +401,7 @@ describe("accountHintOf", () => {
 });
 
 describe("requestRaw's onAuthLost", () => {
-  const refusal = (code: string, status = 401) => ({
-    status,
-    body: JSON.stringify({ code, error: "no" }),
-    wire: WIRE,
-  });
+  const refusal = (code: string, status = 401) => ({ status, body: envelope(code), wire: WIRE });
 
   it("is called with a listed code, the failure unchanged", async () => {
     const onAuthLost = vi.fn();
@@ -371,6 +420,10 @@ describe("requestRaw's onAuthLost", () => {
     ["an unlisted code", refusal("wrong_password")],
     ["a bare 401", { status: 401, body: "", wire: WIRE }],
     ["a proxy's 401 carrying a listed code", { ...refusal("session_expired"), wire: undefined }],
+    [
+      "a listed code with no envelope",
+      { status: 401, body: '{"code":"session_expired"}', wire: WIRE },
+    ],
   ])("is not called for %s", async (_name, a) => {
     const onAuthLost = vi.fn();
     const s = server(a);

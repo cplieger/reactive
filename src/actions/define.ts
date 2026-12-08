@@ -1,11 +1,20 @@
 import { newIdempotencyKey } from "../fetch/key.js";
 
 import { notifyError, notifySuccess } from "./notifier.js";
-import { toActionError } from "./error.js";
+import type { NotifierRetry } from "./notifier.js";
+import { ActionError, toActionError } from "./error.js";
 import { record } from "./registry.js";
 import { sleep, waitForOnline, attachAttempts, readAttempts } from "./retry.js";
 import { _registerAction } from "./cleanup.js";
-import { safeInvoke, safeStringify, _resetSymbols, defaultErrorPrefix } from "./define-helpers.js";
+import {
+  copyForm,
+  safeInvoke,
+  safeStringify,
+  unstableKey,
+  _resetSymbols,
+  defaultErrorPrefix,
+} from "./define-helpers.js";
+import { MAY_HAVE_RUN } from "./write-outcome.js";
 import type {
   Action,
   ActionContext,
@@ -61,10 +70,12 @@ function makeHandle<T>(
 
 /** How the leader dispatch ended, written by `runOnce` and read by every
  *  dispatch that joined its in-flight promise. `error` and `succeeded` are
- *  exhaustive: a leader that resolves `null` with neither set was cancelled. */
+ *  exhaustive: a leader that resolves `null` with neither set was cancelled,
+ *  after its write may have run when `mayHaveRun` is set. */
 interface DedupeOutcome {
   error?: ActionErrorLike;
   succeeded?: boolean;
+  mayHaveRun?: true;
 }
 /** A slot reaches `activeDedupes` only once its leader's promise exists, which
  *  is what lets a joiner read `promise` without a presence check. */
@@ -81,7 +92,7 @@ type InstanceFields = Omit<ActionInstanceFields, "name"> & { readonly error?: Ac
  * helpers then answer for both definitions. Throws a TypeError for a
  * `sensitive` definition with `retry` or `retryable`. Cancellation (`timeout`,
  * `abort()`, `cancel()`, the dispatch's `signal`, page unload) only aborts the
- * signal passed to `run`; a run that ignores it completes, result discarded.
+ * signal passed to `run`; a run that ignores it and resolves is a success.
  */
 export function defineAction<TArgs, TResult, TOp = unknown>(
   def: ActionDefinition<TArgs, TResult, TOp>,
@@ -93,24 +104,45 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
 /** One attempt of a dispatch, as `ActionDefinition.run`. */
 type Attempt<TArgs, TResult, TOp> = ActionDefinition<TArgs, TResult, TOp>["run"];
 
-/** What a keyed dispatch's notification Retry resends: its key and its attempt, which keeps the
- *  request it prepared and decides whether that may still be sent. */
+/** What a dispatch's notification Retry resends: its key, if any, and its attempt, which keeps
+ *  the API layer and the request it prepared; `until` is when a resend stops being a replay, and
+ *  `op` the optimistic update of a write that may have run, which the resend keeps rather than
+ *  applying another. */
 interface Resend<TArgs, TResult, TOp> {
-  readonly key: string;
+  readonly key: string | null;
   readonly run: Attempt<TArgs, TResult, TOp>;
+  readonly until?: number;
+  readonly op?: { readonly value: TOp | undefined };
+}
+
+// Numbers each layer a builder sends through, so a dedupe key never joins another layer's run.
+const layerIds = new WeakMap<object, number>();
+let layerCounter = 0;
+function layerId(layer: unknown): number {
+  if ((typeof layer !== "object" && typeof layer !== "function") || layer === null) {
+    return 0;
+  }
+  let id = layerIds.get(layer);
+  if (id === undefined) {
+    layerCounter += 1;
+    id = layerCounter;
+    layerIds.set(layer, id);
+  }
+  return id;
 }
 
 /**
- * `defineAction` with one seam for the action builders in this package:
- * `begin` runs synchronously at the top of every `dispatch()`, before any
- * definition callback, and returns the function that performs each of that
- * dispatch's attempts, so a builder can close it over state taken at
- * `dispatch()` and its own definition stays every hook's `this`. A dispatch
- * that joins another still calls `begin` but never its attempt.
+ * `defineAction` with one seam for the action builders in this package: `begin` runs
+ * synchronously at the top of every `dispatch()`, before any definition callback, and returns
+ * the function that performs each of that dispatch's attempts, so a builder can close it over
+ * state taken at `dispatch()` and its definition stays every hook's `this`. A joining dispatch
+ * calls `begin` but never its attempt. `layer`, read then too, is what the attempt sends
+ * through; dedupe joins only the same layer.
  */
 export function createAction<TArgs, TResult, TOp = unknown>(
   def: Omit<ActionDefinition<TArgs, TResult, TOp>, "run">,
   begin: () => Attempt<TArgs, TResult, TOp>,
+  layer: () => unknown = () => undefined,
 ): Action<TArgs, TResult> {
   if (def.sensitive === true && (def.retry !== undefined || def.retryable !== undefined)) {
     throw new TypeError(
@@ -256,14 +288,17 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           fireErrorCallbacks(capturedErr, args, opts);
           resolveOutcome({ status: "error", error: capturedErr });
         } else {
-          resolveOutcome({ status: "cancelled" });
+          resolveOutcome(
+            entry.mayHaveRun === true
+              ? { status: "cancelled", mayHaveRun: true }
+              : { status: "cancelled" },
+          );
         }
         fireSettledHooks();
         resolveHandle(v);
       },
       (reason: unknown) => {
-        // Reached when the leader's own setup threw before `runOnce` could
-        // record an outcome, e.g. a `def.idempotencyKey` that raises.
+        // Reached only when the leader's `runOnce` threw before recording an outcome.
         if (!finish()) {
           return;
         }
@@ -289,8 +324,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       return;
     }
     controller.abort(reason);
-    // An aborted run settles as cancelled, so a same-key dispatch made before
-    // it settles must run fresh, not join it and resolve null.
+    // An aborted run's result is unknown until it settles, so a same-key dispatch made before
+    // then runs fresh rather than joining it.
     const published = publishedSlots.get(id);
     if (published !== undefined) {
       publishedSlots.delete(id);
@@ -319,13 +354,14 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     return dispatchWithKey(args, opts, null);
   }
 
-  /** `resend`, when set, is the retry button's: it runs the failed dispatch's attempt under its key. */
+  /** `resend`, when set, is the retry button's: it runs the failed dispatch's attempt, under its key if it had one. */
   function dispatchWithKey(
     args: TArgs,
     opts: DispatchOptions<TArgs, TResult>,
     resend: Resend<TArgs, TResult, TOp> | null,
   ): DispatchHandle<TResult> {
     const run = resend?.run ?? begin();
+    const layerKey = layerId(layer());
     // Kept OUT of the legacy promise chain so existing resolution timing is untouched.
     let resolveOutcome!: (o: ActionOutcome<TResult>) => void;
     const outcomePromise = new Promise<ActionOutcome<TResult>>((r) => {
@@ -341,7 +377,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       }
     };
     // A resend joins no dispatch of the same args: those carry another key.
-    const dedupeKey = resend === null ? dedupeKeyFor(args) : null;
+    const dedupeKey = resend === null ? dedupeKeyFor(args, layerKey) : null;
     if (dedupeKey !== null) {
       const entry = activeDedupes.get(dedupeKey);
       if (entry !== undefined) {
@@ -490,14 +526,18 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     );
   }
 
-  function dedupeKeyFor(args: TArgs): string | null {
+  function dedupeKeyFor(args: TArgs, layerKey: number): string | null {
     if (def.dedupe === undefined || def.dedupe === false) {
+      return null;
+    }
+    // Two different forms or callbacks serialize alike, so default dedupe would join two intents.
+    if (def.dedupe === true && unstableKey(args)) {
       return null;
     }
     const argKey = typeof def.dedupe === "function" ? def.dedupe(args) : safeStringify(args);
     // Without the defId prefix, two same-named definitions would join each
     // other's in-flight promise and coerce a foreign result via `as TResult`.
-    return `${String(defId)}::${def.name}::${argKey}`;
+    return `${String(defId)}:${String(layerKey)}::${def.name}::${argKey}`;
   }
 
   function evictDedupeSlot(dk: string | null, entry: DedupeOutcome | null): void {
@@ -558,52 +598,68 @@ export function createAction<TArgs, TResult, TOp = unknown>(
 
     const startedAt = Date.now();
 
-    const idemKey =
-      resend?.key ??
-      (typeof def.idempotencyKey === "function"
-        ? def.idempotencyKey(args)
-        : def.idempotencyKey === true
-          ? newIdempotencyKey()
-          : null);
+    let idemKey: string | null = null;
+    let runSignal = ac.signal;
+    let setupFailure: ActionErrorLike | undefined;
+    try {
+      idemKey =
+        resend !== null
+          ? resend.key
+          : typeof def.idempotencyKey === "function"
+            ? def.idempotencyKey(args)
+            : def.idempotencyKey === true
+              ? newIdempotencyKey()
+              : null;
+      if (def.timeout !== undefined) {
+        runSignal = AbortSignal.any([ac.signal, AbortSignal.timeout(def.timeout)]);
+      }
+    } catch (e) {
+      // Nothing was sent; the same definition fails the same way again.
+      setupFailure = { ...toActionError(e), final: true };
+    }
     const ctx: ActionContext =
       idemKey !== null ? { instanceID: id, idempotencyKey: idemKey } : { instanceID: id };
-    const again: Resend<TArgs, TResult, TOp> | null =
-      idemKey === null ? null : { key: idemKey, run };
+    const again: Resend<TArgs, TResult, TOp> = { key: idemKey, run };
 
-    const runSignal =
-      def.timeout !== undefined
-        ? AbortSignal.any([ac.signal, AbortSignal.timeout(def.timeout)])
-        : ac.signal;
+    // A failure before run() is called: no rollback, as nothing was applied.
+    const failBeforeRun = (err: ActionErrorLike): null => {
+      if (dedupeEntry !== null) {
+        dedupeEntry.error = err;
+      }
+      evictDedupeSlot(dedupeKey, dedupeEntry);
+      recordState(
+        {
+          id,
+          status: "error",
+          dispatchedAt,
+          startedAt,
+          completedAt: Date.now(),
+          error: err,
+        },
+        args,
+      );
+      emitErrorToast(args, err, again);
+      fireErrorCallbacks(err, args, opts);
+      fireDefSettled(args);
+      resolveOutcome({ status: "error", error: err });
+      settle();
+      return null;
+    };
+    if (setupFailure !== undefined) {
+      return failBeforeRun(setupFailure);
+    }
+    // At or past the deadline the server may run the write again rather than replay it.
+    if (resend?.until !== undefined && Date.now() >= resend.until) {
+      return failBeforeRun(new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true }));
+    }
 
-    let optOp: TOp | undefined;
-    if (def.optimistic !== undefined) {
+    let optOp: TOp | undefined = resend?.op?.value;
+    if (def.optimistic !== undefined && resend?.op === undefined) {
       try {
         optOp = def.optimistic(args);
       } catch (e) {
         const raw = toActionError(e);
-        const err: ActionErrorLike =
-          raw.code !== undefined ? raw : { ...raw, code: "optimistic_failed" };
-        if (dedupeEntry !== null) {
-          dedupeEntry.error = err;
-        }
-        evictDedupeSlot(dedupeKey, dedupeEntry);
-        recordState(
-          {
-            id,
-            status: "error",
-            dispatchedAt,
-            startedAt,
-            completedAt: Date.now(),
-            error: err,
-          },
-          args,
-        );
-        emitErrorToast(args, err, again);
-        fireErrorCallbacks(err, args, opts);
-        fireDefSettled(args);
-        resolveOutcome({ status: "error", error: err });
-        settle();
-        return null;
+        return failBeforeRun(raw.code !== undefined ? raw : { ...raw, code: "optimistic_failed" });
       }
     }
 
@@ -619,31 +675,6 @@ export function createAction<TArgs, TResult, TOp = unknown>(
 
     try {
       const { result, attempts } = await runWithRetry(run, args, runSignal, ctx);
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async
-      if (ac.signal.aborted) {
-        evictDedupeSlot(dedupeKey, dedupeEntry);
-        recordState(
-          {
-            id,
-            status: "cancelled",
-            dispatchedAt,
-            startedAt,
-            completedAt: Date.now(),
-            attempts,
-          },
-          args,
-        );
-        if (def.rollback !== undefined) {
-          try {
-            def.rollback(args, optOp, { message: "cancelled", code: "cancelled" });
-          } catch (e) {
-            console.error(`[actions] rollback (cancellation) for ${def.name} threw`, e);
-          }
-        }
-        fireDefSettled(args);
-        resolveOutcome({ status: "cancelled" });
-        return null;
-      }
       recordState(
         {
           id,
@@ -661,18 +692,30 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       }
       evictDedupeSlot(dedupeKey, dedupeEntry);
       emitSuccessToast(args, result, opts);
-      fireSuccessCallbacks(result, args, opts);
+      // A run that resolved is a success even if cancelled, but the dispatcher's view may be gone.
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async
+      fireSuccessCallbacks(result, args, ac.signal.aborted ? NO_OPTS : opts);
       fireDefSettled(args);
       resolveOutcome({ status: "success", value: result, attempts });
       return result;
     } catch (e: unknown) {
-      const err = toActionError(e);
+      const raw = toActionError(e);
+      // A keyed write that may have run is resent only while the server replays its key.
+      const err =
+        idemKey !== null &&
+        raw.mayHaveRun === true &&
+        raw.final !== true &&
+        !(raw.replayUntil !== undefined && raw.replayUntil > Date.now())
+          ? new ActionError(raw.message, { ...raw, final: true })
+          : raw;
       const attempts = readAttempts(e);
       const cancelled = ac.signal.aborted as boolean;
       const mayHaveRun = err.mayHaveRun === true;
       const status = cancelled ? "cancelled" : "error";
       if (dedupeEntry !== null && !cancelled) {
         dedupeEntry.error = err;
+      } else if (dedupeEntry !== null && mayHaveRun) {
+        dedupeEntry.mayHaveRun = true;
       }
       evictDedupeSlot(dedupeKey, dedupeEntry);
       recordState(
@@ -697,7 +740,11 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         }
       }
       if (!cancelled || mayHaveRun) {
-        emitErrorToast(args, err, again);
+        emitErrorToast(
+          args,
+          err,
+          mayHaveRun && def.optimistic !== undefined ? { ...again, op: { value: optOp } } : again,
+        );
       }
       if (!cancelled) {
         fireErrorCallbacks(err, args, opts);
@@ -833,7 +880,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
   function emitErrorToast(
     args: TArgs,
     err: ActionErrorLike,
-    again: Resend<TArgs, TResult, TOp> | null,
+    again: Resend<TArgs, TResult, TOp>,
   ): void {
     const spec = def.error;
     if (spec === false) {
@@ -860,16 +907,18 @@ export function createAction<TArgs, TResult, TOp = unknown>(
   function buildRetryButton(
     args: TArgs,
     err: ActionErrorLike,
-    again: Resend<TArgs, TResult, TOp> | null,
-  ): { onClick: () => void } | undefined {
-    if (!shouldRetry(err, true, again !== null)) {
+    again: Resend<TArgs, TResult, TOp>,
+  ): NotifierRetry | undefined {
+    if (!shouldRetry(err, true, again.key !== null)) {
       return undefined;
     }
     let frozenArgs: TArgs;
     try {
       frozenArgs = structuredClone(args);
     } catch {
-      if (args === null || args === undefined || typeof args !== "object") {
+      if (args instanceof FormData) {
+        frozenArgs = copyForm(args) as TArgs;
+      } else if (args === null || args === undefined || typeof args !== "object") {
         frozenArgs = args;
       } else {
         try {
@@ -879,6 +928,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         }
       }
     }
+    const until = err.replayUntil;
+    const resend = until === undefined ? again : { ...again, until };
     let used = false;
     return {
       onClick: () => {
@@ -886,8 +937,9 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           return;
         }
         used = true;
-        void dispatchWithKey(frozenArgs, NO_OPTS, again);
+        void dispatchWithKey(frozenArgs, NO_OPTS, resend);
       },
+      ...(until !== undefined && { until }),
     };
   }
 

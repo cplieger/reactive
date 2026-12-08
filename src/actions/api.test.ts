@@ -92,7 +92,7 @@ describe("apiAction", () => {
     });
     await action.dispatch("providers:\n  enabled: true\n");
     const [url, opts] = mockFetch.mock.calls[0]!;
-    expect(url).toBe("/api/config");
+    expect(url).toBe(new URL("/api/config", document.baseURI).href);
     expect(opts.method).toBe("PUT");
     expect(opts.body).toBe("providers:\n  enabled: true\n");
     expect((opts.headers as Headers).get("content-type")).toBe("text/yaml");
@@ -107,7 +107,7 @@ describe("apiAction", () => {
     });
     await action.dispatch({ name: "foo" });
     const [url, opts] = mockFetch.mock.calls[0]!;
-    expect(url).toBe("/api/items");
+    expect(url).toBe(new URL("/api/items", document.baseURI).href);
     expect(opts.method).toBe("POST");
     expect((opts.headers as Headers).get("content-type")).toBe("application/json");
     expect(opts.body).toBe(JSON.stringify({ name: "foo" }));
