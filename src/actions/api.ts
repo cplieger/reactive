@@ -210,17 +210,21 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
       } catch (e) {
         const err = toActionError(e);
         sends.uncertain ||= err.mayHaveRun === true;
-        if (!layer.httpwire || call.method === "GET" || call.method === "HEAD") {
+        // With no window, the guard above refuses every resend under the key, so no Retry is offered.
+        const final =
+          err.final === true || (call.keyed && sends.uncertain && windowMs === undefined);
+        // An httpwire write is resent only by the person, from the notification's Retry.
+        const manualRetry = layer.httpwire && call.method !== "GET" && call.method !== "HEAD";
+        if (!manualRetry && final === (err.final === true)) {
           throw e;
         }
-        // An httpwire write is resent only by the person, from the notification's Retry.
         throw new ActionError(err.message, {
           ...(err.status !== undefined && { status: err.status }),
           ...(err.code !== undefined && { code: err.code }),
           ...(err.cause !== undefined && { cause: err.cause }),
           ...(err.mayHaveRun === true && { mayHaveRun: true }),
-          ...(err.final === true && { final: true }),
-          manualRetry: true,
+          ...(final && { final: true }),
+          ...(manualRetry && { manualRetry: true }),
         });
       }
     };

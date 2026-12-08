@@ -396,6 +396,8 @@ describe("apiAction, a write answered with a code that ends its key", () => {
       [
         ["idempotency_credential_changed", true],
         ["account_mismatch", false],
+        ["idempotency_record_expired", true],
+        ["idempotency_record_stale", true],
       ] as const
     ).flatMap(([code, mayHaveRun]) =>
       hooks.map(([name, hook]) => [code, name, hook, mayHaveRun] as const),

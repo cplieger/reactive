@@ -192,7 +192,7 @@ describe("apiAction over a Keyed row", () => {
     },
   );
 
-  it("sends nothing on a retry of a keyed write whose spec gives no window", async () => {
+  it("offers no Retry on a keyed write whose spec gives no window", async () => {
     vi.mocked(notifyError).mockClear();
     const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true });
     vi.stubGlobal("fetch", row.fetchFn);
@@ -203,10 +203,11 @@ describe("apiAction over a Keyed row", () => {
       retryable: () => true,
       error: "Failed",
     }).dispatch(undefined);
-    retryOf(0)?.onClick();
-    await vi.waitFor(() => {
-      expect(notifyError).toHaveBeenCalledTimes(2);
-    });
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]).toMatch(
+      /: it may already be saved; check before sending it again$/,
+    );
+    expect(retryOf(0)).toBeUndefined();
     expect(row.keys).toHaveLength(1);
   });
 
