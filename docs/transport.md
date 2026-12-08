@@ -86,7 +86,7 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 | `cancelled`, `timeout`, `network` | No answer arrived. Your abort is `cancelled`, the time limit `timeout`, anything else `network` | `status` 0, `sent`: whether `fetch` was called |
 | `unexpected` | A redirect, or an answer without one well-formed `Wire-Version`, such as a proxy's login page. On a write, also an answer under another version, except a 409 `wire_mismatch` refusal, which is `http` with `noEffect` and `preLookup` | `status` (0 for a redirect), `headers`, `retryAfterMs` |
 | `decode` | An undeclared success status, a body off its declared shape or media type, invalid JSON, or a throw from `decode` | `status`, `headers` |
-| `http` | An error body whose code `codes` lists | `status`, `code`, `noEffect`, `preLookup`, `envelope`, `headers`, `retryAfterMs`, and the envelope's `upstream` and `detail` when it has them, as the client contract's rule 7 lists |
+| `http` | An error body whose code `codes` lists | `status`, `code`, `noEffect`, `preLookup`, `envelope`, `headers`, `retryAfterMs`, and the envelope's `upstream` and `detail` when it has them |
 | `refused` | An error body whose code `codes` does not list, such as a newer server's | `status`, `code`, `envelope`, `headers`, `retryAfterMs` |
 | `truncated` | The body read failed after the headers arrived, or an error body ran past httpwire's `MAX_ENVELOPE_BYTES` (65,536 bytes) | `status`, `headers`, `retryAfterMs` |
 
@@ -123,7 +123,7 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the server no longer knows the key, and a request under it runs as new. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the client can no longer count on a replay: the server answers a request under the key `idempotency_record_expired` while it keeps the key's record, and runs it as new once it has dropped it. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";

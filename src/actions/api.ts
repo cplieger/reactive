@@ -197,10 +197,12 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
             throw e;
           })));
       const { sends, windowMs } = call;
-      // Past the row's window the server no longer knows the key and would run the write again.
+      // Past the row's window no replay is certain: a server that has dropped the key would run
+      // the write again.
       if (
         sends.uncertain &&
-        (windowMs === undefined || Date.now() - (sends.firstAt ?? 0) >= windowMs)
+        windowMs !== undefined &&
+        Date.now() - (sends.firstAt ?? 0) >= windowMs
       ) {
         throw new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true });
       }
@@ -210,17 +212,21 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
       } catch (e) {
         const err = toActionError(e);
         sends.uncertain ||= err.mayHaveRun === true;
-        if (!layer.httpwire || call.method === "GET" || call.method === "HEAD") {
+        // With no window, a copy that may have run is never resent under its key, so the error is final.
+        const final =
+          err.final === true || (call.keyed && sends.uncertain && windowMs === undefined);
+        // An httpwire write is resent only by the person, from the notification's Retry.
+        const manualRetry = layer.httpwire && call.method !== "GET" && call.method !== "HEAD";
+        if (!manualRetry && final === (err.final === true)) {
           throw e;
         }
-        // An httpwire write is resent only by the person, from the notification's Retry.
         throw new ActionError(err.message, {
           ...(err.status !== undefined && { status: err.status }),
           ...(err.code !== undefined && { code: err.code }),
           ...(err.cause !== undefined && { cause: err.cause }),
           ...(err.mayHaveRun === true && { mayHaveRun: true }),
-          ...(err.final === true && { final: true }),
-          manualRetry: true,
+          ...(final && { final: true }),
+          ...(manualRetry && { manualRetry: true }),
         });
       }
     };

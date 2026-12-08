@@ -7,7 +7,7 @@ vi.mock("./notifier.js", () => ({
   _resetNotifierForTest: vi.fn(),
 }));
 
-import { apiAction } from "./api.js";
+import { _resetApiConfigForTest, apiAction, configureApi } from "./api.js";
 import { IDEMPOTENCY_HEADER, _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
@@ -25,6 +25,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _resetApiConfigForTest();
   vi.restoreAllMocks();
 });
 
@@ -133,10 +134,23 @@ describe("apiAction — idempotency key", () => {
     });
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it("leaves an unkeyed write that may have run not final", async () => {
+    mockFetch.mockRejectedValue(new TypeError("connection reset"));
+    const outcome = await apiAction<undefined>({
+      name: "test.unkeyed_no_window",
+      request: () => ({ method: "POST", path: "/api/notes", body: {} }),
+      retryable: () => true,
+      error: false,
+    }).dispatch(undefined).outcome;
+    expect(outcome.status === "error" && outcome.error.mayHaveRun).toBe(true);
+    expect(outcome.status === "error" && outcome.error.final).toBeUndefined();
+  });
 });
 
 describe("apiAction over a Keyed row", () => {
   const WINDOW = 90_000;
+  const WIRE = "0123456789abcdef";
   const keyedWrite = () =>
     apiAction<undefined>({
       name: "test.idem_keyed_row",
@@ -192,21 +206,27 @@ describe("apiAction over a Keyed row", () => {
     },
   );
 
-  it("sends nothing on a retry of a keyed write whose spec gives no window", async () => {
+  it.each([
+    ["a plain API", undefined],
+    ["an httpwire API", WIRE],
+  ])("offers no Retry on a keyed write to %s whose spec gives no window", async (_n, wire) => {
     vi.mocked(notifyError).mockClear();
-    const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true });
-    vi.stubGlobal("fetch", row.fetchFn);
-    await apiAction<undefined>({
+    const wired = wire === undefined ? {} : { wireVersion: wire };
+    const row = keyedRow({ windowMs: WINDOW, loseFirstReply: true, ...wired });
+    configureApi({ fetchFn: row.fetchFn, ...wired });
+    const outcome = await apiAction<undefined>({
       name: "test.idem_no_window",
       request: () => ({ method: "POST", path: "/api/notes", body: {} }),
       idempotencyKey: true,
       retryable: () => true,
       error: "Failed",
-    }).dispatch(undefined);
-    retryOf(0)?.onClick();
-    await vi.waitFor(() => {
-      expect(notifyError).toHaveBeenCalledTimes(2);
-    });
+    }).dispatch(undefined).outcome;
+    expect(outcome.status === "error" && outcome.error.final).toBe(true);
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]).toMatch(
+      /: it may already be saved; check before sending it again$/,
+    );
+    expect(retryOf(0)).toBeUndefined();
     expect(row.keys).toHaveLength(1);
   });
 

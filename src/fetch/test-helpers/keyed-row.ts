@@ -1,7 +1,7 @@
 /**
  * A test model of one httpwire Keyed row (httpwire docs/binder.md "Keyed rows"): the first request
  * under a key runs and keeps its answer until `windowMs` after it, a resend in that time replays
- * it, and after it the server no longer knows the key, so a request under it runs as new.
+ * it, and after it a request under the key runs as new, as on a server that has dropped the key.
  */
 export interface KeyedRow {
   readonly fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;

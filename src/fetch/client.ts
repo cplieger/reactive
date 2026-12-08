@@ -310,16 +310,19 @@ function shapeOf(v: unknown): AnswerShape | undefined {
 }
 
 /**
- * @internal Rule 1: build the request `spec` and `opts` describe, or answer `undefined` when it
- * cannot be built or breaks a rule of the contract, so nothing is sent. Reads the spec and the
- * options once, own properties only.
+ * @internal httpwire's client contract, rule 1, in wiregen's "Transport module" section: build
+ * the request `spec` and `opts` describe, or answer `undefined` when it cannot be built or breaks
+ * a rule of the contract, so nothing is sent. Reads the spec and the options once, own properties
+ * only; a throwing getter throws here, and `clientRequest` catches it and sends nothing.
+ * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.19/wiregen/docs/http-client.md#transport-module
  */
 export function prepare(
   spec: EndpointSpec | ConditionalSpec,
   opts: ClientOpts | undefined,
 ): Prepared | undefined {
   const s: Fields<keyof ConditionalSpec> | undefined = ownCopy(spec);
-  const o: Fields<keyof ClientOpts> | undefined = opts === undefined ? {} : ownCopy(opts);
+  const o: Fields<keyof ClientOpts> | undefined =
+    opts === undefined ? (Object.create(null) as Fields<keyof ClientOpts>) : ownCopy(opts);
   if (s === undefined || o === undefined) {
     return undefined;
   }
@@ -700,8 +703,11 @@ async function wireMismatch<E extends string>(
 }
 
 /**
- * Rules 7 and 8: a 4xx or 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its
- * code, `refused` otherwise; any other body is `unexpected`. `onAuthLost` hears only these codes.
+ * httpwire's client contract, rules 7 and 8, in wiregen's "Transport module" section: a 4xx or
+ * 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its code, `refused`
+ * otherwise; any other body is `unexpected`. `onAuthLost` hears a code only when `authLostCodes`
+ * lists it, a filter of this client that the contract does not state.
+ * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.19/wiregen/docs/http-client.md#transport-module
  */
 function refusal<E extends string>(
   cfg: Realm,

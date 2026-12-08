@@ -308,6 +308,15 @@ describe("prepare reads", () => {
     const opts = Object.create({ key: KEY }) as ClientOpts;
     expect(prepare(register, opts)).toBeUndefined();
   });
+
+  it("no inherited property when the options are omitted", () => {
+    Object.defineProperty(Object.prototype, "key", { value: KEY, configurable: true });
+    try {
+      expect(prepare(register, undefined)).toBeUndefined();
+    } finally {
+      delete (Object.prototype as { key?: unknown }).key;
+    }
+  });
 });
 
 describe("clientRequest", () => {
