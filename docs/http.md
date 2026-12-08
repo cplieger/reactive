@@ -67,13 +67,15 @@ const saveConfig = apiAction<string, unknown>({
 });
 ```
 
-`body` and `rawBody` are mutually exclusive: a spec with both fails the dispatch with the code `invalid` before `prepareHeaders` runs, and nothing is sent. A `GET` or `HEAD` request carries neither.
+`body` and `rawBody` are mutually exclusive: a spec with both fails the dispatch with the code `invalid` before `prepareHeaders` runs, and nothing is sent. A `GET` or `HEAD` request carries neither. `rawBody` is copied when the request is built, so a later change to the buffer, form or parameters passed changes no send. A `ReadableStream` fails the dispatch with the code `invalid`, as a stream can be sent only once.
+
+A write's `noEffect` and `preLookup` list the codes its row answers with no effect, and those answered before the key lookup, as its generated spec does. They decide whether a failure [may have run](lifecycle.md#writes-that-may-have-run).
 
 ## Decoding responses
 
 By default, any 2xx response is a success and its parsed body is the result, and any failure becomes an `ActionError`. Two optional hooks change that for servers with their own envelopes.
 
-`decode(data, { status, spec })` runs on every 2xx response and returns the result. A throw sends the dispatch to the error branch, with rollback, the error notification and an error entry in the action log. Use it for a server that answers HTTP 200 for failures too:
+`decode(data, { status, spec })` runs on every 2xx response and returns the result. A throw sends the dispatch to the error branch, with the error notification and an error entry in the action log. On a read, `rollback` runs. On a write, the server answered success, so the write [may have run](lifecycle.md#writes-that-may-have-run): no rollback and no automatic retry. Use it for a server that answers HTTP 200 for failures too:
 
 ```typescript
 const stage = apiAction<{ repo: string }, { output?: string }>({
@@ -92,9 +94,11 @@ const stage = apiAction<{ repo: string }, { output?: string }>({
 
 `decodeError(info, { spec })` runs on every failure that produced a real HTTP response. `info` carries `status`, `message`, `code`, the parsed JSON `body` and `headers`, the last three when present. The hook returns one of three values:
 
-- `{ kind: "success", value }` resolves the dispatch as a success, for example a 409 whose body is a meaningful payload.
-- `{ kind: "error", error }` replaces the default error.
+- `{ kind: "success", value }` resolves the dispatch as a success, for example a 409 whose body is a meaningful payload. It does so for a write that may have run too, and sends nothing again.
+- `{ kind: "error", error }` replaces the default error's message, status, code and cause.
 - `undefined` keeps the default error.
+
+On a write, whether the failure [may have run](lifecycle.md#writes-that-may-have-run) is decided before the hook runs. A replacement error can add `mayHaveRun`, `final` or `manualRetry`, never remove them, and a hook that throws fails the dispatch with its error and the same flags. A code that ends the key, such as `idempotency_record_expired`, never reaches the hook.
 
 ```typescript
 const deleteTool = apiAction<{ name: string }, DeleteToolResult>({
@@ -128,7 +132,9 @@ const stop = transportAction({
 });
 ```
 
-- `cmd` always has a `type` field, and `command(args)` builds it for each dispatch.
-- The send function returns `{ ok, status, error?, code? }`. `ok: false` sends the dispatch to the error branch.
+- `cmd` always has a `type` field. `command(args)` builds it once per dispatch, and every retry and the retry button send a copy taken then. A command that cannot be copied, holding a function for example, makes every failure of its dispatch final.
+- The send function returns `{ ok, status, error?, code?, sent? }`. `ok: false` sends the dispatch to the error branch. A failure with status 0 [may have run](lifecycle.md#writes-that-may-have-run) unless it carries `sent: false`, which the send function returns when it knows the command never left the page, for example before it called `fetch`. A throw from it may have run too.
+- With no lists, a 4xx is a refusal that ran nothing and a 5xx may have run. A command to an httpwire server passes its row's lists on the definition, `noEffect` and `preLookup`, and its failures are then read as an httpwire write's; `transportAction` throws a `TypeError` for a list that is not an array of strings.
+- `replay: { windowMs }` is the server's replay window for a keyed command, as [Idempotency keys](lifecycle.md#idempotency-keys) says. `transportAction` throws a `TypeError` unless it is a positive integer.
 - The action's result is `void`, because any reply arrives later through your own channel.
 - `configureTransport` is needed only when you use `transportAction`. Without it, a `transportAction` dispatch fails with the code `transport_not_configured`.
