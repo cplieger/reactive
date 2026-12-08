@@ -11,6 +11,7 @@ import { apiAction, configureApi, _resetApiConfigForTest } from "./api.js";
 import { _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
+import { notifyError } from "./notifier.js";
 
 const mockFetch = vi.fn();
 
@@ -341,6 +342,26 @@ describe("configureApi — fetchFn", () => {
     const result = await action.dispatch("x");
     expect(result).toBeNull();
     expect(getActionLog()[0]?.status).toBe("error");
+  });
+
+  it("sends an unkeyed write's Retry through the fetchFn that failed it, never one configured since", async () => {
+    const fetchA = vi.fn(() => Promise.resolve(new Response("slow down", { status: 429 })));
+    const fetchB = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.mocked(notifyError).mockClear();
+    configureApi({ fetchFn: fetchA });
+    await apiAction<string>({
+      name: "fetch.retry_layer",
+      request: (id) => ({ method: "POST", path: `/x/${id}`, body: {} }),
+      retryable: () => true,
+      error: "Failed",
+    }).dispatch("a").outcome;
+    configureApi({ fetchFn: fetchB });
+    vi.mocked(notifyError).mock.calls[0]?.[1]?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchA.mock.calls.length + fetchB.mock.calls.length).toBe(2);
+    });
+    expect(fetchA).toHaveBeenCalledTimes(2);
+    expect(fetchB).not.toHaveBeenCalled();
   });
 });
 

@@ -476,6 +476,34 @@ describe("apiAction, the notification's Retry", () => {
     expect(keys[2]).toBe(keys[0]);
   });
 
+  it("runs an unkeyed write's Retry on its own send while a same-args dispatch is in flight", async () => {
+    let call = 0;
+    const fetchFn = vi.fn<typeof fetch>(() => {
+      call += 1;
+      return call === 1
+        ? Promise.resolve(new Response("slow down", { status: 429 }))
+        : call === 2
+          ? new Promise<Response>(() => undefined)
+          : json({});
+    });
+    configureApi({ fetchFn });
+    const action = write({
+      idempotencyKey: undefined,
+      dedupe: true,
+      retry: undefined,
+      retryable: () => true,
+    });
+    await action.dispatch("n1").outcome;
+    void action.dispatch("n1");
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    retryOf(0)?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+    });
+  });
+
   it("sends once however often it is clicked", async () => {
     const fetchFn = vi.fn<typeof fetch>(lost);
     configureApi({ fetchFn });

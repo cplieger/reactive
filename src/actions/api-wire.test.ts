@@ -11,6 +11,7 @@ import { _resetApiConfigForTest, apiAction, configureApi } from "./api.js";
 import { _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
+import { notifyError } from "./notifier.js";
 
 const WIRE = "0123456789abcdef";
 const OTHER = "fedcba9876543210";
@@ -93,6 +94,21 @@ describe("configureApi's transport settings", () => {
     configureApi({ fetchFn: answering(200, "{}", WIRE), wireVersion: WIRE });
     const result = await save("caf\u00e9").dispatch(undefined).outcome;
     expect(result).toMatchObject({ status: "error", error: { code: "invalid" } });
+    expect(inits).toHaveLength(0);
+  });
+
+  it("fails an expect outside printable ASCII as final, offering no Retry", async () => {
+    vi.mocked(notifyError).mockClear();
+    configureApi({ fetchFn: answering(200, "{}", WIRE), wireVersion: WIRE });
+    const result = await apiAction<undefined>({
+      name: "notes.save_expect",
+      request: () => ({ method: "POST", path: "/api/notes", body: {}, expect: "caf\u00e9" }),
+      retryable: () => true,
+      error: "Failed",
+    }).dispatch(undefined).outcome;
+    expect(result).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
     expect(inits).toHaveLength(0);
   });
 

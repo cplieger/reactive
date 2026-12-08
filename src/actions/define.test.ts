@@ -8,6 +8,7 @@ vi.mock("./notifier.js", () => ({
   _resetNotifierForTest: vi.fn(),
 }));
 
+import { apiAction, configureApi } from "./api.js";
 import { defineAction } from "./define.js";
 import { ActionError, retryNetwork } from "./error.js";
 import { getActionLog, subscribe, pendingCount } from "./registry.js";
@@ -471,6 +472,44 @@ describe("defineAction — retryable error notification", () => {
     });
     await action.dispatch({});
     expect(notifier.notifyError).not.toHaveBeenCalled();
+  });
+
+  it("retry handler resends a FormData argument with every entry, in order", async () => {
+    const forms: [string, string][][] = [];
+    const fetchFn = vi.fn<typeof fetch>((_url, init) => {
+      const body = init?.body;
+      forms.push(
+        body instanceof FormData
+          ? [...body].map(([k, v]) => [k, typeof v === "string" ? v : v.name])
+          : [],
+      );
+      return Promise.resolve(
+        new Response(forms.length === 1 ? "slow down" : "{}", {
+          status: forms.length === 1 ? 429 : 200,
+        }),
+      );
+    });
+    configureApi({ fetchFn });
+    const form = new FormData();
+    form.append("tag", "a");
+    form.append("file", new File(["x"], "photo.png"));
+    form.append("tag", "b");
+    await apiAction<FormData>({
+      name: "test.retry_form",
+      request: (f) => ({ method: "POST", path: "/upload", rawBody: f }),
+      retryable: () => true,
+      error: "Failed",
+    }).dispatch(form).outcome;
+    vi.mocked(notifier.notifyError).mock.calls[0]?.[1]?.onClick();
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+    const entries = [
+      ["tag", "a"],
+      ["file", "photo.png"],
+      ["tag", "b"],
+    ];
+    expect(forms).toEqual([entries, entries]);
   });
 });
 

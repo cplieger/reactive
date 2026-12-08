@@ -11,6 +11,7 @@ import { apiAction, configureApi, _resetApiConfigForTest } from "./api.js";
 import { _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
+import { notifyError } from "./notifier.js";
 import { _resetTransportForTest } from "./transport.js";
 import type { RequestSpec } from "./types.js";
 
@@ -109,6 +110,28 @@ describe("a request spec carries one body", () => {
     // @ts-expect-error -- body and rawBody are mutually exclusive.
     const spec: RequestSpec = { method: "POST", path: "/items", body: { a: 1 }, rawBody: "raw" };
     expect(spec.method).toBe("POST");
+  });
+
+  it("refuses a ReadableStream rawBody, which fetch sends once, as final with no Retry", async () => {
+    vi.mocked(notifyError).mockClear();
+    const fetchFn = okFetch();
+    configureApi({ fetchFn });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1]));
+        controller.close();
+      },
+    });
+    const outcome = await apiAction<void, unknown>({
+      name: "test.boundary.stream-body",
+      error: "Failed",
+      retryable: () => true,
+      request: () => ({ method: "POST", path: "/items", rawBody: stream }),
+    }).dispatch().outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 
