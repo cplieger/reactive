@@ -69,3 +69,7 @@ A failed write is now resent automatically or rolled back only when its failure 
 21. **`pollAction`** stops when a poll's failure may have run a write.
 22. **A custom `run()`** must reject on a failed or abandoned write: one that returns early on abort, or returns a failed `apiPost()`'s `null`, reports the write as done.
 23. **`keyedAction`** answers `store_unavailable` on a first copy `notRun`, as httpwire's catalog flags the code as answered before the key lookup.
+
+## From @cplieger/reactive 2.5.0-dev.7
+
+A keyed write that may have run and whose request declares `replay: { windowMs }` is now resent automatically under its key, as a read is: while `retryable` allows it, the dispatch has attempts left under `retry`, and the replay window has not ended. Before, it was delivered at once with its retry button. The dispatch stays pending, the optimistic state stays, and nothing is shown or called until it settles. A replay that succeeds is a success; when the attempts run out inside the window, the error and its retry button show as before; when the window ends during a wait, nothing more is sent and the error is `final`. An unkeyed write, a keyed write without `replay`, a failed write to an httpwire API, a transport action with lists and a sensitive action are still never resent automatically. Edit: none; a write whose server does not replay its key for the window it declares must not declare `replay`.

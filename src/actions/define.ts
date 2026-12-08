@@ -47,6 +47,11 @@ function signalAbortError(signal: AbortSignal): DOMException {
   return new DOMException("aborted", "AbortError");
 }
 
+/** Whether the server still replays the key a write that may have run was sent under. */
+function replayLive(err: ActionErrorLike): boolean {
+  return err.replayUntil !== undefined && err.replayUntil > Date.now();
+}
+
 function nextInstanceID(name: string): string {
   instanceCounter += 1;
   return `${name}#${String(instanceCounter)}`;
@@ -702,10 +707,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       const raw = toActionError(e);
       // A keyed write that may have run is resent only while the server replays its key.
       const err =
-        idemKey !== null &&
-        raw.mayHaveRun === true &&
-        raw.final !== true &&
-        !(raw.replayUntil !== undefined && raw.replayUntil > Date.now())
+        idemKey !== null && raw.mayHaveRun === true && raw.final !== true && !replayLive(raw)
           ? new ActionError(raw.message, { ...raw, final: true })
           : raw;
       const attempts = readAttempts(e);
@@ -777,19 +779,24 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const factor = cfg?.factor ?? 2;
     const networkMode = def.networkMode ?? "online";
     let attempt = 0;
+    // The last attempt's error once it may have run: a stop carries it, so a cancel or timeout
+    // never reads as a write that ran nothing.
+    let carried: ActionError | undefined;
+    const stop = (): never => {
+      const out = carried ?? signalAbortError(signal);
+      attachAttempts(out, attempt);
+      throw out;
+    };
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- intentional infinite loop with throw exits
     while (true) {
       if (signal.aborted) {
-        const abortErr = signalAbortError(signal);
-        attachAttempts(abortErr, attempt);
-        throw abortErr;
+        stop();
       }
       try {
         attempt++;
         const result = await run(args, signal, ctx);
         return { result, attempts: attempt };
       } catch (e) {
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async
         if (signal.aborted) {
           attachAttempts(e, attempt);
           throw e;
@@ -803,14 +810,28 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           attachAttempts(e, attempt);
           throw e;
         }
+        carried = err.mayHaveRun === true ? new ActionError(err.message, { ...err }) : undefined;
+        // A replay's wait ends at the deadline rather than running its full backoff: past it the
+        // server may run the write again rather than replay it.
+        const until = err.mayHaveRun === true ? err.replayUntil : undefined;
+        const waitSignal =
+          until === undefined
+            ? signal
+            : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, until - Date.now()))]);
+        const waitEnded = (): never => {
+          if (signal.aborted) {
+            stop();
+          }
+          const ended = new ActionError(err.message, { ...err, final: true });
+          attachAttempts(ended, attempt);
+          throw ended;
+        };
 
         if (networkMode === "online") {
           try {
-            await waitForOnline(signal);
+            await waitForOnline(waitSignal);
           } catch {
-            const abortErr = signalAbortError(signal);
-            attachAttempts(abortErr, attempt);
-            throw abortErr;
+            waitEnded();
           }
         }
 
@@ -828,11 +849,9 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         }
 
         try {
-          await sleep(delayMs, signal);
+          await sleep(delayMs, waitSignal);
         } catch {
-          const abortErr = signalAbortError(signal);
-          attachAttempts(abortErr, attempt);
-          throw abortErr;
+          waitEnded();
         }
       }
     }
@@ -840,14 +859,15 @@ export function createAction<TArgs, TResult, TOp = unknown>(
 
   // Construction refuses retry and retryable on a sensitive definition; this
   // check ignores them too, for a definition that gains them later. Both the
-  // automatic retry and the retry button (`byPerson`) go through it; only the
-  // button resends a write that may have run, and only under its key (`keyed`).
+  // automatic retry and the retry button (`byPerson`) go through it. A write that
+  // may have run is resent only under its key (`keyed`), and automatically only
+  // while the server replays that key and no `manualRetry` keeps it for a person.
   function shouldRetry(err: ActionErrorLike, byPerson: boolean, keyed: boolean): boolean {
     if (
       def.sensitive === true ||
       def.retryable === undefined ||
       err.final === true ||
-      (!byPerson && (err.mayHaveRun === true || err.manualRetry === true)) ||
+      (!byPerson && (err.manualRetry === true || (err.mayHaveRun === true && !replayLive(err)))) ||
       (err.mayHaveRun === true && !keyed)
     ) {
       return false;

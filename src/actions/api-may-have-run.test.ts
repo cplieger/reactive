@@ -61,11 +61,13 @@ const write = (over: Record<string, unknown> = {}) =>
   });
 
 describe("apiAction, a write whose reply is lost", () => {
-  it("is sent once before any click, keeps its optimistic state, and Retry resends its key", async () => {
+  it("with no automatic retry, keeps its optimistic state, and Retry resends its key", async () => {
     const fetchFn = vi.fn<typeof fetch>(lost);
     configureApi({ fetchFn });
     const rollback = vi.fn();
-    const outcome = await write({ optimistic: () => "op", rollback }).dispatch("n1").outcome;
+    const outcome = await write({ optimistic: () => "op", rollback, retry: undefined }).dispatch(
+      "n1",
+    ).outcome;
     expect(outcome).toMatchObject({
       status: "error",
       error: { code: "network", status: 0, mayHaveRun: true },
@@ -91,7 +93,7 @@ describe("apiAction, a write whose reply is lost", () => {
     expect(retryOf(0)).toBeUndefined();
   });
 
-  it("is sent once when its error body is cut off, which is not a malformed body", async () => {
+  it("unkeyed, is sent once when its error body is cut off, which is not a malformed body", async () => {
     const cut = new ReadableStream<Uint8Array>({
       start(c) {
         c.enqueue(new TextEncoder().encode('{"code":'));
@@ -100,7 +102,7 @@ describe("apiAction, a write whose reply is lost", () => {
     });
     const fetchFn = vi.fn<typeof fetch>(() => Promise.resolve(new Response(cut, { status: 503 })));
     configureApi({ fetchFn });
-    const outcome = await write().dispatch("n1").outcome;
+    const outcome = await write({ idempotencyKey: undefined }).dispatch("n1").outcome;
     expect(outcome).toMatchObject({
       status: "error",
       error: { code: "network", mayHaveRun: true },
@@ -108,12 +110,12 @@ describe("apiAction, a write whose reply is lost", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it("is sent once on a malformed 503 body, which a gateway sends after a commit", async () => {
+  it("unkeyed, is sent once on a malformed 503 body, which a gateway sends after a commit", async () => {
     const fetchFn = vi.fn<typeof fetch>(() =>
       Promise.resolve(new Response("<html>busy</html>", { status: 503 })),
     );
     configureApi({ fetchFn });
-    const outcome = await write().dispatch("n1").outcome;
+    const outcome = await write({ idempotencyKey: undefined }).dispatch("n1").outcome;
     expect(outcome).toMatchObject({ status: "error", error: { status: 503, mayHaveRun: true } });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });

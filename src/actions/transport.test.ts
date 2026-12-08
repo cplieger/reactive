@@ -285,6 +285,25 @@ describe("transportAction, a command that may have been delivered", () => {
     expect(command).toHaveBeenCalledTimes(1);
   });
 
+  it("replays a keyed lost reply inside its window with a copy of the same command", async () => {
+    const sent: unknown[] = [];
+    mockSend.mockImplementation((cmd: unknown) => {
+      sent.push(structuredClone(cmd));
+      return Promise.resolve(
+        sent.length === 1 ? { ok: false, status: 0, code: "network" } : { ok: true, status: 200 },
+      );
+    });
+    const action = keyed({ replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } }, (a) => ({
+      type: "save",
+      doc: a.doc,
+    }));
+    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    expect(outcome).toMatchObject({ status: "success", attempts: 2 });
+    expect(sent[0]).toMatchObject({ doc: { text: "t" }, idempotency_key: expect.any(String) });
+    expect(sent[1]).toEqual(sent[0]);
+    expect(notifyError).not.toHaveBeenCalled();
+  });
+
   it("fails a keyed lost reply as final when the action gives no replay window", async () => {
     mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
     const action = keyed({}, (a) => ({ type: "save", doc: a.doc }));
