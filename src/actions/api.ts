@@ -197,7 +197,8 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
             throw e;
           })));
       const { sends, windowMs } = call;
-      // Past the row's window the server no longer knows the key and would run the write again.
+      // Past the row's window no replay is certain: a server that has dropped the key would run
+      // the write again.
       if (
         sends.uncertain &&
         windowMs !== undefined &&

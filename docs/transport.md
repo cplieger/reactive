@@ -123,7 +123,7 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the server no longer knows the key, and a request under it runs as new. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the client can no longer count on a replay: the server answers a request under the key `idempotency_record_expired` while it keeps the key's record, and runs it as new once it has dropped it. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
