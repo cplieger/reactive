@@ -31,7 +31,7 @@ A server can send a `code` that matches one of the library's own, such as `timeo
 
 ## Settings objects
 
-The library trusts the code that calls it and the page's own JavaScript realm, a polluted `Object.prototype` included, with one exception. Every setting of `createFetch` or `configureApi` counts only as the config's own enumerable property, and so do a request's `headers` and `redirect`. A polluted `Object.prototype` therefore cannot make the library send a request, or the credentials it carries, to another origin or through another `fetchFn`, add headers to it, change its credentials or redirect mode, or run a `prepareHeaders` hook. Every other request option is read as a plain property.
+The library trusts the code that calls it and the page's own JavaScript realm, a polluted `Object.prototype` included, with one exception. Every setting of `createFetch` or `configureApi` counts only as the config's own enumerable property, and so do a request's `headers`, `redirect` and `expect`. A polluted `Object.prototype` therefore cannot make the library send a request, or the credentials it carries, to another origin or through another `fetchFn`, add headers to it, change its credentials or redirect mode, or run a `prepareHeaders` hook. Every other request option is read as a plain property.
 
 Settings, configs and request options are plain data: the library copies them with object spread, which keeps only own enumerable properties, so a non-enumerable property is dropped. Each `configureApi` call takes its config's values, `prepareHeaders` included, as they are at that call, so a later change to that object changes no setting. The hook is still called as a method of that object, so state it reads through `this` is read when it runs.
 

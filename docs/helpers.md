@@ -82,7 +82,7 @@ The log keeps each dispatch's arguments and result in memory, and every listener
 
 ## Testing
 
-The `@cplieger/reactive/actions/testing` subpath exports `resetActionFramework()`. It returns the notifier, the HTTP and transport setup, the registered actions, the action log and the unload hooks to their first state, so one test's setup never leaks into the next. Import it from test code only.
+The `@cplieger/reactive/actions/testing` subpath exports `resetActionFramework()`. It returns the notifier, the HTTP, transport and `configureClient` setup, the registered actions, the action log and the unload hooks to their first state, so one test's setup never leaks into the next. Import it from test code only.
 
 ```typescript
 import { resetActionFramework } from "@cplieger/reactive/actions/testing";

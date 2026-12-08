@@ -4,7 +4,7 @@
 
 `@cplieger/reactive` lets you build a TypeScript browser app without a framework, from signals, keyed DOM rendering, typed JSON requests, server actions and a router.
 
-It replaces the change listeners, list re-renders, `try`/`catch` blocks and loading flags you would otherwise write between state, the server and the page. It has no runtime dependencies and ships as ESM-only TypeScript source, so it needs a bundler or runtime that compiles TypeScript 6 or later. It ships no widgets, icons or stylesheets; those are in [`@cplieger/ui`](https://github.com/cplieger/ui). It is licensed under Apache-2.0.
+It replaces the change listeners, list re-renders, `try`/`catch` blocks and loading flags you would otherwise write between state, the server and the page. Its one runtime dependency is [`@cplieger/httpwire`](https://github.com/cplieger/go/tree/dev/httpwire), whose error-body reader the client transport uses. It ships as ESM-only TypeScript source, so it needs a bundler or runtime that compiles TypeScript 6 or later. It ships no widgets, icons or stylesheets. Those are in [`@cplieger/ui`](https://github.com/cplieger/ui). It is licensed under Apache-2.0.
 
 ## Why use it
 
@@ -84,7 +84,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 | `@cplieger/reactive` | everything in `/signal` and `/dom` |
 | `@cplieger/reactive/signal` | signals, computed values, effects, owners, resources, stores, collections and the event bus |
 | `@cplieger/reactive/dom` | `el`, `reconcile`, `bindList`, `patch` and `trackHandler` |
-| `@cplieger/reactive/fetch` | typed JSON requests |
+| `@cplieger/reactive/fetch` | typed JSON requests, and the client transport for an API built on httpwire |
 | `@cplieger/reactive/actions` | server actions |
 | `@cplieger/reactive/actions/testing` | `resetActionFramework` for tests |
 | `@cplieger/reactive/router` | the route table, its codecs and the router |
@@ -96,7 +96,8 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 - Signals, from `/signal` or the root: `signal`, `computed`, `effect`, `batch`, `untracked`, `touch`, `on`, `subscribe`, `isSignal`, `isComputed`, `setEffectErrorHandler`, `createRoot`, `runWithOwner` and `resource`.
 - State, from `/signal` or the root: `createStore`, `SignalMap`, `createCollection` and `createBus`.
 - DOM, from `/dom` or the root: `el`, `reconcile`, `KEY_ATTR`, `bindList`, `patch` and `trackHandler`.
-- Requests, from `/fetch`: `createFetch` with its `apiGet`, `apiPost`, `apiPut`, `apiPatch` and `apiDelete` helpers, `withTimeout` and `API_TIMEOUT_MS`. The `RedirectMode` type is the `redirect` setting of an instance (`FetchConfig.redirect`, for every request) and of one request (`RequestOptions.redirect`, which wins). A refused redirect fails with the code `redirect` and status 0, the status of every failure that carries no HTTP status. `HttpMethod`, the method `request` and `requestRaw` take, includes `HEAD` and `OPTIONS`; a GET or HEAD request sends no body.
+- Requests, from `/fetch`: `createFetch` with its `apiGet`, `apiPost`, `apiPut`, `apiPatch` and `apiDelete` helpers, `withTimeout`, `API_TIMEOUT_MS` and the `RedirectMode` type of the `redirect` setting. A refused redirect fails with the code `redirect` and status 0. `HttpMethod` includes `HEAD` and `OPTIONS`. An instance given `wireVersion` checks each answer's `Wire-Version`, and fails an answer from elsewhere with the code `unexpected`.
+- The client transport, from `/fetch`: `configureClient`, `clientRequest`, `accountHintOf`, `keyedAction` and `newIdempotencyKey`. They are new in 2.5.0-dev and can still change before 2.5.0.
 - Actions, from `/actions`: `configure`, `configureApi`, `configureTransport`, `defineAction`, `apiAction`, `transportAction`, the errors and retry policy `ActionError`, `hasErrorString`, `classifyFetchError`, `retryNetwork` and `RETRY_STANDARD`, the idempotency names `IDEMPOTENCY_HEADER` and `IDEMPOTENCY_COMMAND_FIELD`, the helpers `debouncedDispatch`, `pollAction`, `pollUntil`, `bindLoadingState`, `withAsyncFeedback` and `registerCleanup`, and the state reads `isPending`, `pendingCount`, `subscribeToActions`, `subscribeByName` and `getActionLog`.
 - Routing, from `/router`: `defineRoutes`, `query`, `queryAll`, `codec` with `oneOf`, `text`, `int`, `flag` and `localPath`, and `startRouter`, whose router has `current`, `go`, `guard`, `shown` and `bindDialog`.
 
@@ -120,16 +121,16 @@ When `count.value = 1` returns, every effect that depends on `count` has already
 ## Unsupported by design
 
 - The signal and DOM modules leave out ownership outside a root, an `onMount` lifecycle, server-side rendering, Suspense, a custom scheduler, a flush barrier such as `flushSync`, and controlled form inputs. [What the signal and DOM modules leave out](docs/signal-non-goals.md) gives the reasons.
-- The fetch module leaves out retries, interceptor chains, response caching, global settings and streamed responses. [What the fetch module leaves out](docs/fetch-non-goals.md) gives the reasons.
+- The fetch module leaves out retries, interceptor chains, response caching, changeable settings and streamed responses. [What the fetch module leaves out](docs/fetch-non-goals.md) gives the reasons.
 - The actions module leaves out a query cache, framework adapters, a throttle helper and batch dispatch. [What the actions module leaves out](docs/actions-non-goals.md) gives the reasons.
 - The router leaves out a path prefix for an app served below `/` and restoring a page from the back-forward cache. [Routes and the router](docs/router.md#unsupported-by-design) lists them.
 
 ## Documentation
 
 - [Signals, stores and collections](docs/signals.md) and [Building and updating the DOM](docs/dom.md) give the exact rules of `/signal` and `/dom`.
-- [Results and errors](docs/results.md), [Requests, timeouts and runtimes](docs/requests.md) and [Base URLs and untrusted responses](docs/security-model.md) cover `/fetch`.
+- [Results and errors](docs/results.md), [Requests, timeouts and runtimes](docs/requests.md) and [Base URLs and untrusted responses](docs/security-model.md) cover `/fetch`. [The client transport](docs/transport.md) covers `clientRequest` and keyed writes.
 - [Dispatch lifecycle](docs/lifecycle.md), [HTTP and streaming actions](docs/http.md) and [UI and polling helpers](docs/helpers.md) cover `/actions`.
-- [Routes and the router](docs/router.md) covers `/router`. In 2.6.0-dev, the codec set may still change.
+- [Routes and the router](docs/router.md) covers `/router`. In 2.5.0-dev, the codec set may still change.
 - [Moving to reactive 2.4](docs/migrating.md) maps each import from `@cplieger/ui` 1.x and lists what changed since reactive 2.3.
 
 ## Credits

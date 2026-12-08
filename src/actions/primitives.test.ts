@@ -76,23 +76,19 @@ describe("idempotencyKey", () => {
     const fetchSpy = vi.fn<typeof fetch>(() => {
       attempt++;
       if (attempt < 3) {
-        return Promise.reject(new TypeError("Failed to fetch"));
+        return Promise.resolve(new Response(null, { status: 503 }));
       }
       return Promise.resolve(new Response("{}", { status: 200 }));
     });
     vi.stubGlobal("fetch", fetchSpy);
-    vi.useFakeTimers();
     const action = apiAction<void>({
       name: "test.idem.retry",
       idempotencyKey: true,
       retryable: retryNetwork,
-      retry: { count: 2, delay: 50 },
+      retry: { count: 2, delay: 1 },
       request: () => ({ method: "POST", path: "/api/x", body: {} }),
     });
-    const p = action.dispatch();
-    await vi.advanceTimersByTimeAsync(50);
-    await vi.advanceTimersByTimeAsync(100);
-    await p;
+    await action.dispatch();
     expect(fetchSpy).toHaveBeenCalledTimes(3);
     const k1 = ((fetchSpy.mock.calls[0]?.[1])!.headers as Headers).get(IDEMPOTENCY_HEADER);
     const k2 = ((fetchSpy.mock.calls[1]?.[1])!.headers as Headers).get(IDEMPOTENCY_HEADER);
@@ -100,7 +96,6 @@ describe("idempotencyKey", () => {
     expect(k1).toBe(k2);
     expect(k2).toBe(k3);
     vi.unstubAllGlobals();
-    vi.useRealTimers();
   });
 });
 

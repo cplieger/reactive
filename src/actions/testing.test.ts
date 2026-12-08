@@ -7,6 +7,7 @@ import { apiAction, configureApi } from "./api.js";
 import { configureTransport, transportAction } from "./transport.js";
 import { getActionLog, pendingCount } from "./registry.js";
 import { registerCleanup } from "./cleanup.js";
+import { configureClient } from "../fetch/client.js";
 
 beforeEach(() => {
   resetActionFramework();
@@ -101,7 +102,7 @@ describe("resetActionFramework", () => {
   });
 
   it("cancels a dispatch in retry backoff, so neither test's fetchFn sends its retry", async () => {
-    const before = vi.fn(() => Promise.reject(new TypeError("offline")));
+    const before = vi.fn(() => Promise.resolve(new Response(null, { status: 503 })));
     const after = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
     configureApi({ fetchFn: before as unknown as typeof fetch });
     let backoff!: () => void;
@@ -146,6 +147,16 @@ describe("resetActionFramework", () => {
 
     expect(afterReset).toHaveBeenCalledOnce();
     expect(hook).not.toHaveBeenCalled();
+  });
+
+  it("clears the client transport's configuration, so configureClient can run again", () => {
+    configureClient({});
+
+    resetActionFramework();
+
+    expect(() => {
+      configureClient({});
+    }).not.toThrow();
   });
 
   it("is idempotent (safe to call repeatedly)", () => {

@@ -29,6 +29,55 @@ const JSON_CT = "application/json";
 /** The Fetch standard's redirect statuses. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
+/** A well-formed `Wire-Version`: 16 lowercase hex digits. Two fields reach
+ *  script joined as `a, b`, which it refuses. @internal */
+export const WIRE_VERSION = /^[0-9a-f]{16}$/;
+
+/** @internal `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
+export function sfString(s: string): string | undefined {
+  return /^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : undefined;
+}
+
+/**
+ * The account an answer's `Account-Hint` names, unquoted, the form `expect` takes; `""` signed
+ * out, `undefined` when the header is absent or is not one RFC 9651 String.
+ */
+export function accountHintOf(headers: Headers): string | undefined {
+  const quoted = /^"((?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\[\\"])*)"$/.exec(
+    headers.get("Account-Hint") ?? "",
+  );
+  return quoted?.[1]?.replace(/\\([\\"])/g, "$1");
+}
+
+/**
+ * @internal Whether an answer is this API's: one well-formed `Wire-Version`, on a write
+ * `wireVersion` itself. Each other well-formed version goes to `onWireChanged` once.
+ */
+export function fromApi(
+  headers: Headers,
+  write: boolean,
+  wireVersion: string,
+  announced: Set<string>,
+  onWireChanged: ((wireVersion: string) => void) | undefined,
+): boolean {
+  const version = headers.get("Wire-Version");
+  const wellFormed = version !== null && WIRE_VERSION.test(version);
+  if (wellFormed && version !== wireVersion && !announced.has(version)) {
+    announced.add(version);
+    callHook("onWireChanged", onWireChanged, version);
+  }
+  return wellFormed && (!write || version === wireVersion);
+}
+
+/** @internal Call an app's hook, reporting a throw with `console.error` so it cannot change the result. */
+export function callHook<A>(name: string, hook: ((arg: A) => void) | undefined, arg: A): void {
+  try {
+    hook?.(arg);
+  } catch (e) {
+    console.error(`@cplieger/reactive: ${name} threw`, e);
+  }
+}
+
 /** `o[k]` when `o` holds `k` itself, else `undefined`: a polluted
  *  `Object.prototype` supplies nothing. Used for the settings that pick a
  *  request's origin, headers and redirect mode.
@@ -170,9 +219,13 @@ export function jsonPayload(encoded: string, headers: Headers): BodyInit {
   return headers.has("Content-Type") ? encoded : new TextEncoder().encode(encoded);
 }
 
-/** The caller-aborted-wins envelope shared by both classifiers. */
-function cancelledErr(): ApiErr {
-  return makeErr(0, "request cancelled", "cancelled");
+/** A failure with no answer: `sent` is whether `fetch` was called. */
+function noAnswer(code: "network" | "timeout" | "cancelled", error: string, sent: boolean): ApiErr {
+  return { ok: false, status: 0, error, code, sent };
+}
+
+function cancelledErr(sent: boolean): ApiErr {
+  return noAnswer("cancelled", "request cancelled", sent);
 }
 
 /**
@@ -183,37 +236,44 @@ function cancelledErr(): ApiErr {
  */
 function classifyBuildError(e: unknown, callerSignal: AbortSignal | undefined): ApiErr {
   if (callerSignal?.aborted === true) {
-    return cancelledErr();
+    return cancelledErr(false);
   }
   return makeErr(0, errMsg(e), "invalid");
 }
 
 /**
- * Classify a thrown error from the FETCH / response-read phase. Priority:
- * the caller's abort won the request signal → "cancelled"; DOMException
- * TimeoutError / AbortError → "timeout"; everything else → "network".
+ * Classify a thrown error after `fetch` was called. Priority: the caller's
+ * abort won the request signal → "cancelled"; the timeout won it → "timeout";
+ * a `fetchFn` rejecting with a DOMException TimeoutError / AbortError, such as
+ * a wrapper's own timeout → "timeout"; everything else → "network". A body
+ * read goes by the winner only: Firefox fails a dropped body as an AbortError.
  */
-function classifyThrown(e: unknown, winner: AbortSource | undefined): ApiErr {
+function classifyThrown(e: unknown, winner: AbortSource | undefined, reading = false): ApiErr {
   if (winner === "caller") {
-    return cancelledErr();
+    return cancelledErr(true);
   }
-  if (e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError")) {
-    return makeErr(0, e.message, "timeout");
+  if (
+    winner === "timeout" ||
+    (!reading &&
+      e instanceof DOMException &&
+      (e.name === "TimeoutError" || e.name === "AbortError"))
+  ) {
+    return noAnswer("timeout", errMsg(e), true);
   }
-  return makeErr(0, errMsg(e), "network");
+  return noAnswer("network", errMsg(e), true);
 }
 
 /** Whether a response fetched under `"manual"` is the redirect it stopped at:
  *  a browser's opaque-redirect response, or the 3xx itself from a runtime,
- *  such as Node's, that does not filter it. */
-function isStoppedRedirect(res: Response): boolean {
+ *  such as Node's, that does not filter it. @internal */
+export function isStoppedRedirect(res: Response): boolean {
   return res.type === "opaqueredirect" || REDIRECT_STATUSES.has(statusOf(res));
 }
 
 /** Start releasing a body the decided result no longer reads, without
  *  waiting: a cancel that throws, rejects or never settles cannot replace or
- *  hold that result. */
-function releaseQuietly(cancel: () => Promise<void> | undefined): void {
+ *  hold that result. @internal */
+export function releaseQuietly(cancel: () => Promise<void> | undefined): void {
   try {
     void cancel()?.catch(() => undefined);
   } catch {
@@ -225,15 +285,17 @@ function releaseQuietly(cancel: () => Promise<void> | undefined): void {
  *  over the cap is rejected up front and the streamed body is aborted the
  *  moment it exceeds the cap, so an untrusted upstream cannot force unbounded
  *  buffering. A null body reads as empty whatever its declared length, since
- *  a HEAD response advertises the GET's length with no body (RFC 9110 §9.3.2). */
-async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayBuffer>[]> {
+ *  a HEAD response advertises the GET's length with no body (RFC 9110 §9.3.2).
+ *  Over the cap it throws a `RangeError`. @internal */
+export async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayBuffer>[]> {
   const body = res.body;
   if (body === null) {
     return [];
   }
   const contentLength = res.headers.get("content-length");
   if (contentLength !== null && Number(contentLength) > max) {
-    throw new Error(`response exceeds ${max} bytes`);
+    releaseQuietly(() => body.cancel());
+    throw new RangeError(`response exceeds ${max} bytes`);
   }
   const reader = body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -246,7 +308,7 @@ async function readChunks(res: Response, max: number): Promise<Uint8Array<ArrayB
     total += result.value.byteLength;
     if (total > max) {
       releaseQuietly(() => reader.cancel());
-      throw new Error(`response exceeds ${max} bytes`);
+      throw new RangeError(`response exceeds ${max} bytes`);
     }
     chunks.push(result.value);
   }
@@ -267,15 +329,17 @@ async function readBoundedBlob(res: Response, max: number | undefined): Promise<
   return new Blob(await readChunks(res, max ?? Number.POSITIVE_INFINITY), { type });
 }
 
-/** Parse a non-2xx response body, lifting error / code / request_id fields. */
+/** Parse a non-2xx response body, lifting error / code / request_id fields.
+ *  A body that cannot be read rejects, as a 2xx one does. */
 async function parseErrorResponse(res: Response, max: number | undefined): Promise<ApiErr> {
   const status = statusOf(res);
   let error = `HTTP ${status}`;
   let code: string | undefined;
   let requestId: string | undefined;
   let parsed: unknown;
+  const text = await readBoundedText(res, max);
   try {
-    parsed = JSON.parse(await readBoundedText(res, max));
+    parsed = JSON.parse(text);
     if (isRecord(parsed)) {
       const errField = parsed["error"];
       if (typeof errField === "string") {
@@ -325,12 +389,18 @@ function notify(
 export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
   const baseUrl = ownField(cfg, "baseUrl");
   const cfgRedirect = ownField(cfg, "redirect");
+  const { wireVersion, onWireChanged, onAuthLost } = cfg;
+  const authLostCodes = new Set(cfg.authLostCodes);
+  /** Every other version `onWireChanged` was called with. */
+  const announced = new Set<string>();
   const perform = async function perform<T>(
     method: HttpMethod,
     path: string,
     opts?: AnyRequestOptions<T>,
   ): Promise<ApiResult<T>> {
+    const write = method !== "GET" && method !== "HEAD";
     let callerSignal: AbortSignal | undefined;
+    let timeoutMs: number | undefined;
     let winner: () => AbortSource | undefined;
     let redirect: RedirectMode | undefined;
     let as: unknown;
@@ -350,7 +420,8 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       const body = opts?.body;
       const rawBody = opts?.rawBody;
       const optHeaders = ownField(opts, "headers");
-      const timeoutMs = opts?.timeoutMs;
+      timeoutMs = opts?.timeoutMs;
+      const expected = ownField(opts, "expect");
       redirect = ownField(opts, "redirect") ?? cfgRedirect;
       // The option types refuse a Blob read with a decoder; a JavaScript caller can still pass it.
       const loose: { as?: unknown; decoder?: unknown; ignoreBody?: unknown } | undefined = opts;
@@ -363,12 +434,15 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (as === "blob" && (decoder !== undefined || ignoreBody === true)) {
         throw new TypeError('as: "blob" excludes decoder and ignoreBody');
       }
+      const accountExpect = typeof expected === "string" ? sfString(expected) : undefined;
+      if (expected !== undefined && accountExpect === undefined) {
+        throw new TypeError("expect must be a string of printable ASCII");
+      }
       const headers = new Headers();
-      const sendsBody = method !== "GET" && method !== "HEAD";
       let encoded: string | undefined;
-      if (sendsBody && rawBody !== undefined) {
+      if (write && rawBody !== undefined) {
         init.body = rawBody;
-      } else if (sendsBody && body != null) {
+      } else if (write && body != null) {
         const json = JSON.stringify(body) as string | undefined;
         if (json === undefined) {
           throw new TypeError("request body is not JSON-encodable");
@@ -391,6 +465,13 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
           effectiveHeaders = prepared;
         }
       }
+      // Set after the hook: the transport owns both.
+      if (write && wireVersion !== undefined) {
+        effectiveHeaders.set("Wire-Version", wireVersion);
+      }
+      if (accountExpect !== undefined) {
+        effectiveHeaders.set("Account-Expect", accountExpect);
+      }
       init.headers = effectiveHeaders;
       if (encoded !== undefined) {
         init.body = jsonPayload(encoded, effectiveHeaders);
@@ -402,6 +483,13 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       url = joinUrl(baseUrl, path);
     } catch (e) {
       return classifyBuildError(e, callerSignal);
+    }
+    if (callerSignal?.aborted === true) {
+      return cancelledErr(false);
+    }
+    // AbortSignal.timeout(0) fires on a later task, after fetch was called.
+    if (timeoutMs === 0) {
+      return noAnswer("timeout", "request timed out", false);
     }
 
     // --- Fetch phase --------------------------------------------------------
@@ -424,8 +512,48 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         releaseQuietly(() => res.body?.cancel());
         return makeErr(0, "redirect refused", "redirect");
       }
+      if (
+        wireVersion !== undefined &&
+        !fromApi(res.headers, write, wireVersion, announced, onWireChanged)
+      ) {
+        // A write's wire_mismatch under another version is httpwire's refusal before anything ran.
+        if (
+          write &&
+          statusOf(res) === 409 &&
+          WIRE_VERSION.test(res.headers.get("Wire-Version") ?? "")
+        ) {
+          // Read once; the body is consumed either way, so it is never cancelled after.
+          let err: ApiErr;
+          try {
+            err = await parseErrorResponse(res, cfg.maxResponseBytes);
+          } catch (e) {
+            return classifyThrown(e, winner(), true);
+          }
+          return err.code === "wire_mismatch"
+            ? err
+            : makeErr(
+                statusOf(res),
+                "answer not from this API",
+                "unexpected",
+                undefined,
+                res.headers,
+              );
+        }
+        releaseQuietly(() => res.body?.cancel());
+        return makeErr(
+          statusOf(res),
+          "answer not from this API",
+          "unexpected",
+          undefined,
+          res.headers,
+        );
+      }
       if (!res.ok) {
-        return await parseErrorResponse(res, cfg.maxResponseBytes);
+        const err = await parseErrorResponse(res, cfg.maxResponseBytes);
+        if (err.code !== undefined && authLostCodes.has(err.code)) {
+          callHook("onAuthLost", onAuthLost, err.code);
+        }
+        return err;
       }
       const status = statusOf(res);
       if (as === "blob") {
@@ -470,7 +598,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
 
       return { ok: true, status, data: parsed as T, headers: res.headers };
     } catch (e) {
-      return classifyThrown(e, winner());
+      return classifyThrown(e, winner(), true);
     }
   };
 

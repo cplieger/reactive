@@ -172,7 +172,13 @@ function timeoutThenCallerAbortFromAListener(): Promise<unknown> {
   return createFetch({ fetchFn }).requestRaw("GET", "/slow", { signal: ac.signal, timeoutMs: 10 });
 }
 
-const cancelled = { ok: false, status: 0, code: "cancelled", error: "request cancelled" };
+const cancelled = {
+  ok: false,
+  status: 0,
+  code: "cancelled",
+  error: "request cancelled",
+  sent: true,
+};
 const timeoutResult = { ok: false, status: 0, code: "timeout" };
 
 describe("requestRaw — which abort won", () => {
@@ -193,7 +199,7 @@ describe("requestRaw — which abort won", () => {
   });
 
   it("is cancelled when the caller signal is already aborted", async () => {
-    expect(await callerAbortedBeforeTheRequest()).toEqual(cancelled);
+    expect(await callerAbortedBeforeTheRequest()).toEqual({ ...cancelled, sent: false });
   });
 
   it("stays a timeout when the caller aborts and the signal's abort event fires again", async () => {
@@ -284,7 +290,7 @@ describe("withTimeout without AbortSignal.any", () => {
   });
 
   it("is cancelled when the caller signal is already aborted", async () => {
-    expect(await callerAbortedBeforeTheRequest()).toEqual(cancelled);
+    expect(await callerAbortedBeforeTheRequest()).toEqual({ ...cancelled, sent: false });
   });
 
   it("stays a timeout when the caller aborts and the signal's abort event fires again", async () => {

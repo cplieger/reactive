@@ -270,6 +270,7 @@ describe("createFetch — maxResponseBytes validation", () => {
       status: 0,
       code: "network",
       error: "response exceeds 10 bytes",
+      sent: true,
     });
   });
 

@@ -11,6 +11,9 @@
     "./actions/testing": "./src/actions/testing.ts",
     "./router": "./src/router/index.ts"
   },
+  "imports": {
+    "@cplieger/httpwire": "npm:@cplieger/httpwire@1.0.0-dev.20"
+  },
   "publish": {
     "include": [
       "LICENSE",

@@ -2,21 +2,17 @@
 // instances-only), fully isolated from any instance a consuming app builds,
 // and maps fetch's ApiResult envelope onto ActionError.
 
+import { KEY_ENDED_CODES } from "../fetch/action.js";
 import { createFetch } from "../fetch/instance.js";
+import { KEY } from "../fetch/key.js";
 import type { FetchInstance } from "../fetch/instance.js";
-import { jsonPayload, ownField } from "../fetch/request.js";
+import { jsonPayload, ownField, sfString } from "../fetch/request.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
 import { createAction, IDEMPOTENCY_HEADER } from "./define.js";
-import { ActionError } from "./error.js";
-import type {
-  Action,
-  ActionContext,
-  ActionDefinition,
-  ActionErrorLike,
-  RequestSpec,
-} from "./types.js";
+import { ActionError, toActionError } from "./error.js";
+import type { Action, ActionDefinition, ActionErrorLike, RequestSpec } from "./types.js";
 
 const JSON_CT = "application/json";
 
@@ -41,6 +37,14 @@ export interface ApiConfig {
   readonly redirect?: RedirectMode;
   /** Custom fetch implementation. Useful for SSR (isomorphic-fetch) or testing. */
   readonly fetchFn?: typeof fetch;
+  /** The API's `WIRE_VERSION`, as `FetchConfig.wireVersion`. */
+  readonly wireVersion?: string;
+  /** As `FetchConfig.onWireChanged`. */
+  readonly onWireChanged?: (wireVersion: string) => void;
+  /** As `FetchConfig.onAuthLost`. */
+  readonly onAuthLost?: (code: string) => void;
+  /** As `FetchConfig.authLostCodes`. */
+  readonly authLostCodes?: readonly string[];
 }
 
 // A fetch instance's config is frozen at construction, so configureApi's
@@ -53,39 +57,58 @@ interface ApiLayer {
   readonly fetch: FetchInstance;
   readonly config: ApiConfig;
   readonly prepareHeaders: ApiConfig["prepareHeaders"];
+  /** `wireVersion` is set: the API is httpwire's. */
+  readonly httpwire: boolean;
 }
 
-let apiLayer: ApiLayer = { fetch: createFetch(), config: {}, prepareHeaders: undefined };
+/** The settings configureApi hands its fetch instance as they are. */
+const FETCH_SETTINGS = [
+  "baseUrl",
+  "credentials",
+  "redirect",
+  "fetchFn",
+  "wireVersion",
+  "onWireChanged",
+  "onAuthLost",
+  "authLostCodes",
+] as const satisfies readonly (keyof ApiConfig & keyof FetchConfig)[];
+
+const NO_LAYER: ApiLayer = {
+  fetch: createFetch(),
+  config: {},
+  prepareHeaders: undefined,
+  httpwire: false,
+};
+
+let apiLayer = NO_LAYER;
 
 /** Configure the global HTTP layer used by all `apiAction` instances. Call
  *  once at app boot; a later call replaces the whole previous config for
  *  dispatches made after it. A dispatch keeps the config in force when
  *  `dispatch()` was called, across its queue, callbacks and retries. Every
  *  setting counts only as one of `config`'s own enumerable properties, read
- *  once at this call, so a later change to `config` changes no setting;
- *  `prepareHeaders` is called as a method of `config`. */
+ *  once at this call; `prepareHeaders` is called as a method of `config`.
+ *  Throws `createFetch`'s `TypeError` on a malformed setting. */
 export function configureApi(config: ApiConfig): void {
   const own = Object.assign(Object.create(null) as ApiConfig, config);
-  const fetchConfig = Object.create(null) as FetchConfig;
-  if (own.baseUrl !== undefined) {
-    fetchConfig.baseUrl = own.baseUrl;
-  }
-  if (own.credentials !== undefined) {
-    fetchConfig.credentials = own.credentials;
-  }
-  if (own.redirect !== undefined) {
-    fetchConfig.redirect = own.redirect;
-  }
-  if (own.fetchFn !== undefined) {
-    fetchConfig.fetchFn = own.fetchFn;
+  const fetchConfig = Object.create(null) as Record<string, unknown>;
+  for (const name of FETCH_SETTINGS) {
+    if (own[name] !== undefined) {
+      fetchConfig[name] = own[name];
+    }
   }
   // Fetch instances are immutable; replace-not-merge needs a fresh one.
-  apiLayer = { fetch: createFetch(fetchConfig), config, prepareHeaders: own.prepareHeaders };
+  apiLayer = {
+    fetch: createFetch(fetchConfig),
+    config,
+    prepareHeaders: own.prepareHeaders,
+    httpwire: own.wireVersion !== undefined,
+  };
 }
 
 /** Reset API config. @internal Test-only. */
 export function _resetApiConfigForTest(): void {
-  apiLayer = { fetch: createFetch(), config: {}, prepareHeaders: undefined };
+  apiLayer = NO_LAYER;
 }
 
 /** Context passed to the {@link ApiActionDefinition.decode} hook. */
@@ -104,6 +127,8 @@ export interface ApiDecodeContext {
 export interface ApiErrorInfo {
   readonly status: number;
   readonly message: string;
+  /** The server's code, or `"unexpected"` with no `body` for an answer not
+   *  from `ApiConfig.wireVersion`'s API. */
   readonly code?: string;
   /** Parsed JSON body of the failed response. Server-controlled input —
    *  validate the shape before reading fields. */
@@ -150,7 +175,9 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
 /**
  * Build an Action that sends `def.request`'s {@link RequestSpec} through the
  * layer {@link configureApi} set (an isolated `@cplieger/reactive/fetch`
- * instance). Every hook is called as a method of `def`.
+ * instance). Every hook is called as a method of `def`. A keyed dispatch
+ * builds its request once, and every retry and the notification's Retry
+ * resend those same bytes and headers.
  */
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
@@ -159,23 +186,74 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
     // Taken when dispatch() is called, before any callback or scope queue, so
     // a configureApi call after it cannot change how this dispatch is sent.
     const layer = apiLayer;
-    return async (args, signal, ctx) =>
-      executeRequest<TResult>(layer, def, def.request(args), signal, ctx);
+    let keyed: Promise<Call<TResult>> | undefined;
+    return async (args, signal, ctx) => {
+      const key = ctx?.idempotencyKey;
+      const call = await (key === undefined
+        ? prepareCall<TResult>(layer, def.request(args), undefined)
+        : (keyed ??= prepareCall<TResult>(layer, def.request(args), key).catch((e: unknown) => {
+            // Nothing was sent, so the next attempt builds the request again.
+            keyed = undefined;
+            throw e;
+          })));
+      const { sends, windowMs } = call;
+      // Past the row's window the server no longer knows the key and would run the write again.
+      if (
+        sends.uncertain &&
+        (windowMs === undefined || Date.now() - (sends.firstAt ?? 0) >= windowMs)
+      ) {
+        throw new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true });
+      }
+      sends.firstAt ??= Date.now();
+      try {
+        return await sendCall(layer, def, call, signal);
+      } catch (e) {
+        const err = toActionError(e);
+        sends.uncertain ||= err.mayHaveRun === true;
+        if (!layer.httpwire || call.method === "GET" || call.method === "HEAD") {
+          throw e;
+        }
+        // An httpwire write is resent only by the person, from the notification's Retry.
+        throw new ActionError(err.message, {
+          ...(err.status !== undefined && { status: err.status }),
+          ...(err.code !== undefined && { code: err.code }),
+          ...(err.cause !== undefined && { cause: err.cause }),
+          ...(err.mayHaveRun === true && { mayHaveRun: true }),
+          ...(err.final === true && { final: true }),
+          manualRetry: true,
+        });
+      }
+    };
   });
 }
 
-async function executeRequest<T>(
+/** A request built once: what `requestRaw` sends, less the signal. */
+interface Call<T> {
+  readonly spec: RequestSpec;
+  readonly method: RequestSpec["method"];
+  readonly path: string;
+  readonly opts: RequestOptions<T>;
+  readonly keyed: boolean;
+  /** The spec's `replay.windowMs`. */
+  readonly windowMs: number | undefined;
+  /** When the first copy was sent, and whether a copy may have run. */
+  readonly sends: { firstAt?: number; uncertain: boolean };
+}
+
+async function prepareCall<T>(
   layer: ApiLayer,
-  hooks: Pick<ApiActionDefinition<never, T>, "decode" | "decodeError">,
   spec: RequestSpec,
-  signal: AbortSignal,
-  ctx?: ActionContext,
-): Promise<T> {
+  idempotencyKey: string | undefined,
+): Promise<Call<T>> {
   // The spec is read once, before prepareHeaders can let a caller change it.
   const { method, path } = spec;
   const sent = method !== "GET" && method !== "HEAD" ? spec : undefined;
   const body = sent?.body;
   const rawBody = sent?.rawBody;
+  const windowMs: unknown = sent?.replay?.windowMs;
+  if (windowMs !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
+    throw new ActionError("replay.windowMs must be a positive integer", { code: "invalid" });
+  }
   if (body != null && rawBody !== undefined) {
     throw new ActionError("body and rawBody are mutually exclusive", { code: "invalid" });
   }
@@ -183,13 +261,16 @@ async function executeRequest<T>(
   // Content-Type after prepareHeaders and the hook's headers are final.
   const encoded = body == null ? undefined : encodeJson(body);
   const specHeaders = ownField(spec, "headers");
+  const expected = ownField(spec, "expect");
   // Content-Type is set before prepareHeaders so the hook can see/override it.
   const headers = new Headers();
   if (encoded !== undefined) {
     headers.set("Content-Type", JSON_CT);
   }
-  if (ctx?.idempotencyKey !== undefined) {
-    headers.set(IDEMPOTENCY_HEADER, ctx.idempotencyKey);
+  if (idempotencyKey !== undefined && !KEY.test(idempotencyKey)) {
+    throw new ActionError("idempotency key is not 22 to 255 base64url characters", {
+      code: "invalid",
+    });
   }
   if (specHeaders !== undefined) {
     for (const [k, v] of Object.entries(specHeaders)) {
@@ -207,17 +288,49 @@ async function executeRequest<T>(
     }
   }
 
+  // Stamped after every hook, so neither the spec nor the hook can change or drop the key.
+  if (idempotencyKey !== undefined) {
+    effectiveHeaders.set(IDEMPOTENCY_HEADER, sfString(idempotencyKey) ?? "");
+  }
   const opts = Object.create(null) as RequestOptions<T>;
-  opts.signal = signal;
   opts.timeoutMs = API_TIMEOUT_MS;
   opts.headers = effectiveHeaders;
+  // An httpwire write never follows a redirect: a proxy's 307 would carry the body elsewhere,
+  // and a 303 to a read would answer as if the write ran.
+  if (layer.httpwire && sent !== undefined) {
+    opts.redirect = "error";
+  }
+  if (expected !== undefined) {
+    opts.expect = expected;
+  }
   if (rawBody !== undefined) {
     opts.rawBody = rawBody;
   } else if (encoded !== undefined) {
     opts.rawBody = jsonPayload(encoded, effectiveHeaders);
   }
+  return {
+    spec,
+    method,
+    path,
+    opts,
+    keyed: idempotencyKey !== undefined,
+    windowMs: windowMs as number | undefined,
+    sends: { uncertain: false },
+  };
+}
 
-  const result = await layer.fetch.requestRaw<T>(method, path, opts);
+async function sendCall<T>(
+  layer: ApiLayer,
+  hooks: Pick<ApiActionDefinition<never, T>, "decode" | "decodeError">,
+  call: Call<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  const { spec, method, path } = call;
+  const result = await layer.fetch.requestRaw<T>(
+    method,
+    path,
+    Object.assign(Object.create(null) as RequestOptions<T>, call.opts, { signal }),
+  );
   if (result.ok) {
     if (hooks.decode !== undefined) {
       // A decode throw routes the dispatch to the error branch — the seam
@@ -236,6 +349,19 @@ async function executeRequest<T>(
       );
     }
     return result.data;
+  }
+  const write = method !== "GET" && method !== "HEAD";
+  // Decided before decodeError, so the hook can turn neither into a retry nor into a success.
+  const { code } = result;
+  if (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code)) {
+    // account_mismatch is answered before the key lookup: it says nothing ran, unless a copy may have.
+    const mayHaveRun = code !== "account_mismatch" || call.sends.uncertain;
+    throw new ActionError(mayHaveRun ? MAY_HAVE_RUN : result.error, {
+      status: result.status,
+      code,
+      final: true,
+      ...(mayHaveRun && { mayHaveRun }),
+    });
   }
   // Transport failures (status 0) never reach decodeError, so retryNetwork
   // classification and cancellation semantics can't be rewritten by the hook.
@@ -264,16 +390,40 @@ async function executeRequest<T>(
           });
     }
   }
-  throw actionErrorFromApiErr(result);
+  throw actionErrorFromApiErr(result, write);
+}
+
+/** Appended to a failure that leaves a write's effect unknown. */
+const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
+
+/** httpwire's codes for a handler that may have committed, keyed or not. */
+const MAY_HAVE_RUN_CODES = new Set(["outcome_unknown", "internal_error", "timeout"]);
+
+/** Whether `err` leaves a write's effect unknown: sent with no answer read, a refused redirect, an
+ *  answer that is not this API's or does not parse, or one of {@link MAY_HAVE_RUN_CODES}. */
+function leavesUnknown(err: ApiErr): boolean {
+  const { status, code } = err;
+  return (
+    err.sent === true ||
+    (status === 0 && code === "redirect") ||
+    (code === "unexpected" && err.body === undefined) ||
+    (code === "decode" && status >= 200 && status < 300) ||
+    (code !== undefined && status > 0 && MAY_HAVE_RUN_CODES.has(code))
+  );
 }
 
 /**
  * Map a fetch {@link ApiErr} envelope onto an {@link ActionError}. A `status`
  * of 0 marks a transport failure (`code: network | timeout | cancelled |
- * invalid | redirect`); any other status is a real HTTP response.
+ * invalid | redirect`); any other status is a real HTTP response. On a write,
+ * a failure {@link leavesUnknown} is `mayHaveRun`.
  */
-function actionErrorFromApiErr(err: ApiErr): ActionError {
+function actionErrorFromApiErr(err: ApiErr, write: boolean): ActionError {
   const { status, error, code } = err;
+  if (write && leavesUnknown(err)) {
+    const opts = { status, mayHaveRun: true, ...(code !== undefined && { code }) };
+    return new ActionError(`${error}: ${MAY_HAVE_RUN}`, opts);
+  }
   if (status === 0) {
     if (code === "cancelled") {
       return new ActionError("Request cancelled", { code: "cancelled" });

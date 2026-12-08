@@ -1,6 +1,6 @@
 # Results and errors
 
-This page lists what every request returns, for a developer writing the code that branches on the result.
+This page lists what every request returns, for a developer writing the code that branches on the result. `clientRequest` has its own result type, listed in [The client transport](transport.md#results).
 
 ## The result type
 
@@ -16,27 +16,29 @@ This page lists what every request returns, for a developer writing the code tha
 | `code` | `ApiErr` | One of the library codes below, or a code the server sent |
 | `requestId` | `ApiErr` | The `request_id` or `requestId` field of a JSON error body |
 | `headers` | `ApiErr` | The response `Headers` whenever a response arrived. Absent when `status` is 0 |
-| `body` | `ApiErr` | The parsed JSON body of a failed response, of any shape. Absent on a non-JSON or empty body and when `status` is 0 |
+| `body` | `ApiErr` | The parsed JSON body of a failed response, of any shape. Absent on a non-JSON or empty body, on `unexpected` and when `status` is 0 |
+| `sent` | `ApiErr` | On `network`, `timeout` and `cancelled`: whether `fetch` was called, so a write may have run. `false` when your signal was already aborted or `timeoutMs` is 0. Absent on every other failure |
 
 ## Error codes
 
 | `code` | `status` | When |
 | --- | --- | --- |
-| `network` | 0 | `fetch` failed for a reason other than a timeout or your abort, or a 2xx body could not be read or went over `maxResponseBytes` |
+| `network` | 0 | `fetch` failed for a reason other than a timeout or your abort, or a body, error bodies included, could not be read or went over `maxResponseBytes` |
 | `timeout` | 0 | The request timeout fired before the response finished |
 | `cancelled` | 0 | Your `signal` was aborted, before or during the request |
 | `invalid` | 0 | The request could not be built, so nothing was sent |
 | `redirect` | 0 | The response was a redirect that `redirect: "error"` refused. Its target was not contacted, where the transport and any service worker honour the `"manual"` redirect mode. See [Redirects](requests.md#redirects) |
 | `decode` | the real 2xx status | The body was not JSON, or the decoder threw |
+| `unexpected` | the real status | On an instance with `wireVersion`, the answer did not come from that API, or answered a write under another version. It has no `body`. See [The wire version](requests.md#the-wire-version) |
 | any other value | the real non-2xx status | The server sent it in the error body |
 
-A request is `invalid` when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too. If your signal was already aborted, a build failure is reported as `cancelled` instead.
+A request is `invalid` when `expect` is not printable ASCII, or when the body cannot be JSON-encoded, such as a circular object, a `BigInt`, a function or a symbol. It is also `invalid` when `body` and `rawBody` are both set, when JavaScript code passes `as: "blob"` with a `decoder` or `ignoreBody`, when a header name or value is rejected, or when `prepareHeaders` throws. A `timeoutMs` below 0, above `Number.MAX_SAFE_INTEGER` or not finite, such as `NaN` or `Infinity`, is `invalid` too. If your signal was already aborted, a build failure is reported as `cancelled` instead.
 
 A `decode` error message starts with `response not JSON:` or `response shape mismatch:`. On a decoder mismatch, `body` holds the parsed value the decoder refused.
 
 ## Error responses
 
-For a non-2xx response, the library reads the body as JSON when it can. A string `error` field becomes `error`, a string `code` field becomes `code`, and a string `request_id` or `requestId` field becomes `requestId`. Without them, `error` is `HTTP <status>`. The response headers are always kept, so a rate limit's `Retry-After` is readable:
+For a non-2xx response, the library reads the body as JSON when it can. A string `error` field becomes `error`, a string `code` field becomes `code`, and a string `request_id` or `requestId` field becomes `requestId`. Without them, `error` is `HTTP <status>`. A body that cannot be read at all is not an empty body: the failure is `network` (or `timeout` or `cancelled`) with `sent: true`, as for a 2xx. The response headers are always kept, so a rate limit's `Retry-After` is readable:
 
 ```typescript
 const res = await api.apiGetRaw("/items");

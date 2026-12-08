@@ -76,7 +76,13 @@ describe("requestRaw — as: blob", () => {
     const fetchFn = stubFetch(new Response(streamOf(bytes(3), bytes(3)), { status: 200 }));
     const fx = createFetch({ fetchFn, maxResponseBytes: 5 });
     const r = await fx.requestRaw<Blob>("GET", "/x", { as: "blob" });
-    expect(r).toEqual({ ok: false, status: 0, code: "network", error: "response exceeds 5 bytes" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "network",
+      error: "response exceeds 5 bytes",
+      sent: true,
+    });
   });
 
   it("returns the cap's failure without waiting for a cancel that has not settled", async () => {
@@ -95,7 +101,13 @@ describe("requestRaw — as: blob", () => {
     });
     const fx = createFetch({ fetchFn: stubFetch(new Response(body)), maxResponseBytes: 1 });
     const r = await fx.requestRaw("GET", "/x", { as: "blob" });
-    expect(r).toEqual({ ok: false, status: 0, code: "network", error: "response exceeds 1 bytes" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "network",
+      error: "response exceeds 1 bytes",
+      sent: true,
+    });
     expect(cancelled).toBe(true);
     settle();
   });
@@ -116,7 +128,13 @@ describe("requestRaw — as: blob", () => {
     const fetchFn = (() => Promise.resolve(res)) as unknown as typeof fetch;
     const fx = createFetch({ fetchFn, maxResponseBytes: 1 });
     const r = await fx.requestRaw("GET", "/x", { as: "blob" });
-    expect(r).toEqual({ ok: false, status: 0, code: "network", error: "response exceeds 1 bytes" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "network",
+      error: "response exceeds 1 bytes",
+      sent: true,
+    });
   });
 
   it("cancels the over-cap stream, and keeps the cap's failure when that cancel rejects", async () => {
@@ -132,7 +150,13 @@ describe("requestRaw — as: blob", () => {
     });
     const fx = createFetch({ fetchFn: stubFetch(new Response(body)), maxResponseBytes: 1 });
     const r = await fx.requestRaw<Blob>("GET", "/x", { as: "blob" });
-    expect(r).toEqual({ ok: false, status: 0, code: "network", error: "response exceeds 1 bytes" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "network",
+      error: "response exceeds 1 bytes",
+      sent: true,
+    });
     expect(cancelled).toBe(true);
   });
 
@@ -142,7 +166,13 @@ describe("requestRaw — as: blob", () => {
     );
     const fx = createFetch({ fetchFn, maxResponseBytes: 5 });
     const r = await fx.requestRaw<Blob>("GET", "/x", { as: "blob" });
-    expect(r).toEqual({ ok: false, status: 0, code: "network", error: "response exceeds 5 bytes" });
+    expect(r).toEqual({
+      ok: false,
+      status: 0,
+      code: "network",
+      error: "response exceeds 5 bytes",
+      sent: true,
+    });
   });
 
   it("reads a HEAD 200 that advertises a length over the cap but carries no body", async () => {
