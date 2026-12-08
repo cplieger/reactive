@@ -13,7 +13,7 @@ import { keyedRow } from "./test-helpers/keyed-row.js";
 
 const WIRE = "0123456789abcdef";
 const WINDOW = 60_000;
-const SAVED_KEY = "0b5f2c1e-8d4a-4f3b-9c2d-1a2b3c4d5e6f";
+const SAVED = "0b5f2c1e-8d4a-4f3b-9c2d-1a2b3c4d5e6f";
 
 afterEach(() => {
   _resetClientForTest();
@@ -174,7 +174,7 @@ describe("keyedAction settles", () => {
 
   it("a pre-lookup refusal on a restored intent's first send here as mayHaveRun", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    const restored = keyedAction(WINDOW, { key: SAVED_KEY, firstSentAt: 1_000_000 });
+    const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 });
     await restored.send(() => Promise.resolve(http("cross_origin_refused", true, true)));
     expect(restored.outcome).toBe("mayHaveRun");
   });
@@ -203,7 +203,9 @@ describe("keyedAction sends", () => {
     await action.send((key) => (seen.push(key), Promise.resolve(LOST)));
     await action.send((key) => (seen.push(key), Promise.resolve(LOST)));
     expect(seen).toEqual([action.key, action.key]);
-    expect(action.key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(action.key).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
     expect(keyedAction(WINDOW).key).not.toBe(action.key);
   });
 
@@ -315,7 +317,7 @@ describe("keyedAction restored", () => {
 
   it("past the saved window as not sendable", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1_000_000 + WINDOW);
-    const restored = keyedAction(WINDOW, { key: SAVED_KEY, firstSentAt: 1_000_000 });
+    const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 });
     expect(restored.canSend()).toBe(false);
     const request = vi.fn(() => Promise.resolve(OK));
     await expect(restored.send(request)).resolves.toMatchObject({ failure: "invalid" });
@@ -324,11 +326,11 @@ describe("keyedAction restored", () => {
 
   it.each([
     ["a short key", { key: "abc", firstSentAt: 1 }],
-    ["a key with a quote", { key: `${SAVED_KEY}"`, firstSentAt: 1 }],
+    ["a key with a quote", { key: `${SAVED}"`, firstSentAt: 1 }],
     ["a key that is not a string", { key: 7, firstSentAt: 1 }],
-    ["a time that is not a number", { key: SAVED_KEY, firstSentAt: "1" }],
-    ["a time that is NaN", { key: SAVED_KEY, firstSentAt: Number.NaN }],
-    ["a time that is infinite", { key: SAVED_KEY, firstSentAt: Number.POSITIVE_INFINITY }],
+    ["a time that is not a number", { key: SAVED, firstSentAt: "1" }],
+    ["a time that is NaN", { key: SAVED, firstSentAt: Number.NaN }],
+    ["a time that is infinite", { key: SAVED, firstSentAt: Number.POSITIVE_INFINITY }],
   ])("refuses a saved state with %s", (_name, saved) => {
     expect(() => keyedAction(WINDOW, saved as never)).toThrow(TypeError);
   });

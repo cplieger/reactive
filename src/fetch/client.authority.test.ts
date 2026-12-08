@@ -36,7 +36,7 @@ const save: EndpointSpec = {
 
 /** A fetchFn answering a fresh JSON 200 carrying `wire` as its Wire-Version (none when undefined). */
 function answering(wire?: string): typeof fetch {
-  return () => {
+  return (_input: RequestInfo | URL, _init?: RequestInit) => {
     const headers = new Headers({ "Content-Type": "application/json" });
     if (wire !== undefined) {
       headers.set("Wire-Version", wire);
