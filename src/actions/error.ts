@@ -15,6 +15,7 @@ export class ActionError extends Error implements ActionErrorLike {
   readonly mayHaveRun?: boolean;
   readonly final?: boolean;
   readonly manualRetry?: boolean;
+  readonly replayUntil?: number;
 
   constructor(
     message: string,
@@ -25,6 +26,7 @@ export class ActionError extends Error implements ActionErrorLike {
       mayHaveRun?: boolean;
       final?: boolean;
       manualRetry?: boolean;
+      replayUntil?: number;
     },
   ) {
     super(message);
@@ -46,6 +48,9 @@ export class ActionError extends Error implements ActionErrorLike {
     }
     if (opts?.manualRetry === true) {
       this.manualRetry = true;
+    }
+    if (opts?.replayUntil !== undefined) {
+      this.replayUntil = opts.replayUntil;
     }
   }
 }
@@ -69,6 +74,7 @@ export function toActionError(e: unknown): ActionErrorLike {
       mayHaveRun?: boolean;
       final?: boolean;
       manualRetry?: boolean;
+      replayUntil?: number;
     } = {
       message: e.message,
     };
@@ -89,6 +95,9 @@ export function toActionError(e: unknown): ActionErrorLike {
     }
     if (e.manualRetry === true) {
       r.manualRetry = true;
+    }
+    if (e.replayUntil !== undefined) {
+      r.replayUntil = e.replayUntil;
     }
     return r;
   }

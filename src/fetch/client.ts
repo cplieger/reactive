@@ -250,7 +250,8 @@ function ownCopy(v: unknown): Fields<string> | undefined {
     : undefined;
 }
 
-function isStrings(v: unknown): v is readonly string[] {
+/** @internal Whether `v` is an array of strings. */
+export function isStrings(v: unknown): v is readonly string[] {
   return Array.isArray(v) && v.every((s) => typeof s === "string");
 }
 

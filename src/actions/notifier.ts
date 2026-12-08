@@ -1,6 +1,8 @@
 /** Retry button descriptor passed to error notifications. */
 export interface NotifierRetry {
   readonly onClick: () => void;
+  /** The `Date.now()` at which a click stops resending, so the button can be retired. */
+  readonly until?: number;
 }
 
 /** Consumer-provided notification adapter, wired via `configure()`. Both methods
