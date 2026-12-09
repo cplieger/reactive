@@ -1,6 +1,6 @@
 # The client transport
 
-This page covers `clientRequest`, `configureClient` and `keyedAction` from `@cplieger/reactive/fetch`, for a developer whose front end calls a Go API built on [httpwire](https://github.com/cplieger/go/tree/dev/httpwire). A typed client that [wiregen](https://github.com/cplieger/go/blob/dev/wiregen/docs/http-client.md) generates calls `clientRequest` for every operation, and you can also write a request's spec by hand. `createFetch` stays the way to call any other JSON API.
+This page covers `clientRequest`, `configureClient`, `accountChanged`, `onAccountChanged` and `keyedAction` from `@cplieger/reactive/fetch`, for a developer whose front end calls a Go API built on [httpwire](https://github.com/cplieger/go/tree/dev/httpwire). A typed client that [wiregen](https://github.com/cplieger/go/blob/dev/wiregen/docs/http-client.md) generates calls `clientRequest` for every operation, and you can also write a request's spec by hand. `createFetch` stays the way to call any other JSON API.
 
 This part of the library is new in 2.5.0-dev and follows a contract that is still settling. [What may still change](#what-may-still-change) lists the parts that can move before 2.5.0.
 
@@ -22,7 +22,7 @@ configureClient({
 | --- | --- | --- |
 | `onWireChanged` | _(unset)_ | Called as `onWireChanged(specWire, answerWire)` once for each spec version and each other well-formed `Wire-Version` an answer to it carries, the cue to reload the page |
 | `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES` |
-| `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it. A bare 401 without an error body never calls it |
+| `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it, after the transport has called [`accountChanged()`](#an-account-change). A bare 401 without an error body never calls it |
 | `fetchFn` | the global `fetch` | Another `fetch`, for tests. It returns the `Response` it got, or its `clone()`. A built `Response` loses the type that marks a stopped redirect |
 
 In tests, `resetActionFramework` from `@cplieger/reactive/actions/testing` undoes the call. Each setting is read once, as an own property of the object you pass. A malformed setting throws a `TypeError`. A throw from `onWireChanged` or `onAuthLost` is logged with `console.error`, and the result it came with stands.
@@ -208,6 +208,37 @@ function onAccountMismatch(from: View): Promise<void> {
 }
 ```
 
+## An account change
+
+A sign-in, a sign-out and a lost session each change who the page reads as. `accountChanged()` tells every tab of the origin, this one included, and returns the new account generation: 32 random lowercase hex digits, minted in the tab that calls it. Call it after a sign-in or sign-out succeeds, and after a single sign-on redirect once the server confirms that a different person is signed in, before any private read applies. The transport calls it itself for a session loss, before `onAuthLost`.
+
+In every tab, an account change:
+
+- aborts each read (`GET` or `HEAD`) that `clientRequest` has in flight, which answers `cancelled` with `sent: true`;
+- refuses every answer to a request begun before it, read or write, as `cancelled` with `sent: true`, whatever the server answered, so no result of the earlier account reaches the page;
+- calls each `onAccountChanged` listener with the generation.
+
+A write in flight is not aborted, because aborting cannot unsend it: it runs on the server as the account that sent it, and only its answer is refused. `keyedAction` counts that answer as `mayHaveRun`.
+
+```typescript
+import { accountChanged, onAccountChanged } from "@cplieger/reactive/fetch";
+
+const off = onAccountChanged((generation) => {
+  notes.clear();
+  feed.reset(generation);
+  void reloadNotes();
+});
+
+const res = await signIn(credentials);
+if (res.ok) accountChanged();
+```
+
+`onAccountChanged(listener)` returns the function that removes that subscription. The listener runs in the calling tab before `accountChanged()` returns, and in every other tab when the announcement arrives, through a `BroadcastChannel`. Each tab calls it at most once per generation, and a later change supersedes an earlier one: a generation a tab has already heard is ignored, and a listener that calls `accountChanged()` itself stops the earlier generation reaching the listeners after it. A throw from a listener is logged with `console.error`, and the other listeners still run. A listener that is not a function throws a `TypeError`. Without `BroadcastChannel`, only the calling tab hears a change.
+
+When two tabs change the account at the same moment, each can hear the other's generation last, so they can end on different generations. Both have aborted their reads and called their listeners for both changes, so neither keeps the earlier account's data.
+
+The generation is the transport's alone: requests through `createFetch` and the actions' `apiAction` layer are not aborted by it.
+
 ## What may still change
 
 The 2.5.0-dev releases follow httpwire's client contract while it settles. These parts can change before 2.5.0:
@@ -216,3 +247,4 @@ The 2.5.0-dev releases follow httpwire's client contract while it settles. These
 - the result arms and fields beyond `ok`, `http`, `unexpected`, `decode` and the no-answer arms: `refused`, `truncated`, `sent`, `noEffect`, `preLookup` and `retryAfterMs`
 - the codes that settle `mayHaveRun`, which follow httpwire's error codes
 - the shape of `keyedAction` and its outcomes
+- `accountChanged`, `onAccountChanged` and the generation's form

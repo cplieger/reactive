@@ -85,3 +85,9 @@ A keyed `apiAction` or `transportAction` write that may have run, and whose requ
 - `pollAction` stops on a `waiting` outcome.
 - A failed answer whose error body cannot be read, or runs over `maxResponseBytes`, keeps its status with no code, or `unexpected` with `wireVersion` set. It was status 0 `network`, so a write refused that way is no longer retried as a lost reply.
 - `ActionOutcome` gains the `waiting` arm, and `ActionWaiting` is exported. Edit: a `switch` over `outcome.status` that must be exhaustive handles `waiting`.
+
+## From @cplieger/reactive 2.5.0-dev.9
+
+The transport owns the account change, through the new `accountChanged()` and `onAccountChanged()` in `/fetch` ([An account change](transport.md#an-account-change)). One existing behaviour changes:
+
+1. **`onAuthLost`.** Before, each `clientRequest` answer whose code `authLostCodes` lists called `onAuthLost`, so several requests refused together called it several times. Now the first such answer calls `accountChanged()` and then `onAuthLost` once, and the answers to requests begun before that change are `cancelled` with `sent: true` and call neither. Edit: none for a hook that sends the person to sign in; a hook that counted its calls sees one per session loss.

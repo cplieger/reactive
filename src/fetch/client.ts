@@ -1,5 +1,6 @@
 import type { ErrorEnvelope } from "@cplieger/httpwire";
 
+import { accountChanged, generationSignal, _resetAccountForTest } from "./account.js";
 import { KEY } from "./key.js";
 import {
   callHook,
@@ -148,7 +149,7 @@ export interface ClientOpts {
 export interface ClientConfig {
   /** Called once per spec version and other well-formed `Wire-Version` an answer carries. */
   readonly onWireChanged?: (specWire: string, answerWire: string) => void;
-  /** Called with a refusal's code when `authLostCodes` lists it. */
+  /** Called with a refusal's code when `authLostCodes` lists it, after {@link accountChanged}. */
   readonly onAuthLost?: (code: string) => void;
   /** The codes that mean the session is gone (access's `AUTH_LOST_CODES`). */
   readonly authLostCodes?: readonly string[];
@@ -209,6 +210,7 @@ export function configureClient(config: ClientConfig): void {
 export function _resetClientForTest(): void {
   realm = unconfigured();
   configured = false;
+  _resetAccountForTest();
 }
 
 /** Header names a spec's `headers` may not carry: the transport sets or owns each. */
@@ -512,7 +514,9 @@ const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as co
 /**
  * Send one request a generated client built, and answer how it went; never throws. An `undefined`
  * spec, a generated builder's answer to arguments it cannot send, is `invalid` and sends nothing.
- * A spec that is or may be a {@link ConditionalSpec} answers {@link NotModified} too.
+ * A spec that is or may be a {@link ConditionalSpec} answers {@link NotModified} too. An
+ * {@link accountChanged} aborts a read in flight, and any answer begun before it is `cancelled`.
+ * A refusal whose code `authLostCodes` lists calls `accountChanged`, then `onAuthLost`.
  */
 export function clientRequest<T, E extends string, S extends number = number>(
   spec: EndpointSpec<S> | undefined,
@@ -530,6 +534,7 @@ export async function clientRequest<T, E extends string>(
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E> | NotModified> {
   const cfg = realm;
+  const generation = generationSignal();
   let p: Prepared | undefined;
   try {
     p = spec === undefined ? undefined : prepare(spec, opts);
@@ -546,7 +551,31 @@ export async function clientRequest<T, E extends string>(
   if (p.timeoutMs === 0) {
     return noAnswer("timeout", false);
   }
-  const { signal, winner } = requestSignal(p.signal, p.timeoutMs);
+  // A write is never aborted, which could not unsend it: only its answer is refused.
+  const { signal, winner } = requestSignal(p.signal, p.timeoutMs, p.write ? undefined : generation);
+  const result = await exchange<T, E>(cfg, p, decode, signal, winner);
+  if (generation.aborted) {
+    return noAnswer("cancelled", true);
+  }
+  if (
+    !result.ok &&
+    (result.failure === "http" || result.failure === "refused") &&
+    cfg.authLostCodes.has(result.code)
+  ) {
+    accountChanged();
+    callHook("onAuthLost", cfg.onAuthLost, result.code);
+  }
+  return result;
+}
+
+/** The answer to a request `fetch` was called for, read and decoded. */
+async function exchange<T, E extends string>(
+  cfg: Realm,
+  p: Prepared,
+  decode: (value: unknown, status: number) => T,
+  signal: AbortSignal,
+  winner: () => AbortSource | undefined,
+): Promise<ClientResult<T, E> | NotModified> {
   let res: unknown;
   try {
     res = await (cfg.fetchFn ?? fetch)(p.url, Object.assign(p.init, { signal }));
@@ -609,7 +638,7 @@ export async function clientRequest<T, E extends string>(
     } catch {
       return readFailed();
     }
-    return refusal(cfg, p, status, headers, bytes);
+    return refusal(p, status, headers, bytes);
   }
   const shape = p.answers.get(status);
   if (
@@ -694,12 +723,10 @@ async function wireMismatch<E extends string>(
 /**
  * httpwire's client contract, rules 7 and 8, in wiregen's "Transport module" section: a 4xx or
  * 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its code, `refused`
- * otherwise; any other body is `unexpected`. `onAuthLost` hears a code only when `authLostCodes`
- * lists it, a filter of this client that the contract does not state.
+ * otherwise; any other body is `unexpected`.
  * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.19/wiregen/docs/http-client.md#transport-module
  */
 function refusal<E extends string>(
-  cfg: Realm,
   p: Prepared,
   status: number,
   headers: Headers,
@@ -710,9 +737,6 @@ function refusal<E extends string>(
     return unexpected(status, headers);
   }
   const { code } = envelope;
-  if (cfg.authLostCodes.has(code)) {
-    callHook("onAuthLost", cfg.onAuthLost, code);
-  }
   const retry = retryAfter(headers, envelope.retry_after_ms);
   if (!p.codes.has(code)) {
     return { ok: false, failure: "refused", status, code, envelope, headers, ...retry };
