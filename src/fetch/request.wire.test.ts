@@ -239,7 +239,7 @@ describe("requestRaw and an answer not from this API", () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it("fails a write's 409 under another version with a cut body as an unread answer, reading it once", async () => {
+  it("fails a write's 409 under another version with a cut body as unexpected, reading it once", async () => {
     const { pending, cancel } = at409(
       new ReadableStream<Uint8Array>({
         start(c) {
@@ -248,7 +248,7 @@ describe("requestRaw and an answer not from this API", () => {
         },
       }),
     );
-    expect(await pending).toMatchObject({ ok: false, status: 0, code: "network", sent: true });
+    expect(await pending).toMatchObject(unexpected(409));
     expect(cancel).not.toHaveBeenCalled();
   });
 
@@ -554,6 +554,53 @@ describe("requestRaw's sent", () => {
     const fetchFn = (() => Promise.resolve(new Response(body, { status: 200 }))) as typeof fetch;
     const r = await createFetch({ fetchFn }).requestRaw("GET", "/api/x");
     expect(r).toMatchObject({ ok: false, status: 0, code: "network", sent: true });
+  });
+
+  it.each([
+    ["the plain layer", undefined, { status: 429, error: "HTTP 429" }],
+    ["an httpwire layer", "0123456789abcdef", { status: 429, code: "unexpected" }],
+  ] as const)(
+    "keeps the status of an error body that fails to read, on %s",
+    async (_l, wireVersion, want) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"error":'));
+          c.error(new TypeError("connection reset"));
+        },
+      });
+      const fetchFn = (() =>
+        Promise.resolve(
+          new Response(body, {
+            status: 429,
+            headers: { "Content-Type": "application/json", "Wire-Version": "0123456789abcdef" },
+          }),
+        )) as typeof fetch;
+      const r = await createFetch({
+        fetchFn,
+        ...(wireVersion !== undefined && { wireVersion }),
+      }).requestRaw("POST", "/api/x");
+      expect(r).toMatchObject({ ok: false, ...want, headers: expect.any(Headers) });
+      expect(r).not.toHaveProperty("sent");
+    },
+  );
+
+  it("is cancelled for an error body your abort cut off", async () => {
+    const caller = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('{"error":'));
+        caller.signal.addEventListener("abort", () => {
+          c.error(caller.signal.reason);
+        });
+      },
+    });
+    const fetchFn = (() => Promise.resolve(new Response(body, { status: 429 }))) as typeof fetch;
+    const pending = createFetch({ fetchFn }).requestRaw("POST", "/api/x", {
+      signal: caller.signal,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    caller.abort();
+    expect(await pending).toMatchObject({ ok: false, status: 0, code: "cancelled", sent: true });
   });
 
   it("is absent on every failure with an answer", async () => {

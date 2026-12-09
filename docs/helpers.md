@@ -17,7 +17,7 @@ There is no `maxWait`. Call `flush()` when a dispatch must fire.
 
 ## Polling in the background
 
-`pollAction(action, args, { interval })` dispatches the action repeatedly and returns a stop function. Poll only a repeatable operation: a poll whose failure [may have run](lifecycle.md#writes-that-may-have-run) a write stops the loop, so the write is never sent again.
+`pollAction(action, args, { interval })` dispatches the action repeatedly and returns a stop function. Poll only a repeatable operation: a poll whose failure [may have run](lifecycle.md#writes-that-may-have-run) a write stops the loop, so the write is never sent again. A poll that settles [waiting](lifecycle.md#a-write-waiting-on-an-earlier-one) stops it too.
 
 - `interval` is the gap between one poll settling and the next starting, so a slow server never queues polls.
 - Only one poll is in flight at a time. A tick that lands during a poll is dropped.

@@ -1,7 +1,7 @@
 import { KEY_ENDED_CODES } from "../fetch/action.js";
 import { isStrings } from "../fetch/client.js";
 
-import { createAction } from "./define.js";
+import { createAction, PAST_BOUND } from "./define.js";
 import { ActionError, toActionError } from "./error.js";
 import type { Action, ActionDefinition } from "./types.js";
 import {
@@ -117,6 +117,24 @@ function sendError(r: TransportSendResult, aborted: boolean): ActionError {
   });
 }
 
+/** Whether `v` holds a `SharedArrayBuffer`, which `structuredClone` shares rather than copies. */
+function holdsShared(v: unknown, seen = new Set<object>()): boolean {
+  if (typeof v !== "object" || v === null || seen.has(v)) {
+    return false;
+  }
+  seen.add(v);
+  const tag = Object.prototype.toString.call(v);
+  if (tag === "[object SharedArrayBuffer]") {
+    return true;
+  }
+  if (ArrayBuffer.isView(v)) {
+    return holdsShared(v.buffer, seen);
+  }
+  const items =
+    tag === "[object Map]" || tag === "[object Set]" ? [...(v as Iterable<unknown>)] : v;
+  return Object.values(items).some((x) => holdsShared(x, seen));
+}
+
 /** What a failed result proves: its own code decides, and an abort only changes the words. */
 function failureOf(
   r: TransportSendResult,
@@ -174,6 +192,7 @@ export function transportAction<TArgs, TOp = unknown>(
         args: TArgs,
         signal: AbortSignal,
         key: string | undefined,
+        replayBound: number | undefined,
       ): Promise<Failed | undefined> => {
         // Nothing is sent before the adapter is called.
         const unsent = (e: unknown): Failed => ({
@@ -196,9 +215,10 @@ export function transportAction<TArgs, TOp = unknown>(
           }
           const cmd = key === undefined ? raw : { ...raw, [IDEMPOTENCY_COMMAND_FIELD]: key };
           // A copy, so a change to the args' nested objects reaches no later send; a command that
-          // cannot be copied cannot be replayed.
+          // cannot be copied, or whose copy shares memory with the args, cannot be replayed.
           try {
-            pinned = { cmd: structuredClone(cmd), replayable: true };
+            const copy = structuredClone(cmd);
+            pinned = { cmd: copy, replayable: !holdsShared(copy) };
           } catch {
             pinned = { cmd, replayable: false };
           }
@@ -207,21 +227,35 @@ export function transportAction<TArgs, TOp = unknown>(
         if (windowEnded(sends, key !== undefined, windowMs as number | undefined)) {
           return windowEndedFailure();
         }
-        sends.firstAt ??= Date.now();
-        sends.firstMono ??= performance.now();
         // Each send gets its own copy, so an adapter that changes the command changes no later send.
         const cmd = pinned.replayable ? structuredClone(pinned.cmd) : pinned.cmd;
+        // Read after the copy, which a large command makes slow, as the last step before the send.
+        if (replayBound !== undefined && performance.now() >= replayBound) {
+          throw PAST_BOUND;
+        }
+        const first = sends.firstAt === undefined;
+        sends.firstAt ??= Date.now();
+        sends.firstMono ??= performance.now();
         try {
           const r = await send(cmd, { signal });
-          return r.ok ? undefined : failureOf(r, signal.aborted, lists, httpwire, !sends.uncertain);
+          if (r.ok) {
+            return undefined;
+          }
+          const failed = failureOf(r, signal.aborted, lists, httpwire, !sends.uncertain);
+          // No copy has left yet, so the window starts at the send that does.
+          if (first && r.sent === false && failed.outcome === "notRun") {
+            delete sends.firstAt;
+            delete sends.firstMono;
+          }
+          return failed;
         } catch (e) {
           // The adapter was called, so a throw or a malformed result leaves the effect unknown.
           return { error: toActionError(e), outcome: "mayHaveRun" };
         }
       };
-      return async (args, signal, ctx) => {
+      return async (args, signal, ctx, replayBound) => {
         const key = ctx?.idempotencyKey;
-        const failed = await attempt(args, signal, key);
+        const failed = await attempt(args, signal, key, replayBound);
         if (failed === undefined) {
           return undefined;
         }

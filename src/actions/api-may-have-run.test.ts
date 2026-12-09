@@ -93,7 +93,7 @@ describe("apiAction, a write whose reply is lost", () => {
     expect(retryOf(0)).toBeUndefined();
   });
 
-  it("unkeyed, is sent once when its error body is cut off, which is not a malformed body", async () => {
+  it("unkeyed, is sent once when its error body is cut off", async () => {
     const cut = new ReadableStream<Uint8Array>({
       start(c) {
         c.enqueue(new TextEncoder().encode('{"code":'));
@@ -105,7 +105,7 @@ describe("apiAction, a write whose reply is lost", () => {
     const outcome = await write({ idempotencyKey: undefined }).dispatch("n1").outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { code: "network", mayHaveRun: true },
+      error: { status: 503, mayHaveRun: true },
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });

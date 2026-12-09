@@ -285,23 +285,90 @@ describe("transportAction, a command that may have been delivered", () => {
     expect(command).toHaveBeenCalledTimes(1);
   });
 
-  it("replays a keyed lost reply inside its window with a copy of the same command", async () => {
+  it("replays a keyed lost reply inside its window with the command of the dispatch", async () => {
+    const arg = { doc: { text: "t" } };
     const sent: unknown[] = [];
+    const later = vi.fn(() => Promise.resolve({ ok: true, status: 200 }));
     mockSend.mockImplementation((cmd: unknown) => {
       sent.push(structuredClone(cmd));
-      return Promise.resolve(
-        sent.length === 1 ? { ok: false, status: 0, code: "network" } : { ok: true, status: 200 },
-      );
+      if (sent.length > 1) {
+        return Promise.resolve({ ok: true, status: 200 });
+      }
+      arg.doc.text = "changed";
+      configureTransport(later);
+      return Promise.resolve({ ok: false, status: 0, code: "network" });
     });
-    const action = keyed({ replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } }, (a) => ({
-      type: "save",
-      doc: a.doc,
-    }));
-    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    const command = vi.fn((a: Doc) => ({ type: "save", doc: a.doc }));
+    const action = keyed({ replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } }, command);
+    const outcome = await action.dispatch(arg).outcome;
     expect(outcome).toMatchObject({ status: "success", attempts: 2 });
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(later).not.toHaveBeenCalled();
     expect(sent[0]).toMatchObject({ doc: { text: "t" }, idempotency_key: expect.any(String) });
     expect(sent[1]).toEqual(sent[0]);
     expect(notifyError).not.toHaveBeenCalled();
+  });
+
+  it("sends no replay when half the window passes as the command is copied", async () => {
+    const clone = globalThis.structuredClone;
+    let copies = 0;
+    const now = performance.now.bind(performance);
+    vi.spyOn(globalThis, "structuredClone").mockImplementation(((
+      v: unknown,
+      o?: StructuredSerializeOptions,
+    ) => {
+      copies += 1;
+      // The pinned copy, then one per send: the third is the replay's.
+      if (copies === 3) {
+        vi.spyOn(performance, "now").mockImplementation(() => now() + WINDOW / 2);
+      }
+      return clone(v, o);
+    }) as typeof structuredClone);
+    mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
+    try {
+      const action = keyed(
+        { replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } },
+        (a) => ({
+          type: "save",
+          doc: a.doc,
+        }),
+      );
+      const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({ status: "error", attempts: 1, error: { mayHaveRun: true } });
+      expect(retryOf(0)).toBeDefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("starts the window at the first copy that left, after a send the adapter reports unsent", async () => {
+    const wall = Date.now();
+    const mono = performance.now();
+    let skew = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => wall + skew);
+    vi.spyOn(performance, "now").mockImplementation(() => mono + skew);
+    mockSend
+      .mockImplementationOnce(() => {
+        skew = 2 * WINDOW;
+        return Promise.resolve({ ok: false, status: 0, code: "network", sent: false });
+      })
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    try {
+      const action = keyed(
+        { replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } },
+        (a) => ({
+          type: "save",
+          doc: a.doc,
+        }),
+      );
+      const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+      expect(outcome).toMatchObject({ status: "success", attempts: 3 });
+      expect(mockSend).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("replays a keyed lost reply to an httpwire server, one the definition gives lists", async () => {

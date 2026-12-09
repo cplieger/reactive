@@ -107,21 +107,3 @@ export function copyForm(f: FormData): FormData {
   }
   return out;
 }
-
-/** `b` as it is now, so a later change to the caller's object reaches no send. A `Blob` and a
- *  string cannot change; a view keeps exactly its bytes. */
-export function copyBody(b: XMLHttpRequestBodyInit): XMLHttpRequestBodyInit {
-  if (b instanceof ArrayBuffer) {
-    return b.slice(0);
-  }
-  if (ArrayBuffer.isView(b)) {
-    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice();
-  }
-  if (b instanceof URLSearchParams) {
-    return new URLSearchParams(b);
-  }
-  if (b instanceof FormData) {
-    return copyForm(b);
-  }
-  return b;
-}

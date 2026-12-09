@@ -405,6 +405,29 @@ async function parseErrorResponse(
   return redirected ? { ...err, redirected: true } : err;
 }
 
+/** {@link parseErrorResponse}, where a body that fails to read keeps the answer's status: the
+ *  server refused before the body was lost. Only the caller's abort makes it a cancel. */
+async function readErrorResponse(
+  res: Response,
+  max: number | undefined,
+  wire: boolean,
+  winner: () => AbortSource | undefined,
+): Promise<ApiErr> {
+  try {
+    return await parseErrorResponse(res, max, wire);
+  } catch {
+    if (winner() === "caller") {
+      return cancelledErr(true);
+    }
+    const status = statusOf(res);
+    if (wire) {
+      return unexpectedErr(status, res.headers, res.redirected);
+    }
+    const err = makeErr(status, `HTTP ${status}`, undefined, undefined, res.headers);
+    return res.redirected ? { ...err, redirected: true } : err;
+  }
+}
+
 /** An answer not from this API, or not one its client contract reads. */
 function unexpectedErr(status: number, headers: Headers, redirected = false): ApiErr {
   const err = makeErr(status, "answer not from this API", "unexpected", undefined, headers);
@@ -590,19 +613,21 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
           WIRE_VERSION.test(res.headers.get("Wire-Version") ?? "")
         ) {
           // Read once; the body is consumed either way, so it is never cancelled after.
-          let err: ApiErr;
-          try {
-            err = await parseErrorResponse(res, cfg.maxResponseBytes, true);
-          } catch (e) {
-            return classifyThrown(e, winner(), true);
-          }
-          return err.code === "wire_mismatch" ? err : unexpectedErr(statusOf(res), res.headers);
+          const err = await readErrorResponse(res, cfg.maxResponseBytes, true, winner);
+          return err.code === "wire_mismatch" || err.status === 0
+            ? err
+            : unexpectedErr(statusOf(res), res.headers);
         }
         releaseQuietly(() => res.body?.cancel());
         return unexpectedErr(statusOf(res), res.headers);
       }
       if (!res.ok) {
-        const err = await parseErrorResponse(res, cfg.maxResponseBytes, wireVersion !== undefined);
+        const err = await readErrorResponse(
+          res,
+          cfg.maxResponseBytes,
+          wireVersion !== undefined,
+          winner,
+        );
         if (err.code !== undefined && authLostCodes.has(err.code)) {
           callHook("onAuthLost", onAuthLost, err.code);
         }

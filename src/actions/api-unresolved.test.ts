@@ -109,11 +109,13 @@ describe("apiAction, a press answered action_unresolved", () => {
       const rollback = vi.fn();
       const onError = vi.fn();
       const onSettled = vi.fn();
+      const decodeError = vi.fn(() => ({ kind: "success", value: "decoded" }) as const);
       const handle = press(noEffect, {
         optimistic: () => "op",
         rollback,
         onError,
         onSettled,
+        decodeError,
       }).dispatch("g1");
       const outcome = await handle.outcome;
       expect(outcome).toMatchObject({
@@ -124,6 +126,7 @@ describe("apiAction, a press answered action_unresolved", () => {
       });
       expect(Object.hasOwn(outcome, "retryAfterMs")).toBe(ms !== undefined);
       expect(await handle).toBeNull();
+      expect(decodeError).not.toHaveBeenCalled();
       expect(fetchFn).toHaveBeenCalledTimes(1);
       expect(rollback).toHaveBeenCalledTimes(1);
       expect(notifyError).not.toHaveBeenCalled();
@@ -182,7 +185,7 @@ describe("apiAction, a press answered action_unresolved", () => {
         () =>
           new Promise<Response>((r) => {
             release = () => {
-              void answer(unresolved()).then(r);
+              void answer(unresolved(), 409, { "Retry-After": "30" }).then(r);
             };
           }),
       )
@@ -200,6 +203,7 @@ describe("apiAction, a press answered action_unresolved", () => {
       status: "waiting",
       code: "action_unresolved",
       detail: { action_id: "grab-7", since: SINCE },
+      retryAfterMs: 30_000,
     };
     expect(await leader.outcome).toMatchObject(want);
     expect(await joiner.outcome).toMatchObject(want);

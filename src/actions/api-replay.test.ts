@@ -44,17 +44,50 @@ const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
 const messageOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
-/** Every send's URL, key and body bytes, which a replay repeats exactly. */
-const sendsOf = (fetchFn: ReturnType<typeof vi.fn<typeof fetch>>) =>
+/** One send as it left: its URL, every header and its body's bytes, read when it was sent. */
+interface Sent {
+  readonly url: string;
+  readonly headers: readonly (readonly [string, string])[];
+  readonly bytes: readonly number[];
+}
+const bytesOf = (body: BodyInit | null | undefined): number[] =>
+  typeof body === "string"
+    ? [...new TextEncoder().encode(body)]
+    : ArrayBuffer.isView(body)
+      ? [...new Uint8Array(body.buffer, body.byteOffset, body.byteLength)]
+      : body instanceof ArrayBuffer
+        ? [...new Uint8Array(body)]
+        : [];
+/** `fetchFn` recording each send in `sent` as it is made, before the reply is decided. */
+const recording = (
+  sent: Sent[],
+  reply: (call: number, init: RequestInit | undefined) => Promise<Response>,
+) =>
+  vi.fn<typeof fetch>((url, init) => {
+    sent.push({
+      url: String(url),
+      headers: [...new Headers(init?.headers)],
+      bytes: bytesOf(init?.body),
+    });
+    return reply(sent.length, init);
+  });
+/** Each send's snapshot, for a `fetchFn` made by {@link recording} or a plain mock. */
+const sendsOf = (fetchFn: ReturnType<typeof vi.fn<typeof fetch>>, sent?: readonly Sent[]) =>
+  sent ??
   fetchFn.mock.calls.map(([url, init]) => ({
     url: String(url),
-    key: new Headers(init?.headers).get(IDEMPOTENCY_HEADER),
-    body: init?.body,
+    headers: [...new Headers(init?.headers)],
+    bytes: bytesOf(init?.body),
   }));
-const expectOneRequest = (fetchFn: ReturnType<typeof vi.fn<typeof fetch>>) => {
-  const [first, ...rest] = sendsOf(fetchFn);
-  expect(first?.key).toMatch(/^"[0-9a-f-]{36}"$/);
-  expect(first?.body).toBeDefined();
+const expectOneRequest = (
+  fetchFn: ReturnType<typeof vi.fn<typeof fetch>>,
+  sent?: readonly Sent[],
+) => {
+  const [first, ...rest] = sendsOf(fetchFn, sent);
+  expect(new Headers(first?.headers as [string, string][]).get(IDEMPOTENCY_HEADER)).toMatch(
+    /^"[0-9a-f-]{36}"$/,
+  );
+  expect(first?.bytes.length).toBeGreaterThan(0);
   for (const s of rest) {
     expect(s).toEqual(first);
   }
@@ -127,11 +160,11 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
   });
 
   it.each([
-    ["a backoff", "always", false],
-    ["the offline wait", "online", true],
+    ["a backoff", "always", false, 5000],
+    ["the offline wait", "online", true, 0],
   ] as const)(
     "past half its window during %s, sends nothing more and offers Retry while the window lasts",
-    async (_wait, networkMode, offline) => {
+    async (_wait, networkMode, offline, delay) => {
       const windowMs = 1000;
       const fetchFn = vi.fn<typeof fetch>(() => {
         Object.defineProperty(navigator, "onLine", { value: !offline, configurable: true });
@@ -143,7 +176,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
       const outcome = await save({
         onError,
         networkMode,
-        retry: { count: 2, delay: 5000 },
+        retry: { count: 2, delay },
         request: (id: string) => ({
           method: "POST",
           path: `/api/notes/${id}`,
@@ -472,30 +505,44 @@ describe("apiAction, a keyed write that declares replay, refused by its server",
     LAYERS.flatMap(([layer, wireVersion]) =>
       (
         [
-          ["a coded 429", () => wired(envelope("rate_limited"), 429)],
-          ["a codeless 400", () => Promise.resolve(new Response("bad", { status: 400 }))],
-          ["a post-lookup refusal", () => wired(envelope("stale_version"), 409)],
+          ["a coded 429", () => wired(envelope("rate_limited"), 429), true, 0],
+          ["a codeless 400", () => Promise.resolve(new Response("bad", { status: 400 })), true, 0],
+          ["a pre-lookup refusal", () => wired(envelope("not_ready"), 409), true, 0],
+          ["a post-lookup refusal", () => wired(envelope("stale_version"), 409), false, 1],
         ] as const
-      ).map(([answer, reply]) => [layer, answer, wireVersion, reply] as const),
+      ).map(
+        ([answer, reply, mayHaveRun, rollbacks]) =>
+          [layer, answer, wireVersion, reply, mayHaveRun, rollbacks] as const,
+      ),
     ),
   )(
     "on %s, sends nothing more after %s on a replay",
-    async (_layer, _answer, wireVersion, reply) => {
+    async (_layer, _answer, wireVersion, reply, mayHaveRun, rollbacks) => {
+      const wall = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(wall);
       const fetchFn = vi.fn<typeof fetch>().mockImplementationOnce(lost).mockImplementation(reply);
       configureApi({ fetchFn, ...(wireVersion !== undefined && { wireVersion }) });
+      const rollback = vi.fn();
       const outcome = await save({
         retryable: () => true,
+        optimistic: () => "op",
+        rollback,
         request: (id: string) => ({
           method: "POST",
           path: `/api/notes/${id}`,
           body: { text: "t" },
           replay: { windowMs: WINDOW },
-          noEffect: ["stale_version"],
+          noEffect: ["stale_version", "not_ready"],
+          preLookup: ["not_ready"],
         }),
       }).dispatch("n1").outcome;
       expect(fetchFn).toHaveBeenCalledTimes(2);
       expectOneRequest(fetchFn);
       expect(outcome).toMatchObject({ status: "error", attempts: 2 });
+      const error = outcome.status === "error" ? outcome.error : undefined;
+      expect(error?.mayHaveRun === true).toBe(mayHaveRun);
+      expect(error?.replayUntil).toBe(mayHaveRun ? wall + WINDOW : undefined);
+      expect(rollback).toHaveBeenCalledTimes(rollbacks);
       expect(retryOf(0)).toBeDefined();
     },
   );
@@ -515,5 +562,276 @@ describe("apiAction, a keyed write that declares replay, refused by its server",
     expect(outcome).toEqual({ status: "success", value: { id: 1 }, attempts: 3 });
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expectOneRequest(fetchFn);
+  });
+});
+
+/** A response whose body fails partway, as a dropped connection leaves it. */
+const cutOff = (status: number, headers: Record<string, string>) =>
+  Promise.resolve(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"error":'));
+          c.error(new TypeError("connection reset"));
+        },
+      }),
+      { status, headers },
+    ),
+  );
+const WIRED_JSON = { "Content-Type": "application/json", "Wire-Version": WIRE };
+
+describe("apiAction, a refusal whose body is cut off", () => {
+  it.each(LAYERS)(
+    "on %s, is the refusal it was after a lost reply",
+    async (_layer, wireVersion) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(lost)
+        .mockImplementation(() => cutOff(429, WIRED_JSON));
+      configureApi({ fetchFn, ...(wireVersion !== undefined && { wireVersion }) });
+      const outcome = await save({ retryable: () => true, retry: { count: 3, delay: 1 } }).dispatch(
+        "n1",
+      ).outcome;
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(outcome).toMatchObject({ status: "error", error: { status: 429, mayHaveRun: true } });
+      expect(retryOf(0)).toBeDefined();
+    },
+  );
+
+  it.each(LAYERS)("on %s, is not resent on a first send", async (_layer, wireVersion) => {
+    const fetchFn = vi.fn<typeof fetch>(() => cutOff(429, WIRED_JSON));
+    configureApi({ fetchFn, ...(wireVersion !== undefined && { wireVersion }) });
+    const outcome = await save({ retryable: () => true, retry: { count: 3, delay: 1 } }).dispatch(
+      "n1",
+    ).outcome;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({ status: "error", error: { status: 429 } });
+  });
+});
+
+describe("apiAction, the request a replay repeats", () => {
+  it("is the one built at dispatch, whatever changes after the first send", async () => {
+    const draft = { text: "t" };
+    const source = { token: "a" };
+    const sent: Sent[] = [];
+    const other = vi.fn<typeof fetch>(() => json({ id: 2 }));
+    const fetchFn = recording(sent, (call) => {
+      if (call > 1) {
+        return json({ id: 1 });
+      }
+      draft.text = "changed";
+      source.token = "b";
+      configureApi({ fetchFn: other });
+      return lost();
+    });
+    const prepareHeaders = vi.fn((h: Headers) => {
+      h.set("X-Token", source.token);
+      return h;
+    });
+    configureApi({ fetchFn, prepareHeaders });
+    const request = vi.fn((id: string) => ({
+      method: "POST",
+      path: `/api/notes/${id}`,
+      body: draft,
+      replay: { windowMs: WINDOW },
+    }));
+    const outcome = await save({ request }).dispatch("n1").outcome;
+    expect(outcome).toEqual({ status: "success", value: { id: 1 }, attempts: 2 });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(prepareHeaders).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(2);
+    expectOneRequest(fetchFn, sent);
+    expect(new Headers(sent[1]?.headers as [string, string][]).get("X-Token")).toBe("a");
+    expect(new TextDecoder().decode(new Uint8Array(sent[1]?.bytes ?? []))).toBe('{"text":"t"}');
+  });
+
+  it("hands each send fresh bytes, so a fetchFn that edits them changes no later send", async () => {
+    const sent: Sent[] = [];
+    const fetchFn = recording(sent, (call, init) => {
+      if (call > 1) {
+        return json({ id: 1 });
+      }
+      (init?.body as Uint8Array).fill(0);
+      return lost();
+    });
+    configureApi({ fetchFn });
+    const outcome = await save({
+      request: (id: string) => ({
+        method: "POST",
+        path: `/api/notes/${id}`,
+        rawBody: new Uint8Array([1, 2, 3]),
+        replay: { windowMs: WINDOW },
+      }),
+    }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({ status: "success", attempts: 2 });
+    expect(sent[1]?.bytes).toEqual([1, 2, 3]);
+    expectOneRequest(fetchFn, sent);
+  });
+
+  describe("with a body from another frame", () => {
+    let frame: HTMLIFrameElement;
+    beforeEach(() => {
+      frame = document.createElement("iframe");
+      document.body.append(frame);
+    });
+    afterEach(() => {
+      frame.remove();
+    });
+    const realm = () => frame.contentWindow as unknown as typeof globalThis;
+
+    it("sends a form's bytes and boundary of the dispatch on every send", async () => {
+      const form = new (realm().FormData)();
+      form.append("a", "1");
+      const sent: Sent[] = [];
+      const fetchFn = recording(sent, (call) => (call > 1 ? json({ id: 1 }) : lost()));
+      configureApi({ fetchFn });
+      const outcome = await save({
+        request: (id: string) => ({
+          method: "POST",
+          path: `/api/notes/${id}`,
+          rawBody: form,
+          replay: { windowMs: WINDOW },
+        }),
+      }).dispatch("n1").outcome;
+      expect(outcome).toMatchObject({ status: "success", attempts: 2 });
+      expect(new Headers(sent[0]?.headers as [string, string][]).get("Content-Type")).toMatch(
+        /^multipart\/form-data; boundary=/,
+      );
+      expect(new TextDecoder().decode(new Uint8Array(sent[0]?.bytes ?? []))).toContain('name="a"');
+      expectOneRequest(fetchFn, sent);
+    });
+
+    it("refuses a stream before sending it", async () => {
+      const fetchFn = vi.fn<typeof fetch>(() => json({ id: 1 }));
+      configureApi({ fetchFn });
+      const outcome = await save({
+        request: (id: string) => ({
+          method: "POST",
+          path: `/api/notes/${id}`,
+          rawBody: new (realm().ReadableStream)(),
+          replay: { windowMs: WINDOW },
+        }),
+      }).dispatch("n1").outcome;
+      expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+      expect(fetchFn).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("apiAction, a replay at the edge of its bound", () => {
+  it("answered lost exactly at half the window, with a retry left, sends nothing more and keeps its deadline", async () => {
+    const wall = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(wall);
+    const start = performance.now();
+    let mono = start;
+    vi.spyOn(performance, "now").mockImplementation(() => mono);
+    let fail!: () => void;
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            fail = () => {
+              reject(new TypeError("connection reset"));
+            };
+          }),
+      )
+      .mockImplementation(lost);
+    configureApi({ fetchFn });
+    const handle = save().dispatch("n1");
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+    mono = start + WINDOW / 2;
+    fail();
+    const outcome = await handle.outcome;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({
+      status: "error",
+      attempts: 1,
+      error: { mayHaveRun: true, replayUntil: wall + WINDOW },
+    });
+    expect(outcome.status === "error" && outcome.error.final).not.toBe(true);
+    expect(retryOf(0)?.until).toBe(wall + WINDOW);
+  });
+
+  it.each(LAYERS)(
+    "on %s, sends no replay when half the window passes as the request is readied, and Retry still sends",
+    async (_layer, wireVersion) => {
+      const now = performance.now.bind(performance);
+      const wall = Date.now.bind(Date);
+      let armed = false;
+      // The send-time check reads the wall clock first, so the monotonic clock moves there.
+      vi.spyOn(Date, "now").mockImplementation(() => {
+        if (armed) {
+          armed = false;
+          vi.spyOn(performance, "now").mockImplementation(() => now() + WINDOW / 2);
+        }
+        return wall();
+      });
+      const fetchFn = vi.fn<typeof fetch>(lost);
+      configureApi({ fetchFn, ...(wireVersion !== undefined && { wireVersion }) });
+      const outcome = await save({
+        retry: {
+          count: 2,
+          delay: () => {
+            armed = true;
+            return 1;
+          },
+        },
+      }).dispatch("n1").outcome;
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({ status: "error", attempts: 1, error: { mayHaveRun: true } });
+      retryOf(0)?.onClick();
+      await vi.waitFor(() => {
+        expect(notifyError).toHaveBeenCalledTimes(2);
+      });
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expectOneRequest(fetchFn);
+    },
+  );
+
+  it("keeps its uncertainty when the replay's timer cannot be set", async () => {
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: TimerHandler,
+      ms?: number,
+      ...rest: unknown[]
+    ) => {
+      if ((ms ?? 0) > 1000) {
+        throw new RangeError("timer refused");
+      }
+      return real(fn, ms, ...rest);
+    }) as typeof setTimeout);
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    const rollback = vi.fn();
+    const outcome = await save({ optimistic: () => "op", rollback }).dispatch("n1").outcome;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "network", mayHaveRun: true },
+    });
+    expect(rollback).not.toHaveBeenCalled();
+    expect(retryOf(0)).toBeDefined();
+  });
+
+  it("joined through dedupe and detached during a replay's wait, is cancelled as may have run", async () => {
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    const action = save({ dedupe: true, retry: { count: 2, delay: 1000 } });
+    const leader = action.dispatch("n1");
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+    await tick();
+    const view = new AbortController();
+    const joiner = action.dispatch("n1", { signal: view.signal });
+    view.abort();
+    expect(await joiner.outcome).toEqual({ status: "cancelled", mayHaveRun: true });
+    leader.abort();
+    expect(await leader.outcome).toEqual({ status: "cancelled", mayHaveRun: true });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });

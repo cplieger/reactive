@@ -5,7 +5,7 @@ import { notifyError, notifySuccess } from "./notifier.js";
 import type { NotifierRetry } from "./notifier.js";
 import { ActionError, toActionError } from "./error.js";
 import { record } from "./registry.js";
-import { sleep, waitForOnline, attachAttempts, readAttempts } from "./retry.js";
+import { sleep, waitForOnline, attachAttempts, readAttempts, untilMono } from "./retry.js";
 import { _registerAction } from "./cleanup.js";
 import {
   copyForm,
@@ -78,12 +78,13 @@ function makeHandle<T>(
 /** How the leader dispatch ended, written by `runOnce` and read by every
  *  dispatch that joined its in-flight promise. `error`, `waiting` and
  *  `succeeded` are exhaustive: a leader that resolves `null` with none set was
- *  cancelled, after its write may have run when `mayHaveRun` is set. */
+ *  cancelled. `mayHaveRun` is the write's uncertainty so far, set by each failed
+ *  attempt, so a joiner that detaches during a replay's wait keeps it too. */
 interface DedupeOutcome {
   error?: ActionErrorLike;
   waiting?: ActionWaiting;
   succeeded?: boolean;
-  mayHaveRun?: true;
+  mayHaveRun?: boolean;
 }
 /** A slot reaches `activeDedupes` only once its leader's promise exists, which
  *  is what lets a joiner read `promise` without a presence check. */
@@ -109,8 +110,15 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
   return createAction(def, () => attempt);
 }
 
-/** One attempt of a dispatch, as `ActionDefinition.run`. */
-type Attempt<TArgs, TResult, TOp> = ActionDefinition<TArgs, TResult, TOp>["run"];
+/** One attempt of a dispatch, as `ActionDefinition.run`. A builder's attempt also gets
+ *  `replayBound` on an automatic replay, and throws {@link PAST_BOUND} rather than send at or
+ *  past it on `performance.now()`. */
+type Attempt<TArgs, TResult, TOp> = (
+  ...a: [...Parameters<ActionDefinition<TArgs, TResult, TOp>["run"]>, replayBound?: number]
+) => ReturnType<ActionDefinition<TArgs, TResult, TOp>["run"]>;
+
+/** Thrown by a builder's attempt that reached its replay bound before sending. */
+export const PAST_BOUND = new Error("replay bound reached before the send");
 
 /** What a dispatch's notification Retry resends: its key, if any, and its attempt, which keeps
  *  the API layer and the request it prepared; `until` is when a resend stops being a replay, and
@@ -278,7 +286,11 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     };
     function detach(): void {
       if (finish()) {
-        resolveOutcome({ status: "cancelled" });
+        resolveOutcome(
+          entry.mayHaveRun === true
+            ? { status: "cancelled", mayHaveRun: true }
+            : { status: "cancelled" },
+        );
         fireSettledHooks();
         resolveHandle(null);
       }
@@ -684,7 +696,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     );
 
     try {
-      const { result, attempts } = await runWithRetry(run, args, runSignal, ctx);
+      const { result, attempts } = await runWithRetry(run, args, runSignal, ctx, dedupeEntry);
       recordState(
         {
           id,
@@ -787,6 +799,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     args: TArgs,
     signal: AbortSignal,
     ctx: ActionContext,
+    slot: DedupeOutcome | null,
   ): Promise<{ result: TResult; attempts: number }> {
     const cfg = def.retry;
     const maxAttempts = (cfg?.count ?? 0) + 1;
@@ -794,6 +807,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const factor = cfg?.factor ?? 2;
     const networkMode = def.networkMode ?? "online";
     let attempt = 0;
+    let replayBound: number | undefined;
     // The last attempt's error once it may have run: a cancel, timeout or replay bound during the
     // wait throws it, so that stop never reads as a write that ran nothing.
     let carried: ActionError | undefined;
@@ -809,9 +823,13 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       }
       try {
         attempt++;
-        const result = await run(args, signal, ctx);
+        const result = await run(args, signal, ctx, replayBound);
         return { result, attempts: attempt };
       } catch (e) {
+        if (e === PAST_BOUND) {
+          attempt--;
+          stop();
+        }
         if (signal.aborted) {
           attachAttempts(e, attempt);
           throw e;
@@ -829,16 +847,24 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           throw e;
         }
         carried = err.mayHaveRun === true ? new ActionError(err.message, { ...err }) : undefined;
+        if (slot !== null) {
+          slot.mayHaveRun = carried !== undefined;
+        }
+        replayBound = bound;
         // A replay's wait ends at its bound rather than running its full backoff.
-        const waitSignal =
-          bound === undefined
-            ? signal
-            : withTimeout(signal, Math.max(0, bound - performance.now()));
+        let wait: ReturnType<typeof untilMono> | undefined;
+        try {
+          wait = bound === undefined ? undefined : untilMono(signal, bound);
+        } catch {
+          stop();
+        }
+        const waitSignal = wait?.signal ?? signal;
 
         if (networkMode === "online") {
           try {
             await waitForOnline(waitSignal);
           } catch {
+            wait?.dispose();
             stop();
           }
         }
@@ -860,10 +886,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           await sleep(delayMs, waitSignal);
         } catch {
           stop();
-        }
-        // Nothing orders the sleep's timer before the bound's, so the bound is read again here.
-        if (bound !== undefined && performance.now() >= bound) {
-          stop();
+        } finally {
+          wait?.dispose();
         }
       }
     }

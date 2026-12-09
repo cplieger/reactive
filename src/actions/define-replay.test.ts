@@ -67,30 +67,36 @@ describe("defineAction, a keyed custom run() that may have run", () => {
 });
 
 describe("defineAction with a timeout", () => {
-  it("runs where the platform has no AbortSignal.any", async () => {
-    const any = Object.getOwnPropertyDescriptor(AbortSignal, "any");
-    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true });
-    try {
-      const action = defineAction<void, string>({
-        name: "test.timeout_floor",
-        run: (_a, signal) =>
-          new Promise((resolve, reject) => {
-            signal.addEventListener("abort", () => {
-              reject(signal.reason as Error);
-            });
-            setTimeout(() => {
-              resolve("done");
-            }, 5);
-          }),
-        timeout: 1000,
-      });
-      expect(await action.dispatch().outcome).toEqual({
-        status: "success",
-        value: "done",
-        attempts: 1,
-      });
-    } finally {
-      Object.defineProperty(AbortSignal, "any", any ?? { value: undefined, configurable: true });
-    }
-  });
+  it.each([
+    ["finishes in time", 5, { status: "success", value: "done", attempts: 1 }],
+    ["times out", undefined, { status: "error", error: { code: "timeout" } }],
+  ] as const)(
+    "where the platform has no AbortSignal.any, a run that %s settles so",
+    { timeout: 2000 },
+    async (_case, finishMs, want) => {
+      const any = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+      Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true });
+      try {
+        const action = defineAction<void, string>({
+          name: "test.timeout_floor",
+          // Settles on its own only after finishMs; otherwise only its signal ends it.
+          run: (_a, signal) =>
+            new Promise((resolve, reject) => {
+              signal.addEventListener("abort", () => {
+                reject(new ActionError("timed out", { code: "timeout" }));
+              });
+              if (finishMs !== undefined) {
+                setTimeout(() => {
+                  resolve("done");
+                }, finishMs);
+              }
+            }),
+          timeout: 50,
+        });
+        expect(await action.dispatch().outcome).toMatchObject(want);
+      } finally {
+        Object.defineProperty(AbortSignal, "any", any ?? { value: undefined, configurable: true });
+      }
+    },
+  );
 });

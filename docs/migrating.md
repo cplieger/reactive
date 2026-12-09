@@ -79,7 +79,9 @@ A keyed `apiAction` or `transportAction` write that may have run, and whose requ
 - The dispatch stays pending and keeps its optimistic state, and nothing is shown or called until it settles. A replay that succeeds is a success.
 - When the attempts run out or half the window passes, nothing more is sent. The error shows with its retry button while the window lasts, and is `final` after it.
 - A refusal is never replayed, and a first send's refusal of such a write is no longer retried automatically. A refusal is any answer of 400 or more, except a 5xx that is not the API's own and the codes `internal_error`, `timeout`, `outcome_unknown` and `idempotency_in_flight`.
-- An unkeyed write, a keyed write without `replay`, a `defineAction` `run()` and a sensitive action are still never resent automatically.
+- An unkeyed write, a keyed write without `replay`, a `defineAction` `run()` and a sensitive action are still never resent automatically once it may have run.
 - httpwire's 409 `action_unresolved`, listed in `noEffect` or not, now settles the outcome `{ status: "waiting", code, detail, retryAfterMs }`, as [A write waiting on an earlier one](lifecycle.md#a-write-waiting-on-an-earlier-one) says. It is rolled back with no notification, retry button, automatic retry or `onError`. Edit: show the waiting outcome as the act in progress.
 - `keyedAction` answers an `http` or `refused` 409 `action_unresolved` `notRun`, so `canSend()` is false.
+- `pollAction` stops on a `waiting` outcome.
+- A failed answer whose error body cannot be read, or runs over `maxResponseBytes`, keeps its status with no code, or `unexpected` with `wireVersion` set. It was status 0 `network`, so a write refused that way is no longer retried as a lost reply.
 - `ActionOutcome` gains the `waiting` arm, and `ActionWaiting` is exported. Edit: a `switch` over `outcome.status` that must be exhaustive handles `waiting`.
