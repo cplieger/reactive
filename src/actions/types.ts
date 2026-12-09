@@ -15,9 +15,11 @@ export interface ActionErrorLike {
   /** Server-side error code. */
   readonly code?: string;
   readonly cause?: unknown;
-  /** The write may have run: no automatic retry resends it, its optimistic state is not rolled
-   *  back, and only a keyed dispatch's notification offers Retry, under the same key, before
-   *  {@link replayUntil}. */
+  /** The write may have run: its optimistic state is not rolled back, and only a keyed dispatch
+   *  resends it, under the same key, before {@link replayUntil}. An `apiAction` or
+   *  `transportAction` whose row declares `replay` resends it automatically under `retry` and
+   *  `retryable`, before half the window has passed and never after a refusal; the notification
+   *  offers Retry once those resends end. */
   readonly mayHaveRun?: boolean;
   /** No retry and no Retry runs: a resend gets the same answer, or would run again a write the
    *  server may have run. */
@@ -196,14 +198,25 @@ export interface Action<TArgs, TResult> {
 }
 
 /** Typed terminal outcome of a single dispatch, resolved by
- *  {@link DispatchHandle.outcome}. Distinguishes the three states the
- *  handle's own `TResult | null` resolution collapses: success (including a
- *  legitimate `null` / `undefined` result), failure (carrying the normalized
- *  error), and cancellation. */
+ *  {@link DispatchHandle.outcome}. Distinguishes the states the handle's own
+ *  `TResult | null` resolution collapses: success (including a legitimate
+ *  `null` / `undefined` result), failure (carrying the normalized error),
+ *  cancellation, and a write waiting on an earlier one ({@link ActionWaiting}). */
 export type ActionOutcome<TResult> =
   | { readonly status: "success"; readonly value: TResult; readonly attempts?: number }
   | { readonly status: "error"; readonly error: ActionErrorLike; readonly attempts?: number }
-  | { readonly status: "cancelled"; readonly mayHaveRun?: true };
+  | { readonly status: "cancelled"; readonly mayHaveRun?: true }
+  | ({ readonly status: "waiting"; readonly attempts?: number } & ActionWaiting);
+
+/** A write the server refused with httpwire's 409 `action_unresolved`: it ran nothing because an
+ *  earlier press of the act is unresolved, so it is rolled back and gets no notification, Retry,
+ *  automatic resend or `onError`. `detail` holds the body's string `action_id` and `since`;
+ *  `retryAfterMs` is the answer's `retry_after_ms` or `Retry-After`, when present. */
+export interface ActionWaiting {
+  readonly code: "action_unresolved";
+  readonly detail: { readonly action_id?: string; readonly since?: string };
+  readonly retryAfterMs?: number;
+}
 
 /** Handle returned by dispatch(). An augmented Promise with an abort()
  *  method for per-dispatch cancellation (mirrors RTK createAsyncThunk).
@@ -274,7 +287,8 @@ interface BodyRequest extends RequestFields {
    *  under its key only within `windowMs` of its first send. */
   readonly replay?: { readonly windowMs: number };
   /** The row's codes answered with no effect, as `EndpointSpec.noEffect` from its generated spec
-   *  or the app's `ERROR_CODES` record. A failure's code outside them may have run. */
+   *  or the app's `ERROR_CODES` record. A failure's code outside them may have run. httpwire's 409
+   *  `action_unresolved` settles {@link ActionWaiting}, listed or not. */
   readonly noEffect?: readonly string[];
   /** The row's codes answered before the key lookup, as `EndpointSpec.preLookup`: one also in
    *  `noEffect` proves only that this copy ran nothing. */

@@ -14,6 +14,7 @@ import { createRoot } from "../index.js";
 import { pollAction } from "./poll.js";
 import { ActionError } from "./error.js";
 import { notifyError, notifySuccess } from "./notifier.js";
+import { _resetApiConfigForTest, apiAction, configureApi } from "./api.js";
 
 beforeEach(() => {
   resetDefine();
@@ -115,6 +116,34 @@ describe("pollAction — a poll whose write may have run", () => {
     await vi.advanceTimersByTimeAsync(2500);
     expect(run).toHaveBeenCalledTimes(3);
     stop();
+  });
+});
+
+describe("pollAction — a poll that settles waiting", () => {
+  it("stops, dispatching nothing after it", async () => {
+    const fetchFn = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: "e", code: "action_unresolved", detail: {} }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    configureApi({ fetchFn });
+    try {
+      const action = apiAction<undefined, unknown>({
+        name: "test.poll.waiting",
+        request: () => ({ method: "POST", path: "/api/grab", body: {} }),
+        idempotencyKey: true,
+        error: false,
+      });
+      const stop = pollAction(action, undefined, { interval: 5 });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      stop();
+    } finally {
+      _resetApiConfigForTest();
+    }
   });
 });
 

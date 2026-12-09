@@ -1,10 +1,11 @@
 import { newIdempotencyKey } from "../fetch/key.js";
+import { withTimeout } from "../fetch/timeout.js";
 
 import { notifyError, notifySuccess } from "./notifier.js";
 import type { NotifierRetry } from "./notifier.js";
 import { ActionError, toActionError } from "./error.js";
 import { record } from "./registry.js";
-import { sleep, waitForOnline, attachAttempts, readAttempts } from "./retry.js";
+import { sleep, waitForOnline, attachAttempts, readAttempts, untilMono } from "./retry.js";
 import { _registerAction } from "./cleanup.js";
 import {
   copyForm,
@@ -14,7 +15,7 @@ import {
   _resetSymbols,
   defaultErrorPrefix,
 } from "./define-helpers.js";
-import { MAY_HAVE_RUN } from "./write-outcome.js";
+import { attemptOf, MAY_HAVE_RUN } from "./write-outcome.js";
 import type {
   Action,
   ActionContext,
@@ -22,6 +23,7 @@ import type {
   ActionErrorLike,
   ActionInstanceFields,
   ActionOutcome,
+  ActionWaiting,
   DispatchHandle,
   DispatchOptions,
 } from "./types.js";
@@ -47,6 +49,11 @@ function signalAbortError(signal: AbortSignal): DOMException {
   return new DOMException("aborted", "AbortError");
 }
 
+/** Whether the server still replays the key a write that may have run was sent under. */
+function replayLive(err: ActionErrorLike): boolean {
+  return err.replayUntil !== undefined && err.replayUntil > Date.now();
+}
+
 function nextInstanceID(name: string): string {
   instanceCounter += 1;
   return `${name}#${String(instanceCounter)}`;
@@ -69,13 +76,15 @@ function makeHandle<T>(
 }
 
 /** How the leader dispatch ended, written by `runOnce` and read by every
- *  dispatch that joined its in-flight promise. `error` and `succeeded` are
- *  exhaustive: a leader that resolves `null` with neither set was cancelled,
- *  after its write may have run when `mayHaveRun` is set. */
+ *  dispatch that joined its in-flight promise. `error`, `waiting` and
+ *  `succeeded` are exhaustive: a leader that resolves `null` with none set was
+ *  cancelled. `mayHaveRun` is the write's uncertainty so far, set by each failed
+ *  attempt, so a joiner that detaches during a replay's wait keeps it too. */
 interface DedupeOutcome {
   error?: ActionErrorLike;
+  waiting?: ActionWaiting;
   succeeded?: boolean;
-  mayHaveRun?: true;
+  mayHaveRun?: boolean;
 }
 /** A slot reaches `activeDedupes` only once its leader's promise exists, which
  *  is what lets a joiner read `promise` without a presence check. */
@@ -101,8 +110,15 @@ export function defineAction<TArgs, TResult, TOp = unknown>(
   return createAction(def, () => attempt);
 }
 
-/** One attempt of a dispatch, as `ActionDefinition.run`. */
-type Attempt<TArgs, TResult, TOp> = ActionDefinition<TArgs, TResult, TOp>["run"];
+/** One attempt of a dispatch, as `ActionDefinition.run`. A builder's attempt also gets
+ *  `replayBound` on an automatic replay, and throws {@link PAST_BOUND} rather than send at or
+ *  past it on `performance.now()`. */
+type Attempt<TArgs, TResult, TOp> = (
+  ...a: [...Parameters<ActionDefinition<TArgs, TResult, TOp>["run"]>, replayBound?: number]
+) => ReturnType<ActionDefinition<TArgs, TResult, TOp>["run"]>;
+
+/** Thrown by a builder's attempt that reached its replay bound before sending. */
+export const PAST_BOUND = new Error("replay bound reached before the send");
 
 /** What a dispatch's notification Retry resends: its key, if any, and its attempt, which keeps
  *  the API layer and the request it prepared; `until` is when a resend stops being a replay, and
@@ -270,7 +286,11 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     };
     function detach(): void {
       if (finish()) {
-        resolveOutcome({ status: "cancelled" });
+        resolveOutcome(
+          entry.mayHaveRun === true
+            ? { status: "cancelled", mayHaveRun: true }
+            : { status: "cancelled" },
+        );
         fireSettledHooks();
         resolveHandle(null);
       }
@@ -283,6 +303,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         if (v !== null || entry.succeeded === true) {
           fireSuccessCallbacks(v as TResult, args, opts);
           resolveOutcome({ status: "success", value: v as TResult });
+        } else if (entry.waiting !== undefined) {
+          resolveOutcome({ status: "waiting", ...entry.waiting });
         } else if (entry.error !== undefined) {
           const capturedErr = entry.error;
           fireErrorCallbacks(capturedErr, args, opts);
@@ -611,7 +633,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
               ? newIdempotencyKey()
               : null;
       if (def.timeout !== undefined) {
-        runSignal = AbortSignal.any([ac.signal, AbortSignal.timeout(def.timeout)]);
+        runSignal = withTimeout(ac.signal, def.timeout);
       }
     } catch (e) {
       // Nothing was sent; the same definition fails the same way again.
@@ -674,7 +696,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     );
 
     try {
-      const { result, attempts } = await runWithRetry(run, args, runSignal, ctx);
+      const { result, attempts } = await runWithRetry(run, args, runSignal, ctx, dedupeEntry);
       recordState(
         {
           id,
@@ -702,17 +724,18 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       const raw = toActionError(e);
       // A keyed write that may have run is resent only while the server replays its key.
       const err =
-        idemKey !== null &&
-        raw.mayHaveRun === true &&
-        raw.final !== true &&
-        !(raw.replayUntil !== undefined && raw.replayUntil > Date.now())
+        idemKey !== null && raw.mayHaveRun === true && raw.final !== true && !replayLive(raw)
           ? new ActionError(raw.message, { ...raw, final: true })
           : raw;
       const attempts = readAttempts(e);
       const cancelled = ac.signal.aborted as boolean;
       const mayHaveRun = err.mayHaveRun === true;
       const status = cancelled ? "cancelled" : "error";
-      if (dedupeEntry !== null && !cancelled) {
+      // The act is in progress elsewhere, never a failure to notify.
+      const waiting = cancelled ? undefined : attemptOf(e)?.waiting;
+      if (dedupeEntry !== null && waiting !== undefined) {
+        dedupeEntry.waiting = waiting;
+      } else if (dedupeEntry !== null && !cancelled) {
         dedupeEntry.error = err;
       } else if (dedupeEntry !== null && mayHaveRun) {
         dedupeEntry.mayHaveRun = true;
@@ -739,18 +762,24 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           console.error(`[actions] rollback for ${def.name} threw`, rbCaught);
         }
       }
-      if (!cancelled || mayHaveRun) {
+      if (waiting === undefined && (!cancelled || mayHaveRun)) {
         emitErrorToast(
           args,
           err,
           mayHaveRun && def.optimistic !== undefined ? { ...again, op: { value: optOp } } : again,
         );
       }
-      if (!cancelled) {
+      if (waiting === undefined && !cancelled) {
         fireErrorCallbacks(err, args, opts);
       }
       fireDefSettled(args);
-      if (cancelled) {
+      if (waiting !== undefined) {
+        resolveOutcome({
+          status: "waiting",
+          ...waiting,
+          ...(attempts !== undefined && { attempts }),
+        });
+      } else if (cancelled) {
         resolveOutcome(mayHaveRun ? { status: "cancelled", mayHaveRun } : { status: "cancelled" });
       } else {
         resolveOutcome({
@@ -770,6 +799,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     args: TArgs,
     signal: AbortSignal,
     ctx: ActionContext,
+    slot: DedupeOutcome | null,
   ): Promise<{ result: TResult; attempts: number }> {
     const cfg = def.retry;
     const maxAttempts = (cfg?.count ?? 0) + 1;
@@ -777,19 +807,29 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const factor = cfg?.factor ?? 2;
     const networkMode = def.networkMode ?? "online";
     let attempt = 0;
+    let replayBound: number | undefined;
+    // The last attempt's error once it may have run: a cancel, timeout or replay bound during the
+    // wait throws it, so that stop never reads as a write that ran nothing.
+    let carried: ActionError | undefined;
+    const stop = (): never => {
+      const out = carried ?? signalAbortError(signal);
+      attachAttempts(out, attempt);
+      throw out;
+    };
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- intentional infinite loop with throw exits
     while (true) {
       if (signal.aborted) {
-        const abortErr = signalAbortError(signal);
-        attachAttempts(abortErr, attempt);
-        throw abortErr;
+        stop();
       }
       try {
         attempt++;
-        const result = await run(args, signal, ctx);
+        const result = await run(args, signal, ctx, replayBound);
         return { result, attempts: attempt };
       } catch (e) {
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- signal state changes during async
+        if (e === PAST_BOUND) {
+          attempt--;
+          stop();
+        }
         if (signal.aborted) {
           attachAttempts(e, attempt);
           throw e;
@@ -799,18 +839,33 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           throw e;
         }
         const err = toActionError(e);
-        if (!shouldRetry(err, false, ctx.idempotencyKey !== undefined)) {
+        // Only a builder's attempt carries a replay bound: a custom run() is never replayed.
+        const bound = err.mayHaveRun === true ? attemptOf(e)?.replayBound : undefined;
+        const replaying = bound !== undefined && performance.now() < bound;
+        if (!shouldRetry(err, false, ctx.idempotencyKey !== undefined, replaying)) {
           attachAttempts(e, attempt);
           throw e;
         }
+        carried = err.mayHaveRun === true ? new ActionError(err.message, { ...err }) : undefined;
+        if (slot !== null) {
+          slot.mayHaveRun = carried !== undefined;
+        }
+        replayBound = bound;
+        // A replay's wait ends at its bound rather than running its full backoff.
+        let wait: ReturnType<typeof untilMono> | undefined;
+        try {
+          wait = bound === undefined ? undefined : untilMono(signal, bound);
+        } catch {
+          stop();
+        }
+        const waitSignal = wait?.signal ?? signal;
 
         if (networkMode === "online") {
           try {
-            await waitForOnline(signal);
+            await waitForOnline(waitSignal);
           } catch {
-            const abortErr = signalAbortError(signal);
-            attachAttempts(abortErr, attempt);
-            throw abortErr;
+            wait?.dispose();
+            stop();
           }
         }
 
@@ -828,11 +883,11 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         }
 
         try {
-          await sleep(delayMs, signal);
+          await sleep(delayMs, waitSignal);
         } catch {
-          const abortErr = signalAbortError(signal);
-          attachAttempts(abortErr, attempt);
-          throw abortErr;
+          stop();
+        } finally {
+          wait?.dispose();
         }
       }
     }
@@ -840,14 +895,20 @@ export function createAction<TArgs, TResult, TOp = unknown>(
 
   // Construction refuses retry and retryable on a sensitive definition; this
   // check ignores them too, for a definition that gains them later. Both the
-  // automatic retry and the retry button (`byPerson`) go through it; only the
-  // button resends a write that may have run, and only under its key (`keyed`).
-  function shouldRetry(err: ActionErrorLike, byPerson: boolean, keyed: boolean): boolean {
+  // automatic retry and the retry button (`byPerson`) go through it. A write that
+  // may have run is resent only under its key (`keyed`), and automatically only
+  // before its replay bound (`replaying`) and while no `manualRetry` keeps it for a person.
+  function shouldRetry(
+    err: ActionErrorLike,
+    byPerson: boolean,
+    keyed: boolean,
+    replaying = false,
+  ): boolean {
     if (
       def.sensitive === true ||
       def.retryable === undefined ||
       err.final === true ||
-      (!byPerson && (err.mayHaveRun === true || err.manualRetry === true)) ||
+      (!byPerson && (err.manualRetry === true || (err.mayHaveRun === true && !replaying))) ||
       (err.mayHaveRun === true && !keyed)
     ) {
       return false;

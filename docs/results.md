@@ -23,7 +23,7 @@ This page lists what every request returns, for a developer writing the code tha
 
 | `code` | `status` | When |
 | --- | --- | --- |
-| `network` | 0 | `fetch` failed for a reason other than a timeout or your abort, or a body, error bodies included, could not be read or went over `maxResponseBytes` |
+| `network` | 0 | `fetch` failed for a reason other than a timeout or your abort, or a success body could not be read or went over `maxResponseBytes`. An error body that cannot be read, or goes over it, keeps the response's status with no `code`, or `unexpected` with `wireVersion` set |
 | `timeout` | 0 | The request timeout fired before the response finished |
 | `cancelled` | 0 | Your `signal` was aborted, before or during the request |
 | `invalid` | 0 | The request could not be built, so nothing was sent |

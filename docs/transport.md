@@ -180,7 +180,7 @@ These results settle `mayHaveRun`:
 - an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 
-Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
+An `http` or `refused` result with status 409 and the code `action_unresolved` is `notRun` whether or not `noEffect` lists it, so `canSend()` is false. Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
 
 `newIdempotencyKey()` mints the same kind of key for code that keeps its own state. It works outside a secure context.
 

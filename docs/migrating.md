@@ -39,6 +39,7 @@ A failed write is now resent automatically or rolled back only when its failure 
 
 1. **`apiAction` on a plain API.** Before, a write answered by a 5xx, a page with no code, a 413 `upload_over_cap` or a 2xx that `decode` refused was a plain error: rolled back, and retried or offered a retry button. Now it fails `mayHaveRun`: no automatic retry, no rollback, and a retry button only on a keyed dispatch inside its replay window. Another 4xx is a refusal that ran nothing, as before.
 2. **`apiAction` on an httpwire API.** Before, a code in an error envelope was a plain error unless it was one of a few the library knew. Now it is read from the request's `noEffect` and `preLookup` lists: a code in `noEffect` ran nothing and is rolled back, with a retry button; a code in both did so on the first send only; any other code but `wire_mismatch` fails `mayHaveRun`. Without lists that includes `rate_limited`, `maintenance`, `account_mismatch` and every app code. Edit: pass `noEffect: SPEC.noEffect, preLookup: SPEC.preLookup` from the row's generated spec, or from the app's `ERROR_CODES` record, in each write's `request`.
+   - httpwire's 409 `action_unresolved` is the exception. Listed or not, it is rolled back with no retry button and settles a waiting outcome, as the next section says.
 3. **`decodeError`.** Before, it ran before a failure was classified, and a replacement error that was not an `ActionError` lost every flag. Now it runs after: a replacement error keeps the classified `mayHaveRun`, `final` and `manualRetry`, and so does a hook that throws. Returning `success` still resolves the dispatch.
 4. **`invalid` is final.** A key outside httpwire's form, a malformed `expect`, `replay` or list, a body with no JSON form, or a `ReadableStream` `rawBody` now fails with no retry and no retry button.
 5. **`transportAction`.**
@@ -69,3 +70,18 @@ A failed write is now resent automatically or rolled back only when its failure 
 21. **`pollAction`** stops when a poll's failure may have run a write.
 22. **A custom `run()`** must reject on a failed or abandoned write: one that returns early on abort, or returns a failed `apiPost()`'s `null`, reports the write as done.
 23. **`keyedAction`** answers `store_unavailable` on a first copy `notRun`, as httpwire's catalog flags the code as answered before the key lookup.
+
+## From @cplieger/reactive 2.5.0-dev.7
+
+A keyed `apiAction` or `transportAction` write that may have run, and whose request declares `replay: { windowMs }`, is now resent automatically under its key, as a read is. That holds on a plain API, an httpwire API and a transport, with lists or without. Before, it was delivered at once with its retry button. Edit: none. A server that declares `replay` must answer every resend under the key from its record for the whole window, after a 5xx and across its own restart. A server that keeps only some answers must not declare `replay`.
+
+- A replay is sent only while `retryable` allows it, the dispatch has attempts left under `retry`, and less than half the window has passed since the first send, on `performance.now()`.
+- The dispatch stays pending and keeps its optimistic state, and nothing is shown or called until it settles. A replay that succeeds is a success.
+- When the attempts run out or half the window passes, nothing more is sent. The error shows with its retry button while the window lasts, and is `final` after it.
+- A refusal is never replayed, and a first send's refusal of such a write is no longer retried automatically. A refusal is any answer of 400 or more, except a 5xx that is not the API's own and the codes `internal_error`, `timeout`, `outcome_unknown` and `idempotency_in_flight`.
+- An unkeyed write, a keyed write without `replay`, a `defineAction` `run()` and a sensitive action are still never resent automatically once it may have run.
+- httpwire's 409 `action_unresolved`, listed in `noEffect` or not, now settles the outcome `{ status: "waiting", code, detail, retryAfterMs }`, as [A write waiting on an earlier one](lifecycle.md#a-write-waiting-on-an-earlier-one) says. It is rolled back with no notification, retry button, automatic retry or `onError`. Edit: show the waiting outcome as the act in progress.
+- `keyedAction` answers an `http` or `refused` 409 `action_unresolved` `notRun`, so `canSend()` is false.
+- `pollAction` stops on a `waiting` outcome.
+- A failed answer whose error body cannot be read, or runs over `maxResponseBytes`, keeps its status with no code, or `unexpected` with `wireVersion` set. It was status 0 `network`, so a write refused that way is no longer retried as a lost reply.
+- `ActionOutcome` gains the `waiting` arm, and `ActionWaiting` is exported. Edit: a `switch` over `outcome.status` that must be exhaustive handles `waiting`.

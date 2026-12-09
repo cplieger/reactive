@@ -11,13 +11,14 @@ import { joinUrl, jsonPayload, ownField, sfString } from "../fetch/request.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
-import { createAction, IDEMPOTENCY_HEADER } from "./define.js";
-import { copyBody } from "./define-helpers.js";
+import { createAction, IDEMPOTENCY_HEADER, PAST_BOUND } from "./define.js";
 import { ActionError, toActionError } from "./error.js";
 import type { Action, ActionDefinition, ActionErrorLike, RequestSpec } from "./types.js";
 import {
   failedAttempt,
   NO_LISTS,
+  refused,
+  waitingOf,
   windowEnded,
   windowEndedFailure,
   writeOutcome,
@@ -179,8 +180,8 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
    *  replace the default error's words, or `undefined` to keep the default
    *  {@link ActionError} mapping. Runs after a write's failure is classified:
    *  the replacement, or a throw, keeps its `mayHaveRun`, `final` and
-   *  `manualRetry`. Transport failures (status 0) and a code that ends the
-   *  key never reach this hook. */
+   *  `manualRetry`. Transport failures (status 0), a code that ends the key
+   *  and httpwire's 409 `action_unresolved` never reach this hook. */
   decodeError?: (
     info: ApiErrorInfo,
     ctx: { readonly spec: RequestSpec },
@@ -208,7 +209,7 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
       let prepared: Promise<Call<TResult>> | undefined;
       let write = false;
       let windowMs: number | undefined;
-      return async (args, signal, ctx) => {
+      return async (args, signal, ctx, replayBound) => {
         const key = ctx?.idempotencyKey;
         const build = async (): Promise<Call<TResult>> => {
           const spec = def.request(args);
@@ -220,11 +221,7 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
         };
         const keyed = key !== undefined;
         const fail = (f: Failed): never => {
-          throw failedAttempt(sends, f.error, f.outcome, {
-            keyed,
-            windowMs,
-            manualRetry: layer.httpwire && write,
-          });
+          throw failedAttempt(sends, f, { keyed, windowMs, httpwire: layer.httpwire && write });
         };
         let call: Call<TResult>;
         try {
@@ -245,7 +242,12 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
         if (windowEnded(sends, keyed, windowMs)) {
           return fail(windowEndedFailure());
         }
+        // Read after the awaits above, as the last step before the send.
+        if (replayBound !== undefined && performance.now() >= replayBound) {
+          throw PAST_BOUND;
+        }
         sends.firstAt ??= Date.now();
+        sends.firstMono ??= performance.now();
         let sent: Awaited<ReturnType<typeof sendCall<TResult>>>;
         try {
           sent = await sendCall(layer, def, call, sends, signal);
@@ -320,16 +322,19 @@ async function prepareCall<T>(
     throw invalid("body and rawBody are mutually exclusive");
   }
   // fetch sends a stream once, and a browser refuses a streamed upload without `duplex: "half"`.
-  if (rawBody instanceof ReadableStream) {
+  // The tag, unlike `instanceof`, also names a stream from another frame.
+  if (tagOf(rawBody) === "ReadableStream") {
     throw invalid("rawBody cannot be a ReadableStream");
   }
   // Encoded here and sent as a raw body, so the fetch layer adds no
   // Content-Type after prepareHeaders and the hook's headers are final.
   const encoded = body == null ? undefined : encodeJson(body);
-  // Copied before any await, so a later change to the caller's object reaches no send.
-  const raw = rawBody === undefined ? undefined : copyBody(rawBody);
-  // Encoded once, so every send carries the same multipart bytes under the same boundary.
-  const form = raw instanceof FormData ? new Response(raw) : undefined;
+  // Read into a Response before any await, so every send carries the bytes and Content-Type of
+  // this moment, a form's boundary included, whatever frame made the body.
+  const read =
+    rawBody === undefined || typeof rawBody === "string"
+      ? undefined
+      : new Response(ownBytes(rawBody));
   const url = destination(layer.baseUrl, path);
   const specHeaders = ownField(spec, "headers");
   const expected = ownField(spec, "expect");
@@ -338,9 +343,9 @@ async function prepareCall<T>(
   if (encoded !== undefined) {
     headers.set("Content-Type", JSON_CT);
   }
-  const formType = form?.headers.get("Content-Type");
-  if (formType != null) {
-    headers.set("Content-Type", formType);
+  const readType = read?.headers.get("Content-Type");
+  if (readType != null) {
+    headers.set("Content-Type", readType);
   }
   if (idempotencyKey !== undefined && !KEY.test(idempotencyKey)) {
     throw invalid("idempotency key is not 22 to 255 base64url characters");
@@ -375,10 +380,10 @@ async function prepareCall<T>(
   if (expected !== undefined) {
     opts.expect = expected;
   }
-  if (form !== undefined) {
-    opts.rawBody = await form.arrayBuffer();
-  } else if (raw !== undefined) {
-    opts.rawBody = raw;
+  if (read !== undefined) {
+    opts.rawBody = await read.arrayBuffer();
+  } else if (rawBody !== undefined) {
+    opts.rawBody = rawBody;
   } else if (encoded !== undefined) {
     opts.rawBody = jsonPayload(encoded, effectiveHeaders);
   }
@@ -403,10 +408,15 @@ async function sendCall<T>(
 ): Promise<{ readonly ok: true; readonly value: T } | ({ readonly ok: false } & Failed)> {
   const { spec, method, path } = call;
   const write = method !== "GET" && method !== "HEAD";
+  const { rawBody } = call.opts;
   const result = await layer.fetch.requestRaw<T>(
     method,
     call.url,
-    Object.assign(Object.create(null) as RequestOptions<T>, call.opts, { signal }),
+    Object.assign(Object.create(null) as RequestOptions<T>, call.opts, {
+      signal,
+      // A fresh copy, so a fetchFn that transfers or edits the bytes changes no later send.
+      ...(rawBody !== undefined && { rawBody: ownBytes(rawBody) }),
+    }),
   );
   if (result.ok) {
     if (hooks.decode !== undefined) {
@@ -436,15 +446,25 @@ async function sendCall<T>(
   const outcome = write
     ? writeOutcome(result, call.lists, layer.httpwire, !sends.uncertain)
     : "notRun";
+  const failure = (error: ActionErrorLike): { readonly ok: false } & Failed => ({
+    ok: false,
+    error,
+    outcome,
+    refused: refused(result),
+  });
   const base = actionErrorFromApiErr(result);
   const { code } = result;
+  const waiting = write ? waitingOf(result) : undefined;
+  if (waiting !== undefined) {
+    return { ...failure({ ...toActionError(base), final: true }), waiting };
+  }
   if (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code)) {
-    return { ok: false, error: { ...toActionError(base), final: true }, outcome };
+    return failure({ ...toActionError(base), final: true });
   }
   // Transport failures (status 0) never reach decodeError, so retryNetwork
   // classification and cancellation semantics can't be rewritten by the hook.
   if (hooks.decodeError === undefined || result.status === 0) {
-    return { ok: false, error: base, outcome };
+    return failure(base);
   }
   try {
     const decision = await Promise.resolve(
@@ -460,7 +480,7 @@ async function sendCall<T>(
       ),
     );
     if (decision === undefined) {
-      return { ok: false, error: base, outcome };
+      return failure(base);
     }
     // A success settles even a write that may have run: the seam for a 409 whose body is the
     // payload, and nothing is resent.
@@ -476,9 +496,9 @@ async function sendCall<T>(
       ...(e.final === true && { final: true }),
       ...(e.manualRetry === true && { manualRetry: true }),
     });
-    return { ok: false, error, outcome };
+    return failure(error);
   } catch (e) {
-    return { ok: false, error: toActionError(e), outcome };
+    return failure(toActionError(e));
   }
 }
 
@@ -525,6 +545,23 @@ function destination(baseUrl: string | undefined, path: string): string {
   } catch (e) {
     throw invalid("request path is not a URL", e);
   }
+}
+
+/** `v`'s `Object.prototype.toString` tag, which a platform object from any frame carries. */
+function tagOf(v: unknown): string {
+  return Object.prototype.toString.call(v).slice(8, -1);
+}
+
+/** `b` with any buffer or view copied into a fresh, unshared buffer; other bodies as they are. */
+function ownBytes(b: BodyInit): BodyInit {
+  if (ArrayBuffer.isView(b)) {
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice();
+  }
+  const tag = tagOf(b);
+  if (tag === "ArrayBuffer" || tag === "SharedArrayBuffer") {
+    return new Uint8Array(b as ArrayBuffer).slice();
+  }
+  return b;
 }
 
 /** `body` as JSON, or an `invalid` ActionError when it has no JSON form. */

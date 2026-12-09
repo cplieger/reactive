@@ -61,11 +61,13 @@ const write = (over: Record<string, unknown> = {}) =>
   });
 
 describe("apiAction, a write whose reply is lost", () => {
-  it("is sent once before any click, keeps its optimistic state, and Retry resends its key", async () => {
+  it("with no automatic retry, keeps its optimistic state, and Retry resends its key", async () => {
     const fetchFn = vi.fn<typeof fetch>(lost);
     configureApi({ fetchFn });
     const rollback = vi.fn();
-    const outcome = await write({ optimistic: () => "op", rollback }).dispatch("n1").outcome;
+    const outcome = await write({ optimistic: () => "op", rollback, retry: undefined }).dispatch(
+      "n1",
+    ).outcome;
     expect(outcome).toMatchObject({
       status: "error",
       error: { code: "network", status: 0, mayHaveRun: true },
@@ -91,7 +93,7 @@ describe("apiAction, a write whose reply is lost", () => {
     expect(retryOf(0)).toBeUndefined();
   });
 
-  it("is sent once when its error body is cut off, which is not a malformed body", async () => {
+  it("unkeyed, is sent once when its error body is cut off", async () => {
     const cut = new ReadableStream<Uint8Array>({
       start(c) {
         c.enqueue(new TextEncoder().encode('{"code":'));
@@ -100,20 +102,20 @@ describe("apiAction, a write whose reply is lost", () => {
     });
     const fetchFn = vi.fn<typeof fetch>(() => Promise.resolve(new Response(cut, { status: 503 })));
     configureApi({ fetchFn });
-    const outcome = await write().dispatch("n1").outcome;
+    const outcome = await write({ idempotencyKey: undefined }).dispatch("n1").outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { code: "network", mayHaveRun: true },
+      error: { status: 503, mayHaveRun: true },
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it("is sent once on a malformed 503 body, which a gateway sends after a commit", async () => {
+  it("unkeyed, is sent once on a malformed 503 body, which a gateway sends after a commit", async () => {
     const fetchFn = vi.fn<typeof fetch>(() =>
       Promise.resolve(new Response("<html>busy</html>", { status: 503 })),
     );
     configureApi({ fetchFn });
-    const outcome = await write().dispatch("n1").outcome;
+    const outcome = await write({ idempotencyKey: undefined }).dispatch("n1").outcome;
     expect(outcome).toMatchObject({ status: "error", error: { status: 503, mayHaveRun: true } });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
@@ -174,7 +176,7 @@ describe("apiAction, a write answered with a code for a handler that may have co
       ),
     ),
   )(
-    "%s (%s) is sent once, %s, and kept as may have run",
+    "%s (%s), %s, is kept as may have run and replayed only under its key",
     async (code, status, _k, idempotencyKey) => {
       const fetchFn = vi.fn<typeof fetch>(() => json(envelope(code), status));
       configureApi({ fetchFn, wireVersion: WIRE });
@@ -182,11 +184,12 @@ describe("apiAction, a write answered with a code for a handler that may have co
       const outcome = await write({
         idempotencyKey,
         retryable: () => true,
+        retry: { count: 2, delay: 1 },
         optimistic: () => "op",
         rollback,
       }).dispatch("n1").outcome;
       expect(outcome).toMatchObject({ status: "error", error: { status, code, mayHaveRun: true } });
-      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(fetchFn).toHaveBeenCalledTimes(idempotencyKey === true ? 3 : 1);
       expect(rollback).not.toHaveBeenCalled();
       expect(retryOf(0) !== undefined).toBe(idempotencyKey === true);
     },
@@ -307,6 +310,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
     configureApi({ fetchFn, wireVersion: WIRE });
     const { action, rollback } = optimisticSave({
       idempotencyKey: true,
+      retry: undefined,
       request: (id: string) => ({
         method: "POST",
         path: `/api/notes/${id}`,

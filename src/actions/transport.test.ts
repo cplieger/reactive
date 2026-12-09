@@ -285,6 +285,154 @@ describe("transportAction, a command that may have been delivered", () => {
     expect(command).toHaveBeenCalledTimes(1);
   });
 
+  it("replays a keyed lost reply inside its window with the command of the dispatch", async () => {
+    const arg = { doc: { text: "t" } };
+    const sent: unknown[] = [];
+    const later = vi.fn(() => Promise.resolve({ ok: true, status: 200 }));
+    mockSend.mockImplementation((cmd: unknown) => {
+      sent.push(structuredClone(cmd));
+      if (sent.length > 1) {
+        return Promise.resolve({ ok: true, status: 200 });
+      }
+      arg.doc.text = "changed";
+      configureTransport(later);
+      return Promise.resolve({ ok: false, status: 0, code: "network" });
+    });
+    const command = vi.fn((a: Doc) => ({ type: "save", doc: a.doc }));
+    const action = keyed({ replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } }, command);
+    const outcome = await action.dispatch(arg).outcome;
+    expect(outcome).toMatchObject({ status: "success", attempts: 2 });
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(later).not.toHaveBeenCalled();
+    expect(sent[0]).toMatchObject({ doc: { text: "t" }, idempotency_key: expect.any(String) });
+    expect(sent[1]).toEqual(sent[0]);
+    expect(notifyError).not.toHaveBeenCalled();
+  });
+
+  it("sends no replay when half the window passes as the command is copied", async () => {
+    const clone = globalThis.structuredClone;
+    let copies = 0;
+    const now = performance.now.bind(performance);
+    vi.spyOn(globalThis, "structuredClone").mockImplementation(((
+      v: unknown,
+      o?: StructuredSerializeOptions,
+    ) => {
+      copies += 1;
+      // The pinned copy, then one per send: the third is the replay's.
+      if (copies === 3) {
+        vi.spyOn(performance, "now").mockImplementation(() => now() + WINDOW / 2);
+      }
+      return clone(v, o);
+    }) as typeof structuredClone);
+    mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
+    try {
+      const action = keyed(
+        { replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } },
+        (a) => ({
+          type: "save",
+          doc: a.doc,
+        }),
+      );
+      const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({ status: "error", attempts: 1, error: { mayHaveRun: true } });
+      expect(retryOf(0)).toBeDefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("starts the window at the first copy that left, after a send the adapter reports unsent", async () => {
+    const wall = Date.now();
+    const mono = performance.now();
+    let skew = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => wall + skew);
+    vi.spyOn(performance, "now").mockImplementation(() => mono + skew);
+    mockSend
+      .mockImplementationOnce(() => {
+        skew = 2 * WINDOW;
+        return Promise.resolve({ ok: false, status: 0, code: "network", sent: false });
+      })
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    try {
+      const action = keyed(
+        { replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } },
+        (a) => ({
+          type: "save",
+          doc: a.doc,
+        }),
+      );
+      const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+      expect(outcome).toMatchObject({ status: "success", attempts: 3 });
+      expect(mockSend).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("replays a keyed lost reply to an httpwire server, one the definition gives lists", async () => {
+    mockSend
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    const action = keyed(
+      { replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 }, noEffect: ["stale_version"] },
+      (a) => ({ type: "save", doc: a.doc }),
+    );
+    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    expect(outcome).toMatchObject({ status: "success", attempts: 2 });
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(notifyError).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing more once a replay is refused", async () => {
+    mockSend
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValue({ ok: false, status: 429, code: "rate_limited" });
+    const action = keyed({ replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } }, (a) => ({
+      type: "save",
+      doc: a.doc,
+    }));
+    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      attempts: 2,
+      error: { status: 429, mayHaveRun: true },
+    });
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(retryOf(0)).toBeDefined();
+  });
+
+  it.each([
+    ["listed in noEffect", ["action_unresolved"]],
+    ["not listed", undefined],
+  ] as const)(
+    "answered action_unresolved, %s, settles waiting and offers nothing",
+    async (_l, noEffect) => {
+      mockSend.mockResolvedValue({ ok: false, status: 409, code: "action_unresolved" });
+      const rollback = vi.fn();
+      const onError = vi.fn();
+      const action = keyed(
+        {
+          replay: { windowMs: WINDOW },
+          retry: { count: 2, delay: 1 },
+          optimistic: () => "op",
+          rollback,
+          onError,
+          ...(noEffect !== undefined && { noEffect }),
+        },
+        (a) => ({ type: "save", doc: a.doc }),
+      );
+      const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+      expect(outcome).toMatchObject({ status: "waiting", code: "action_unresolved", detail: {} });
+      expect(outcome).not.toHaveProperty("retryAfterMs");
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+      expect(notifyError).not.toHaveBeenCalled();
+    },
+  );
+
   it("fails a keyed lost reply as final when the action gives no replay window", async () => {
     mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
     const action = keyed({}, (a) => ({ type: "save", doc: a.doc }));

@@ -77,3 +77,40 @@ export function readAttempts(e: unknown): number | undefined {
   }
   return undefined;
 }
+
+/** The longest delay a timer keeps: past a signed 32-bit delay, `setTimeout` fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** `signal`, also aborted once `performance.now()` reaches `bound`. The timer is re-armed in
+ *  integer steps no longer than {@link MAX_TIMER_MS}; `dispose` clears it and the listener. */
+export function untilMono(
+  signal: AbortSignal,
+  bound: number,
+): { readonly signal: AbortSignal; readonly dispose: () => void } {
+  const out = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = (): void => {
+    dispose();
+    out.abort(signal.reason);
+  };
+  const dispose = (): void => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  };
+  const arm = (): void => {
+    const left = bound - performance.now();
+    if (left <= 0) {
+      dispose();
+      out.abort(new DOMException("replay bound reached", "TimeoutError"));
+      return;
+    }
+    timer = setTimeout(arm, Math.min(Math.ceil(left), MAX_TIMER_MS));
+  };
+  if (signal.aborted) {
+    out.abort(signal.reason);
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+    arm();
+  }
+  return { signal: out.signal, dispose };
+}

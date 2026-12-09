@@ -197,6 +197,31 @@ describe("keyedAction settles", () => {
   });
 });
 
+describe("keyedAction answered action_unresolved", () => {
+  const unresolved = (failure: "http" | "refused", noEffect: boolean) =>
+    ({
+      ok: false,
+      failure,
+      status: 409,
+      code: "action_unresolved",
+      noEffect,
+      preLookup: false,
+      envelope: { code: "action_unresolved", message: "m", remediation: "r", request_id: "q" },
+      headers,
+    }) as unknown as ClientResult<unknown, string>;
+
+  it.each([
+    ["a row that lists it", unresolved("http", true)],
+    ["a row that does not flag it", unresolved("http", false)],
+    ["a row that does not list it", unresolved("refused", false)],
+  ])("on %s, ran nothing and sends no more", async (_row, result) => {
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(result));
+    expect(action.outcome).toBe("notRun");
+    expect(action.canSend()).toBe(false);
+  });
+});
+
 describe("keyedAction sends", () => {
   it("every copy with the one key it minted", async () => {
     const action = keyedAction(WINDOW);
