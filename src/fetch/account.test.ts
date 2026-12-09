@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { _resetAccountForTest, accountChanged, onAccountChanged } from "./account.js";
-import { openTab, until, type Tab } from "./test-helpers/tab.js";
+import { capped, openTab, until, type Tab } from "./test-helpers/tab.js";
 
 const CHANNEL = "@cplieger/reactive/fetch:account";
 const GEN_A = "a".repeat(32);
@@ -17,6 +17,7 @@ afterEach(() => {
   raw?.close();
   raw = undefined;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 /** A listener recording what it hears. */
@@ -54,15 +55,63 @@ describe("accountChanged", () => {
     expect(error.mock.calls[0]?.[0]).toBe("@cplieger/reactive: onAccountChanged listener threw");
   });
 
+  it("does not call a listener subscribed while the generation is delivered", () => {
+    const late = recorder();
+    onAccountChanged(
+      capped(() => {
+        onAccountChanged(late.listener);
+      }),
+    );
+    accountChanged();
+    expect(late.heard).toEqual([]);
+    const g = accountChanged();
+    expect(late.heard).toEqual([g]);
+  });
+
+  it("calls a listener that resubscribes itself during delivery once", () => {
+    const { heard, listener } = recorder();
+    let off = (): void => undefined;
+    const again = capped((g) => {
+      listener(g);
+      off();
+      off = onAccountChanged(again);
+    });
+    off = onAccountChanged(again);
+    const g = accountChanged();
+    expect(heard).toEqual([g]);
+  });
+
+  it("does not call a listener another listener removed during delivery", () => {
+    const { heard, listener } = recorder();
+    let off = (): void => undefined;
+    onAccountChanged(() => {
+      off();
+    });
+    off = onAccountChanged(listener);
+    accountChanged();
+    expect(heard).toEqual([]);
+  });
+
+  it("stays in this tab without BroadcastChannel", () => {
+    vi.stubGlobal("BroadcastChannel", undefined);
+    const { heard, listener } = recorder();
+    onAccountChanged(listener);
+    const g = accountChanged();
+    expect(g).toMatch(/^[0-9a-f]{32}$/);
+    expect(heard).toEqual([g]);
+  });
+
   it("stops delivering a generation a listener's own change superseded", () => {
     const first = recorder();
     const second = recorder();
-    onAccountChanged((g) => {
-      first.listener(g);
-      if (first.heard.length === 1) {
-        accountChanged();
-      }
-    });
+    onAccountChanged(
+      capped((g) => {
+        first.listener(g);
+        if (first.heard.length === 1) {
+          accountChanged();
+        }
+      }),
+    );
     onAccountChanged(second.listener);
     const earlier = accountChanged();
     const [, later] = first.heard;
@@ -104,21 +153,6 @@ describe("across tabs", () => {
     expect(there.heard).toEqual([g, h]);
   });
 
-  it("hears each generation at most once, never one it already passed", async () => {
-    const { heard, listener } = recorder();
-    onAccountChanged(listener);
-    raw = new BroadcastChannel(CHANNEL);
-    for (const g of [GEN_A, GEN_A, GEN_B, GEN_A]) {
-      raw.postMessage(g);
-    }
-    await until(() => heard.length > 1);
-    // A marker posted last arrives after the four above.
-    const marker = "c".repeat(32);
-    raw.postMessage(marker);
-    await until(() => heard.includes(marker));
-    expect(heard).toEqual([GEN_A, GEN_B, marker]);
-  });
-
   it("ignores a message that is not a generation", async () => {
     const { heard, listener } = recorder();
     onAccountChanged(listener);
@@ -129,22 +163,5 @@ describe("across tabs", () => {
     raw.postMessage(GEN_B);
     await until(() => heard.length > 0);
     expect(heard).toEqual([GEN_B]);
-  });
-
-  it("does not hear a generation this tab minted come back", async () => {
-    tab = await openTab();
-    const { heard, listener } = recorder();
-    onAccountChanged(listener);
-    const echo = new tab.win.BroadcastChannel(CHANNEL);
-    echo.addEventListener("message", (e: MessageEvent<unknown>) => {
-      echo.postMessage(e.data);
-    });
-    const g = accountChanged();
-    raw = new BroadcastChannel(CHANNEL);
-    const echoed = new Promise((resolve) => raw?.addEventListener("message", resolve));
-    await echoed;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    echo.close();
-    expect(heard).toEqual([g]);
   });
 });

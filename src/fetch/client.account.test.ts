@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import * as here from "./index.js";
 import { _resetClientForTest, type EndpointSpec } from "./client.js";
-import { openTab, until, type Tab } from "./test-helpers/tab.js";
+import { capped, openTab, until, type Tab } from "./test-helpers/tab.js";
 
 // docs/transport.md "An account change".
 
@@ -45,7 +45,12 @@ const saveSpec: EndpointSpec<200, "POST"> = {
   operation: "notes.save",
   route: "POST /api/notes",
   body: { kind: "json", value: { text: "x" } },
+  codes: ["auth_required", "account_mismatch", "stale_version"],
+  noEffect: ["auth_required", "account_mismatch"],
+  preLookup: ["auth_required", "account_mismatch"],
 };
+
+const keyedSaveSpec: EndpointSpec<200, "POST"> = { ...saveSpec, replay: { windowMs: 60_000 } };
 
 const signInSpec: EndpointSpec<200, "POST"> = {
   method: "POST",
@@ -61,14 +66,38 @@ const signInSpec: EndpointSpec<200, "POST"> = {
   setsAccount: true,
 };
 
-const json = (body: unknown, status = 200): Response =>
+/** An httpwire answer; `hint` is the `Account-Hint` it names, none when absent. */
+const json = (body: unknown, status = 200, hint?: string): Response =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+    headers: {
+      "Content-Type": "application/json",
+      "Wire-Version": WIRE,
+      ...(hint === undefined ? {} : { "Account-Hint": `"${hint}"` }),
+    },
   });
 
-const authRequired = (): Response =>
-  json({ code: "auth_required", message: "m", remediation: "r", request_id: "req-1" }, 401);
+const refusal = (code: string, status: number): Response =>
+  json({ code, message: "m", remediation: "r", request_id: "req-1" }, status, "");
+
+const authRequired = (): Response => refusal("auth_required", 401);
+
+/** `f`, after a first answer that names A. */
+function afterA(f: typeof fetch): typeof fetch {
+  let first = true;
+  return (input, init) => {
+    if (first) {
+      first = false;
+      return Promise.resolve(json(["A's note"], 200, HINT_A));
+    }
+    return f(input, init);
+  };
+}
+
+/** Read once through an {@link afterA} `fetch`, which signs this tab's generation in. */
+async function signInAsA(): Promise<void> {
+  await expect(here.clientRequest(notesSpec, decodeNotes)).resolves.toMatchObject({ ok: true });
+}
 
 /** A `fetch` that answers when `release` is called, whatever its signal does meanwhile. */
 function held(answer: () => Response): {
@@ -122,6 +151,46 @@ describe("an account change in this tab", () => {
     await expect(pending).resolves.toEqual(CANCELLED);
   });
 
+  it("refuses a read's no-effect refusal that arrives after it", async () => {
+    const server = held(authRequired);
+    here.configureClient({ fetchFn: server.fetchFn });
+    const pending = here.clientRequest({ ...notesSpec, noEffect: ["auth_required"] }, decodeNotes);
+    await until(() => server.signals.length > 0);
+    here.accountChanged();
+    server.release();
+    await expect(pending).resolves.toEqual(CANCELLED);
+  });
+
+  it("refuses a write's refusal that may have run", async () => {
+    const server = held(() => refusal("stale_version", 412));
+    here.configureClient({ fetchFn: server.fetchFn });
+    const pending = here.clientRequest(saveSpec, decodeNotes);
+    await until(() => server.signals.length > 0);
+    here.accountChanged();
+    server.release();
+    await expect(pending).resolves.toEqual(CANCELLED);
+  });
+
+  it("keeps a keyed write's account_mismatch, which ran nothing and ends the key", async () => {
+    const server = held(() => refusal("account_mismatch", 409));
+    here.configureClient({ fetchFn: server.fetchFn });
+    const intent = here.keyedAction(60_000);
+    const pending = intent.send((key) =>
+      here.clientRequest(keyedSaveSpec, decodeNotes, { key, expect: HINT_A }),
+    );
+    await until(() => server.signals.length > 0);
+    here.accountChanged();
+    server.release();
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      failure: "http",
+      code: "account_mismatch",
+      noEffect: true,
+    });
+    expect(intent.outcome).toBe("notRun");
+    expect(intent.canSend()).toBe(false);
+  });
+
   it("leaves a write in flight to finish, and refuses its answer", async () => {
     const server = held(() => json(["saved"]));
     here.configureClient({ fetchFn: server.fetchFn });
@@ -146,23 +215,108 @@ describe("an account change in this tab", () => {
 describe("a session loss", () => {
   it("is an account change, then onAuthLost, once for answers begun together", async () => {
     const order: string[] = [];
+    const reads = held(authRequired);
+    const writes = held(authRequired);
+    here.configureClient({
+      fetchFn: afterA((input, init) =>
+        (init?.method === "POST" ? writes : reads).fetchFn(input, init),
+      ),
+      authLostCodes: ["auth_required"],
+      onAuthLost: (code) => order.push(`onAuthLost ${code}`),
+    });
+    await signInAsA();
+    here.onAccountChanged(() => order.push("onAccountChanged"));
+    const read = here.clientRequest(notesSpec, decodeNotes);
+    const write = here.clientRequest(saveSpec, decodeNotes);
+    await until(() => reads.signals.length === 1 && writes.signals.length === 1);
+    reads.release();
+    const first = await read;
+    writes.release();
+    const second = await write;
+    expect(first).toMatchObject({ ok: false, failure: "http", code: "auth_required" });
+    expect(second).toMatchObject({
+      ok: false,
+      failure: "http",
+      code: "auth_required",
+      noEffect: true,
+    });
+    expect(order).toEqual(["onAccountChanged", "onAuthLost auth_required"]);
+  });
+
+  it("settles a keyed write the loss refused as notRun", async () => {
     const server = held(authRequired);
     here.configureClient({
-      fetchFn: server.fetchFn,
+      fetchFn: afterA((input, init) =>
+        init?.method === "POST" ? server.fetchFn(input, init) : Promise.resolve(authRequired()),
+      ),
+      authLostCodes: ["auth_required"],
+    });
+    await signInAsA();
+    const intent = here.keyedAction(60_000);
+    const save = intent.send((key) => here.clientRequest(keyedSaveSpec, decodeNotes, { key }));
+    await until(() => server.signals.length > 0);
+    await here.clientRequest(notesSpec, decodeNotes);
+    server.release();
+    await expect(save).resolves.toMatchObject({ failure: "http", code: "auth_required" });
+    expect(intent.outcome).toBe("notRun");
+  });
+
+  it("changes the account once when a reloading listener is refused again", async () => {
+    let sent = 0;
+    const lost: string[] = [];
+    here.configureClient({
+      fetchFn: afterA(() => {
+        sent++;
+        return Promise.resolve(authRequired());
+      }),
+      authLostCodes: ["auth_required"],
+      onAuthLost: (code) => lost.push(code),
+    });
+    await signInAsA();
+    const heard: string[] = [];
+    let reloaded = Promise.resolve();
+    here.onAccountChanged(
+      capped((g) => {
+        heard.push(g);
+        reloaded = here.clientRequest(notesSpec, decodeNotes).then(() => undefined);
+      }),
+    );
+    await here.clientRequest(notesSpec, decodeNotes);
+    await reloaded;
+    expect(heard).toHaveLength(1);
+    expect(sent).toBe(2);
+    expect(lost).toEqual(["auth_required", "auth_required"]);
+  });
+
+  it("calls only onAuthLost for a refusal before any answer named an account", async () => {
+    const order: string[] = [];
+    here.configureClient({
+      fetchFn: () => Promise.resolve(authRequired()),
       authLostCodes: ["auth_required"],
       onAuthLost: (code) => order.push(`onAuthLost ${code}`),
     });
     here.onAccountChanged(() => order.push("onAccountChanged"));
-    const both = Promise.all([
-      here.clientRequest(notesSpec, decodeNotes),
-      here.clientRequest(saveSpec, decodeNotes),
-    ]);
-    await until(() => server.signals.length === 2);
+    await here.clientRequest(notesSpec, decodeNotes);
+    expect(order).toEqual(["onAuthLost auth_required"]);
+  });
+
+  it("lets a sign-in answer while a signed-out read is refused", async () => {
+    const server = held(() => json({ user: "b" }, 200, HINT_B));
+    const heard: string[] = [];
+    here.configureClient({
+      fetchFn: (input, init) =>
+        init?.method === "POST" ? server.fetchFn(input, init) : Promise.resolve(authRequired()),
+      authLostCodes: ["auth_required"],
+    });
+    here.onAccountChanged((g) => heard.push(g));
+    const signIn = here.clientRequest(signInSpec, (v) => v, { expect: "" });
+    await until(() => server.signals.length > 0);
+    await expect(here.clientRequest(notesSpec, decodeNotes)).resolves.toMatchObject({
+      code: "auth_required",
+    });
     server.release();
-    const [first, second] = await both;
-    expect(first).toMatchObject({ ok: false, failure: "http", code: "auth_required" });
-    expect(second).toEqual(CANCELLED);
-    expect(order).toEqual(["onAccountChanged", "onAuthLost auth_required"]);
+    await expect(signIn).resolves.toMatchObject({ ok: true, data: { user: "b" } });
+    expect(heard).toEqual([]);
   });
 
   it("calls neither for a code authLostCodes does not list", async () => {
@@ -232,10 +386,12 @@ describe("two accounts in two tabs", () => {
         return s.loading;
       },
     };
-    f.onAccountChanged(() => {
-      s.notes = [];
-      void s.load();
-    });
+    f.onAccountChanged(
+      capped(() => {
+        s.notes = [];
+        void s.load();
+      }),
+    );
     return s;
   }
 
@@ -283,10 +439,13 @@ describe("two accounts in two tabs", () => {
 
   it("takes a session loss in one tab to the other's listeners and reads", async () => {
     const fake = fakeServer();
-    fake.refuse(notesRow, "auth_required", { status: 401 });
+    fake.answer(notesRow, ["A's note"]);
     tab = await openTab();
     const win = tab.win;
     here.configureClient({ fetchFn: fake.fetch, authLostCodes: ["auth_required"] });
+    await expect(here.clientRequest(notesSpec, decodeNotes)).resolves.toMatchObject({ ok: true });
+    fake.account = "";
+    fake.refuse(notesRow, "auth_required", { status: 401 });
     tab.fetch.configureClient({
       fetchFn: (_input, init) =>
         new Promise((_resolve, reject) => {
@@ -308,5 +467,43 @@ describe("two accounts in two tabs", () => {
     await expect(reading).resolves.toEqual(CANCELLED);
     expect(mine).toHaveLength(1);
     expect(theirs).toEqual(mine);
+  });
+
+  it("changes the account once when both tabs' reloads are refused after a loss", async () => {
+    const fake = fakeServer();
+    fake.answer(notesRow, ["A's note"]);
+    tab = await openTab();
+    let sent = 0;
+    const counted =
+      (f: typeof fetch): typeof fetch =>
+      (input, init) => {
+        sent++;
+        return f(input, init);
+      };
+    here.configureClient({ fetchFn: counted(fake.fetch), authLostCodes: ["auth_required"] });
+    tab.fetch.configureClient({
+      fetchFn: counted(inRealm(tab.win, fake.fetch)),
+      authLostCodes: ["auth_required"],
+    });
+    const one = screenOn(here);
+    const two = screenOn(tab.fetch);
+    const mine: string[] = [];
+    const theirs: string[] = [];
+    here.onAccountChanged((g) => mine.push(g));
+    tab.fetch.onAccountChanged((g) => theirs.push(g));
+    await Promise.all([one.load(), two.load()]);
+    expect(two.notes).toEqual(["A's note"]);
+
+    fake.account = "";
+    fake.refuse(notesRow, "auth_required", { status: 401 });
+    await one.load();
+    await until(() => theirs.length > 0);
+    await Promise.all([one.loading, two.loading]);
+    // Long enough for hundreds of rounds of the loop a signed-out generation could start.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mine).toHaveLength(1);
+    expect(theirs).toEqual(mine);
+    expect(sent).toBe(5);
+    expect(two.notes).toEqual([]);
   });
 });

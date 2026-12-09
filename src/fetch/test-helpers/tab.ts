@@ -41,3 +41,18 @@ export async function until(done: () => boolean): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
 }
+
+/**
+ * `listener`, throwing past its third call: a listener that resubscribes or reloads stops there,
+ * so a delivery or a reload that loops fails on an assertion instead of growing without bound.
+ */
+export function capped(listener: (generation: string) => void): (generation: string) => void {
+  let calls = 0;
+  return (generation) => {
+    calls++;
+    if (calls > 3) {
+      throw new Error("capped: called a fourth time");
+    }
+    listener(generation);
+  };
+}

@@ -22,7 +22,7 @@ configureClient({
 | --- | --- | --- |
 | `onWireChanged` | _(unset)_ | Called as `onWireChanged(specWire, answerWire)` once for each spec version and each other well-formed `Wire-Version` an answer to it carries, the cue to reload the page |
 | `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES` |
-| `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it, after the transport has called [`accountChanged()`](#an-account-change). A bare 401 without an error body never calls it |
+| `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it, for a request begun since the last account change. When an earlier answer since that change named a signed-in account, the transport calls [`accountChanged()`](#an-account-change) first. A bare 401 without an error body never calls it |
 | `fetchFn` | the global `fetch` | Another `fetch`, for tests. It returns the `Response` it got, or its `clone()`. A built `Response` loses the type that marks a stopped redirect |
 
 In tests, `resetActionFramework` from `@cplieger/reactive/actions/testing` undoes the call. Each setting is read once, as an own property of the object you pass. A malformed setting throws a `TypeError`. A throw from `onWireChanged` or `onAuthLost` is logged with `console.error`, and the result it came with stands.
@@ -210,15 +210,15 @@ function onAccountMismatch(from: View): Promise<void> {
 
 ## An account change
 
-A sign-in, a sign-out and a lost session each change who the page reads as. `accountChanged()` tells every tab of the origin, this one included, and returns the new account generation: 32 random lowercase hex digits, minted in the tab that calls it. Call it after a sign-in or sign-out succeeds, and after a single sign-on redirect once the server confirms that a different person is signed in, before any private read applies. The transport calls it itself for a session loss, before `onAuthLost`.
+A sign-in, a sign-out and a lost session each change who the page reads as. `accountChanged()` tells every tab of the origin, this one included, and returns the new account generation: 32 random lowercase hex digits, minted in the tab that calls it. Call it after a sign-in or sign-out succeeds, and after a single sign-on redirect once the server confirms that a different person is signed in, before any private read applies. The transport calls it itself for a session loss, before `onAuthLost`: on the first refusal whose code `authLostCodes` lists, once an answer since the last change has named a signed-in account in its `Account-Hint`. A signed-out page's refusals call only `onAuthLost`, so a listener that reloads after a loss or a sign-out does not change the account again, and a signed-out read refused during a sign-in does not refuse the sign-in's answer.
 
 In every tab, an account change:
 
 - aborts each read (`GET` or `HEAD`) that `clientRequest` has in flight, which answers `cancelled` with `sent: true`;
-- refuses every answer to a request begun before it, read or write, as `cancelled` with `sent: true`, whatever the server answered, so no result of the earlier account reaches the page;
+- refuses every answer to a request begun before it as `cancelled` with `sent: true`, so no result of the earlier account reaches the page. A write's `http` refusal with `noEffect` is kept: nothing ran, and it carries no data;
 - calls each `onAccountChanged` listener with the generation.
 
-A write in flight is not aborted, because aborting cannot unsend it: it runs on the server as the account that sent it, and only its answer is refused. `keyedAction` counts that answer as `mayHaveRun`.
+A write in flight is not aborted, because aborting cannot unsend it: it runs on the server as the account that sent it, and only its answer is refused. `keyedAction` counts a refused answer as `mayHaveRun`, and a kept no-effect refusal as `notRun`.
 
 ```typescript
 import { accountChanged, onAccountChanged } from "@cplieger/reactive/fetch";
@@ -233,9 +233,9 @@ const res = await signIn(credentials);
 if (res.ok) accountChanged();
 ```
 
-`onAccountChanged(listener)` returns the function that removes that subscription. The listener runs in the calling tab before `accountChanged()` returns, and in every other tab when the announcement arrives, through a `BroadcastChannel`. Each tab calls it at most once per generation, and a later change supersedes an earlier one: a generation a tab has already heard is ignored, and a listener that calls `accountChanged()` itself stops the earlier generation reaching the listeners after it. A throw from a listener is logged with `console.error`, and the other listeners still run. A listener that is not a function throws a `TypeError`. Without `BroadcastChannel`, only the calling tab hears a change.
+`onAccountChanged(listener)` returns the function that removes that subscription. The listener runs in the calling tab before `accountChanged()` returns, and in every other tab when the announcement arrives, through a `BroadcastChannel`. Each tab calls it at most once per generation, and a later change supersedes an earlier one: a listener that calls `accountChanged()` itself stops the earlier generation reaching the listeners after it. A listener subscribed while a generation is delivered first hears the next one. A throw from a listener is logged with `console.error`, and the other listeners still run. A listener that is not a function throws a `TypeError`. Without `BroadcastChannel`, only the calling tab hears a change.
 
-When two tabs change the account at the same moment, each can hear the other's generation last, so they can end on different generations. Both have aborted their reads and called their listeners for both changes, so neither keeps the earlier account's data.
+When two tabs change the account at the same moment, each can hear the other's generation last, so they can end on different generations. Both have aborted their reads and called their listeners for both changes, so neither keeps the earlier account's data. The order of generations holds within a tab only: never compare generations across tabs.
 
 The generation is the transport's alone: requests through `createFetch` and the actions' `apiAction` layer are not aborted by it.
 

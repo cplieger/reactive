@@ -1,8 +1,9 @@
 import type { ErrorEnvelope } from "@cplieger/httpwire";
 
-import { accountChanged, generationSignal, _resetAccountForTest } from "./account.js";
+import { accountChanged, currentGeneration, _resetAccountForTest } from "./account.js";
 import { KEY } from "./key.js";
 import {
+  accountHintOf,
   callHook,
   envelopeOf,
   fromApi,
@@ -149,7 +150,10 @@ export interface ClientOpts {
 export interface ClientConfig {
   /** Called once per spec version and other well-formed `Wire-Version` an answer carries. */
   readonly onWireChanged?: (specWire: string, answerWire: string) => void;
-  /** Called with a refusal's code when `authLostCodes` lists it, after {@link accountChanged}. */
+  /**
+   * Called with a refusal's code when `authLostCodes` lists it, for a request begun since the last
+   * account change; after {@link accountChanged} when an earlier answer named a signed-in account.
+   */
   readonly onAuthLost?: (code: string) => void;
   /** The codes that mean the session is gone (access's `AUTH_LOST_CODES`). */
   readonly authLostCodes?: readonly string[];
@@ -515,8 +519,10 @@ const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as co
  * Send one request a generated client built, and answer how it went; never throws. An `undefined`
  * spec, a generated builder's answer to arguments it cannot send, is `invalid` and sends nothing.
  * A spec that is or may be a {@link ConditionalSpec} answers {@link NotModified} too. An
- * {@link accountChanged} aborts a read in flight, and any answer begun before it is `cancelled`.
- * A refusal whose code `authLostCodes` lists calls `accountChanged`, then `onAuthLost`.
+ * {@link accountChanged} aborts a read in flight, and any answer begun before it is `cancelled`
+ * except a write's `http` refusal with `noEffect`. A refusal whose code `authLostCodes` lists
+ * calls `onAuthLost`, after `accountChanged` when an earlier answer since the last change named a
+ * signed-in account.
  */
 export function clientRequest<T, E extends string, S extends number = number>(
   spec: EndpointSpec<S> | undefined,
@@ -534,7 +540,7 @@ export async function clientRequest<T, E extends string>(
   opts?: ClientOpts,
 ): Promise<ClientResult<T, E> | NotModified> {
   const cfg = realm;
-  const generation = generationSignal();
+  const generation = currentGeneration();
   let p: Prepared | undefined;
   try {
     p = spec === undefined ? undefined : prepare(spec, opts);
@@ -552,17 +558,32 @@ export async function clientRequest<T, E extends string>(
     return noAnswer("timeout", false);
   }
   // A write is never aborted, which could not unsend it: only its answer is refused.
-  const { signal, winner } = requestSignal(p.signal, p.timeoutMs, p.write ? undefined : generation);
+  const { signal, winner } = requestSignal(
+    p.signal,
+    p.timeoutMs,
+    p.write ? undefined : generation.signal,
+  );
   const result = await exchange<T, E>(cfg, p, decode, signal, winner);
-  if (generation.aborted) {
-    return noAnswer("cancelled", true);
+  if (generation.signal.aborted) {
+    // A write's refusal that ran nothing holds no data of the earlier account, and keyedAction
+    // needs it to settle notRun rather than mayHaveRun.
+    const ranNothing = p.write && !result.ok && result.failure === "http" && result.noEffect;
+    return ranNothing ? result : noAnswer("cancelled", true);
+  }
+  const hint = "headers" in result ? accountHintOf(result.headers) : "";
+  if (hint !== undefined && hint !== "") {
+    generation.signedIn = true;
   }
   if (
     !result.ok &&
     (result.failure === "http" || result.failure === "refused") &&
     cfg.authLostCodes.has(result.code)
   ) {
-    accountChanged();
+    // Only a generation someone was signed in under can lose a session: minting for a signed-out
+    // one would make every listener that reloads mint again.
+    if (generation.signedIn) {
+      accountChanged();
+    }
     callHook("onAuthLost", cfg.onAuthLost, result.code);
   }
   return result;
