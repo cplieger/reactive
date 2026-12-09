@@ -88,6 +88,17 @@ const slow = defineAction({
 
 Every action is registered for page unload, so a `beforeunload` event cancels all dispatches in flight.
 
+An [account change](transport.md#an-account-change) does not cancel a dispatch. A `run()` that calls `clientRequest` gets `cancelled` with `sent: true` for a request begun before the change, except a write's refusal, which keeps only its status, code and flags, and returns or throws as it does for any other failure. To end the dispatches of the earlier account as `abort()` does, give them a signal the change aborts:
+
+```typescript
+let account = new AbortController();
+onAccountChanged(() => {
+  account.abort();
+  account = new AbortController();
+});
+const handle = save.dispatch(args, { signal: account.signal });
+```
+
 ## Callbacks
 
 `onSuccess`, `onError` and `onSettled` on the definition fire on every dispatch, in the shape of [TanStack Query's mutation callbacks](https://tanstack.com/query/latest/docs/framework/react/guides/mutations):
