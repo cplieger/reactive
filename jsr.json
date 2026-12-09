@@ -12,7 +12,7 @@
     "./router": "./src/router/index.ts"
   },
   "imports": {
-    "@cplieger/httpwire": "npm:@cplieger/httpwire@1.0.0-dev.20"
+    "@cplieger/httpwire": "npm:@cplieger/httpwire@1.0.0-dev.23"
   },
   "publish": {
     "include": [
