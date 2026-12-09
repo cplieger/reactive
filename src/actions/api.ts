@@ -507,6 +507,9 @@ async function sendCall<T>(
  * of 0 marks a transport failure (`code: network | timeout | cancelled |
  * invalid | redirect`); any other status is a real HTTP response.
  */
+/** The default words for an enveloped refusal the app does not word itself. */
+const REFUSED = "The server refused the request";
+
 function actionErrorFromApiErr(err: ApiErr): ActionError {
   const { status, error, code } = err;
   if (status === 0) {
@@ -529,7 +532,8 @@ function actionErrorFromApiErr(err: ApiErr): ActionError {
   if (code !== undefined) {
     opts.code = code;
   }
-  return new ActionError(error, opts);
+  // An envelope's message is developer text: the app words its code through `error` or `decodeError`.
+  return new ActionError(err.serverMessage === undefined ? error : REFUSED, opts);
 }
 
 /** `path` joined to `baseUrl` and resolved against the page's base URL, where the runtime has one. */

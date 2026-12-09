@@ -315,6 +315,17 @@ describe("requestRaw and an answer not from this API", () => {
   });
 });
 
+describe("requestRaw and a refusal from this API", () => {
+  it("keeps a refusal's envelope message for developers, not as its error", async () => {
+    const r = await createFetch({
+      fetchFn: server({ status: 409, body: envelope("note_locked"), wire: WIRE }).fetchFn,
+      wireVersion: WIRE,
+    }).requestRaw("GET", "/api/x");
+    expect(r).toMatchObject({ status: 409, code: "note_locked", error: "HTTP 409" });
+    expect(r).toHaveProperty("serverMessage", "m");
+  });
+});
+
 describe("requestRaw's expect", () => {
   it.each([
     ["a hint", "AAAAAAAAAAAAAAAAAAAAAA", '"AAAAAAAAAAAAAAAAAAAAAA"'],

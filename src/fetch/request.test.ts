@@ -280,6 +280,33 @@ describe("requestRaw — non-2xx responses", () => {
     expect(r).toMatchObject({ ok: false, status: 400, error: "HTTP 400" });
   });
 
+  it("keeps an error envelope's message as serverMessage, and only an envelope's", async () => {
+    const bodies = [
+      JSON.stringify({ code: "note_locked", message: "Note is locked", request_id: "q" }),
+      JSON.stringify({ error: "Not found" }),
+      JSON.stringify({ message: "Not found" }),
+      "<html>oops</html>",
+      "",
+    ];
+    const got: unknown[] = [];
+    for (const body of bodies) {
+      const fx = createFetch({ fetchFn: stubFetch(new Response(body, { status: 409 })) });
+      const r = await fx.requestRaw("GET", "/x");
+      got.push(
+        r.ok
+          ? r
+          : { error: r.error, ...("serverMessage" in r && { serverMessage: r.serverMessage }) },
+      );
+    }
+    expect(got).toStrictEqual([
+      { error: "HTTP 409", serverMessage: "Note is locked" },
+      { error: "Not found" },
+      { error: "HTTP 409" },
+      { error: "HTTP 409" },
+      { error: "HTTP 409" },
+    ]);
+  });
+
   it("prefers snake_case request_id over camelCase requestId when both are present", async () => {
     const fetchFn = stubFetch(
       new Response(JSON.stringify({ error: "boom", request_id: "snake-1", requestId: "camel-2" }), {

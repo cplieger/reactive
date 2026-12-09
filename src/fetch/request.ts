@@ -351,7 +351,7 @@ export function envelopeOf(bytes: ArrayBuffer): ErrorEnvelope | undefined {
 }
 
 /**
- * Parse a non-2xx response body, lifting error / code / request_id fields. From an httpwire API
+ * Parse a non-2xx response body, lifting error / code / message / request_id fields. From an httpwire API
  * (`wire`) a code counts only from a JSON envelope httpwire's `decodeEnvelope` accepts, as the
  * client contract's rules 7 and 8 read one; any other body is `unexpected`. A body that cannot be
  * read rejects, as a 2xx one does.
@@ -366,6 +366,7 @@ async function parseErrorResponse(
   const redirected = res.redirected;
   let error = `HTTP ${status}`;
   let code: string | undefined;
+  let serverMessage: string | undefined;
   let requestId: string | undefined;
   let parsed: unknown;
   let text: string;
@@ -393,6 +394,10 @@ async function parseErrorResponse(
       if (typeof codeField === "string") {
         code = codeField;
       }
+      const messageField = parsed["message"];
+      if (code !== undefined && typeof messageField === "string") {
+        serverMessage = messageField;
+      }
       const ridField = parsed["request_id"] ?? parsed["requestId"];
       if (typeof ridField === "string") {
         requestId = ridField;
@@ -401,7 +406,8 @@ async function parseErrorResponse(
   } catch {
     // Non-JSON / empty error body: keep the `HTTP <status>` fallback.
   }
-  const err = makeErr(status, error, code, requestId, res.headers, parsed);
+  const base = makeErr(status, error, code, requestId, res.headers, parsed);
+  const err = serverMessage === undefined ? base : { ...base, serverMessage };
   return redirected ? { ...err, redirected: true } : err;
 }
 

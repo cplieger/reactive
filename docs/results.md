@@ -15,6 +15,7 @@ This page lists what every request returns, for a developer writing the code tha
 | `error` | `ApiErr` | A readable message |
 | `code` | `ApiErr` | One of the library codes below, or a code the server sent |
 | `requestId` | `ApiErr` | The `request_id` or `requestId` field of a JSON error body |
+| `serverMessage` | `ApiErr` | An error envelope's `message`, developer text never shown by default. See [Error responses](#error-responses) |
 | `headers` | `ApiErr` | The response `Headers` whenever a response arrived. Absent when `status` is 0 |
 | `body` | `ApiErr` | The parsed JSON body of a failed response, of any shape. Absent on a non-JSON or empty body, on `unexpected` and when `status` is 0 |
 | `sent` | `ApiErr` | On `network`, `timeout` and `cancelled`: whether `fetch` was called, so a write may have run. `false` when your signal was already aborted or `timeoutMs` is 0. Absent on every other failure |
@@ -38,7 +39,7 @@ A `decode` error message starts with `response not JSON:` or `response shape mis
 
 ## Error responses
 
-For a non-2xx response, the library reads the body as JSON when it can. A string `error` field becomes `error`, a string `code` field becomes `code`, and a string `request_id` or `requestId` field becomes `requestId`. Without them, `error` is `HTTP <status>`. A body that cannot be read at all is not an empty body: the failure is `network` (or `timeout` or `cancelled`) with `sent: true`, as for a 2xx. The response headers are always kept, so a rate limit's `Retry-After` is readable:
+For a non-2xx response, the library reads the body as JSON when it can. A string `error` field becomes `error`, a string `code` field becomes `code`, and a string `request_id` or `requestId` field becomes `requestId`. Without them, `error` is `HTTP <status>`. When the body has a string `code` and a string `message`, as an error envelope from httpwire or toolbelt does, `message` becomes `serverMessage`. It is the server's text for a developer, for logs, the console or a developer's error view, and nothing renders it by default: the UI words each `code` itself. It never becomes `error`. A body that cannot be read at all is not an empty body: the failure is `network` (or `timeout` or `cancelled`) with `sent: true`, as for a 2xx. The response headers are always kept, so a rate limit's `Retry-After` is readable:
 
 ```typescript
 const res = await api.apiGetRaw("/items");

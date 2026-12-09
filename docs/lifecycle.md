@@ -25,7 +25,7 @@ A throw from `onSuccess`, `onError`, `onSettled`, `rollback` or a notification m
 - `configure({})` turns notifications off on purpose, for tests or a headless page, and never warns.
 - `success` on a definition sets the success message. With no `success`, nothing is shown.
 - `error` on a definition sets the error message. A string becomes `"<your text>: <error message>"`, a function returns the whole message, and `false` shows nothing.
-- With no `error`, the message is built from the last part of the action name, so `chat.delete` shows `"Delete failed: <error message>"`.
+- With no `error`, the message is built from the last part of the action name, so `chat.delete` shows `"Delete failed: <error message>"`. An `apiAction` refusal answered with an error envelope has the error message `The server refused the request`, never the envelope's `message`; an `error` function or `decodeError` words its code ([Decoding responses](http.md#decoding-responses)).
 - When the error passes the action's `retryable` classifier and may be resent, `error(msg, retry)` also receives a retry handler. `retry.onClick()` runs the failed dispatch's attempt again with the same arguments, through the API layer that dispatch used, and joins no other dispatch; a keyed one resends the request it prepared, under its key. `retry.until`, when set, is the `Date.now()` at which a click stops sending, so the display can retire the button. [Writes that may have run](#writes-that-may-have-run) and [Sensitive actions](#sensitive-actions) list the errors that get none.
 - `dispatch(args, { silent: true })` skips the success message for one call. Errors still show.
 
