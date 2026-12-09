@@ -22,7 +22,7 @@ configureClient({
 | --- | --- | --- |
 | `onWireChanged` | _(unset)_ | Called as `onWireChanged(specWire, answerWire)` once for each spec version and each other well-formed `Wire-Version` an answer to it carries, the cue to reload the page |
 | `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES` |
-| `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it, for a request begun since the last account change. When an earlier answer since that change named a signed-in account, the transport calls [`accountChanged()`](#an-account-change) first. A bare 401 without an error body never calls it |
+| `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it, for a request begun since the last account change. When this tab or another saw the lost session signed in since that change, the transport calls [`accountChanged()`](#an-account-change) first. A bare 401 without an error body never calls it |
 | `fetchFn` | the global `fetch` | Another `fetch`, for tests. It returns the `Response` it got, or its `clone()`. A built `Response` loses the type that marks a stopped redirect |
 
 In tests, `resetActionFramework` from `@cplieger/reactive/actions/testing` undoes the call. Each setting is read once, as an own property of the object you pass. A malformed setting throws a `TypeError`. A throw from `onWireChanged` or `onAuthLost` is logged with `console.error`, and the result it came with stands.
@@ -123,13 +123,14 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the client can no longer count on a replay: the server answers a request under the key `idempotency_record_expired` while it keeps the key's record, and runs it as new once it has dropped it. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on, and send that same request every time:
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the client can no longer count on a replay: the server answers a request under the key `idempotency_record_expired` while it keeps the key's record, and runs it as new once it has dropped it. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on read when the person presses, and send that same request every time. A resend after an account change then carries the earlier account's hint, and the server refuses it with `account_mismatch` instead of running it as the new account:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
 
 const intent = keyedAction(spec.replay.windowMs);
-const request = (key: string) => clientRequest(spec, decodeNote, { key, expect: view.expect });
+const expect = view.expect;
+const request = (key: string) => clientRequest(spec, decodeNote, { key, expect });
 const res = await intent.send(request);
 if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 ```
@@ -148,29 +149,32 @@ A draft kept across reloads saves its intent in `sessionStorage`, one entry per 
 
 ```typescript
 const entry = `intent:${draft.id}`;
+const expect = view.expect;
 const request = (key: string) => {
   sessionStorage.setItem(entry, JSON.stringify({
     key, firstSentAt: intent.firstSentAt, operation: spec.operation,
-    account: view.expect, body: JSON.stringify(draft.body),
+    account: expect, body: JSON.stringify(draft.body),
   }));
-  return clientRequest(spec, decodeNote, { key, expect: view.expect });
+  return clientRequest(spec, decodeNote, { key, expect });
 };
 const res = await intent.send(request);
 if (intent.outcome === "done" || intent.outcome === "notRun") sessionStorage.removeItem(entry);
 else if (!intent.canSend()) markCheckOnly(entry);
 ```
 
-On reload, restore the entry only when it is this request, else treat the draft as unsent:
+On reload, restore the entry only when it is this request and this account's, else treat the draft as unsent:
 
 ```typescript
 const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null");
-const same = saved?.operation === spec.operation && saved?.body === JSON.stringify(draft.body);
+const foreign = saved !== null && saved.account !== view.expect;
+const same = !foreign && saved?.operation === spec.operation && saved?.body === JSON.stringify(draft.body);
 const intent = same ? keyedAction(spec.replay.windowMs, saved) : undefined;
-const checkOnly = saved !== null && (saved.checkOnly === true || saved.account !== view.expect);
+const checkOnly = !foreign && saved?.checkOnly === true;
 ```
 
 - `keyedAction(windowMs, saved)` restores `{key, firstSentAt}` as `mayHaveRun`, so the person's resend carries the same key and `canSend()` still ends at the saved window. A saved key that is not 22 to 255 letters, digits, `-` and `_`, or a `firstSentAt` that is not a finite number, throws a `TypeError`.
-- An entry marked check-only, or one saved under another account, is never sent: show the draft and ask the person to check what the write did.
+- An entry saved under another account is that account's: neither show its draft nor send it, and keep it until that account is signed in again. Use the saved request, with its saved `account` as `expect`, when it is.
+- An entry marked check-only is never sent: show the draft and ask the person to check what the write did.
 - An entry past its window restores with `canSend()` false. Drop its key but keep the draft: a new send of it is a new intent.
 
 These results settle `mayHaveRun`:
@@ -210,15 +214,18 @@ function onAccountMismatch(from: View): Promise<void> {
 
 ## An account change
 
-A sign-in, a sign-out and a lost session each change who the page reads as. `accountChanged()` tells every tab of the origin, this one included, and returns the new account generation: 32 random lowercase hex digits, minted in the tab that calls it. Call it after a sign-in or sign-out succeeds, and after a single sign-on redirect once the server confirms that a different person is signed in, before any private read applies. The transport calls it itself for a session loss, before `onAuthLost`: on the first refusal whose code `authLostCodes` lists, once an answer since the last change has named a signed-in account in its `Account-Hint`. A signed-out page's refusals call only `onAuthLost`, so a listener that reloads after a loss or a sign-out does not change the account again, and a signed-out read refused during a sign-in does not refuse the sign-in's answer.
+A sign-in, a sign-out and a lost session each change who the page reads as. `accountChanged()` tells every tab of the origin, this one included, and returns the new account generation: 32 random lowercase hex digits, minted in the tab that calls it. Call it after a sign-in or sign-out succeeds, and after a single sign-on redirect once the server confirms that a different person is signed in, before any private read applies.
+
+The transport calls it itself for a session loss, before `onAuthLost`, on the first refusal whose code `authLostCodes` lists once the session was seen signed in since the last change, in this tab or another. A session is seen signed in when an answer names its account in `Account-Hint`, or when a successful sign-in answer (a `setsAccount` request) named one before the `accountChanged()` that followed it. An API key names no account, so a key is seen signed in when a read or write on a row whose `codes` include a code `authLostCodes` lists succeeds. Two keys both name no account, so the transport cannot tell one key from another: a page that changes its key calls `accountChanged()` itself. A signed-out page's refusals call only `onAuthLost`, so a listener that reloads after a loss or a sign-out does not change the account again, and a signed-out read refused during a sign-in does not refuse the sign-in's answer. A refusal to a request begun before the last change is refused like any late answer and calls neither.
 
 In every tab, an account change:
 
-- aborts each read (`GET` or `HEAD`) that `clientRequest` has in flight, which answers `cancelled` with `sent: true`;
-- refuses every answer to a request begun before it as `cancelled` with `sent: true`, so no result of the earlier account reaches the page. A write's `http` refusal with `noEffect` is kept: nothing ran, and it carries no data;
+- aborts each read (`GET` or `HEAD`) that `clientRequest` has in flight, its body included, which answers `cancelled` with `sent: true`;
+- refuses every answer to a request begun before it as `cancelled` with `sent: true`. It is checked when the headers arrive, before your `decode` runs and before the result is returned, so neither `decode`, `onWireChanged` nor your code sees the earlier account's answer;
+- keeps a write's `http` or `refused` refusal begun before it with only its `status`, `code`, `noEffect` and `preLookup`: its envelope keeps the code and no text, and its `headers` are empty, so `keyedAction` still settles it and ends its key without the earlier account's message, detail, upstream text or `Account-Hint` reaching the page;
 - calls each `onAccountChanged` listener with the generation.
 
-A write in flight is not aborted, because aborting cannot unsend it: it runs on the server as the account that sent it, and only its answer is refused. `keyedAction` counts a refused answer as `mayHaveRun`, and a kept no-effect refusal as `notRun`.
+A write in flight is not aborted, because aborting cannot unsend it: it runs on the server as the account that sent it, and only its answer is refused. `keyedAction` counts a refused success as `mayHaveRun`.
 
 ```typescript
 import { accountChanged, onAccountChanged } from "@cplieger/reactive/fetch";
@@ -233,9 +240,15 @@ const res = await signIn(credentials);
 if (res.ok) accountChanged();
 ```
 
-`onAccountChanged(listener)` returns the function that removes that subscription. The listener runs in the calling tab before `accountChanged()` returns, and in every other tab when the announcement arrives, through a `BroadcastChannel`. Each tab calls it at most once per generation, and a later change supersedes an earlier one: a listener that calls `accountChanged()` itself stops the earlier generation reaching the listeners after it. A listener subscribed while a generation is delivered first hears the next one. A throw from a listener is logged with `console.error`, and the other listeners still run. A listener that is not a function throws a `TypeError`. Without `BroadcastChannel`, only the calling tab hears a change.
+`onAccountChanged(listener)` returns the function that removes that subscription. The listener runs in the calling tab before `accountChanged()` returns. In every other tab it runs when the announcement arrives through a `BroadcastChannel`, or when that tab's transport first finds the change in `localStorage`, whichever is first. Each tab calls it at most once per generation, and a later change supersedes an earlier one: a listener that calls `accountChanged()` itself, directly or from an abort it caused, stops the earlier generation reaching the listeners after it. A listener subscribed while a generation is delivered first hears the next one. A throw from a listener is logged with `console.error`, and the other listeners still run. A listener that is not a function throws a `TypeError`.
 
-When two tabs change the account at the same moment, each can hear the other's generation last, so they can end on different generations. Both have aborted their reads and called their listeners for both changes, so neither keeps the earlier account's data. The order of generations holds within a tab only: never compare generations across tabs.
+### Other tabs
+
+`accountChanged()` stores the generation in `localStorage` before it posts it, and every tab's transport reads the stored generation before it hands an answer to `decode` or to you. A tab takes a stored generation it has not heard on that read, on the `storage` event, on the message and on `pageshow`, so a page restored from the back/forward cache catches up when it is shown. When two tabs change the account at the same moment, every tab ends on the generation stored last, after calling its listeners for both. Without `BroadcastChannel` a tab hears the change through `localStorage` alone, and without both only the calling tab hears it.
+
+The browser gives no order across tab processes: the HTML standard "does not define the interaction with other agent clusters in a multiprocess user agent" and tells authors to "assume that there is no locking mechanism" ([Web storage](https://html.spec.whatwg.org/multipage/webstorage.html#dom-localstorage)). So across tab processes, an answer begun under the earlier account can be applied in another tab until that tab receives the change, and the change then clears it. That tab was already showing the earlier account, and its listeners clear what it applied. To keep the earlier account's screen out of the back/forward cache too, clear private DOM on `pagehide` and, on a `pageshow` whose `persisted` is true, check who is signed in before showing it again.
+
+Keep private API answers out of a service worker's cache: a cached answer reaches a new account's read without the server. The order of generations holds within a tab only: never compare generations across tabs, only test them for equality.
 
 The generation is the transport's alone: requests through `createFetch` and the actions' `apiAction` layer are not aborted by it.
 

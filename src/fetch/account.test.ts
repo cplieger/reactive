@@ -35,6 +35,16 @@ describe("accountChanged", () => {
     }
   });
 
+  it("writes the 16 bytes crypto.getRandomValues gives as hex", () => {
+    vi.spyOn(crypto, "getRandomValues").mockImplementation((a) => {
+      if (a instanceof Uint8Array) {
+        a.forEach((_, i) => (a[i] = i * 17));
+      }
+      return a;
+    });
+    expect(accountChanged()).toBe("00112233445566778899aabbccddeeff");
+  });
+
   it("calls this tab's listeners with the generation before it returns", () => {
     const { heard, listener } = recorder();
     onAccountChanged(listener);
@@ -151,6 +161,26 @@ describe("across tabs", () => {
     await until(() => here.heard.length > 1);
     expect(here.heard).toEqual([g, h]);
     expect(there.heard).toEqual([g, h]);
+  });
+
+  it("reaches a tab without BroadcastChannel through the stored generation", async () => {
+    tab = await openTab((win) => {
+      (win as { BroadcastChannel?: unknown }).BroadcastChannel = undefined;
+    });
+    const there = recorder();
+    tab.fetch.onAccountChanged(there.listener);
+    const g = accountChanged();
+    await until(() => there.heard.length > 0);
+    expect(there.heard).toEqual([g]);
+  });
+
+  it("takes the stored generation when a page is shown again", () => {
+    const { heard, listener } = recorder();
+    onAccountChanged(listener);
+    localStorage.setItem(CHANNEL, GEN_A);
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(heard).toEqual([GEN_A]);
   });
 
   it("ignores a message that is not a generation", async () => {

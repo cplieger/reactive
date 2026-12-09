@@ -9,9 +9,9 @@ export interface Tab {
 
 /**
  * Open a frame on vitest.config.ts's same-origin `/__redirect/page/<id>`, whose `location` an
- * `EndpointSpec` path resolves against, and import `/fetch` there.
+ * `EndpointSpec` path resolves against, and import `/fetch` there after `before` ran on its window.
  */
-export async function openTab(): Promise<Tab> {
+export async function openTab(before?: (win: Window & typeof globalThis) => void): Promise<Tab> {
   const frame = document.createElement("iframe");
   frame.src = `/__redirect/page/${crypto.randomUUID()}`;
   const loaded = new Promise((resolve) => {
@@ -20,6 +20,7 @@ export async function openTab(): Promise<Tab> {
   document.body.append(frame);
   await loaded;
   const win = frame.contentWindow as Window & typeof globalThis;
+  before?.(win);
   // A Function of the frame's realm imports into the frame's own module map.
   const load = new win.Function("url", "return import(url)") as (url: string) => Promise<unknown>;
   const fetch = (await load(new URL("../index.ts", import.meta.url).href)) as typeof Fetch;
@@ -54,5 +55,52 @@ export function capped(listener: (generation: string) => void): (generation: str
       throw new Error("capped: called a fourth time");
     }
     listener(generation);
+  };
+}
+
+/**
+ * Hold the account announcements `win` hears, its channel's messages and its storage events,
+ * until `deliver()`: a tab whose announcement is still in flight. Call it before `win` imports
+ * `/fetch`, through {@link openTab}'s `before`.
+ */
+export function holdAnnouncements(win: Window & typeof globalThis): { deliver(): void } {
+  const held: (() => void)[] = [];
+  let holding = true;
+  const hold =
+    (listener: EventListener): EventListener =>
+    (e) => {
+      if (holding) {
+        held.push(() => {
+          listener(e);
+        });
+      } else {
+        listener(e);
+      }
+    };
+  const Channel = win.BroadcastChannel;
+  win.BroadcastChannel = class extends Channel {
+    override addEventListener(
+      type: string,
+      listener: EventListener,
+      opts?: AddEventListenerOptions,
+    ): void {
+      super.addEventListener(type, hold(listener), opts);
+    }
+  };
+  const add = win.addEventListener.bind(win);
+  win.addEventListener = ((
+    type: string,
+    listener: EventListener,
+    opts?: AddEventListenerOptions,
+  ) => {
+    add(type, type === "storage" ? hold(listener) : listener, opts);
+  }) as typeof win.addEventListener;
+  return {
+    deliver: () => {
+      holding = false;
+      for (const run of held.splice(0)) {
+        run();
+      }
+    },
   };
 }

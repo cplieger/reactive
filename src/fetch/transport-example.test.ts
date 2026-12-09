@@ -42,7 +42,10 @@ const specOf = (draft: Draft): EndpointSpec => ({
   replay: { windowMs: WINDOW },
 });
 
-function restore(draft: Draft, view: View): { intent?: KeyedAction; checkOnly: boolean } {
+function restore(
+  draft: Draft,
+  view: View,
+): { intent?: KeyedAction; checkOnly: boolean; foreign: boolean } {
   const spec = specOf(draft);
   const saved = JSON.parse(sessionStorage.getItem(`intent:${draft.id}`) ?? "null") as {
     operation?: string;
@@ -52,15 +55,19 @@ function restore(draft: Draft, view: View): { intent?: KeyedAction; checkOnly: b
     key: string;
     firstSentAt: number;
   } | null;
-  const same = saved?.operation === spec.operation && saved.body === JSON.stringify(draft.body);
+  const foreign = saved !== null && saved.account !== view.expect;
+  const same =
+    !foreign && saved?.operation === spec.operation && saved.body === JSON.stringify(draft.body);
   const intent = same ? keyedAction(WINDOW, saved) : undefined;
-  const checkOnly = saved !== null && (saved.checkOnly === true || saved.account !== view.expect);
-  return { ...(intent !== undefined && { intent }), checkOnly };
+  const checkOnly = !foreign && saved?.checkOnly === true;
+  return { ...(intent !== undefined && { intent }), checkOnly, foreign };
 }
 
-async function send(intent: KeyedAction, draft: Draft, view: View) {
+/** The documented press: the request is built once, with the account `view()` had then. */
+function press(intent: KeyedAction, draft: Draft, view: () => View) {
   const spec = specOf(draft);
   const entry = `intent:${draft.id}`;
+  const expect = view().expect;
   const request = (key: string) => {
     sessionStorage.setItem(
       entry,
@@ -68,17 +75,23 @@ async function send(intent: KeyedAction, draft: Draft, view: View) {
         key,
         firstSentAt: intent.firstSentAt,
         operation: spec.operation,
-        account: view.expect,
+        account: expect,
         body: JSON.stringify(draft.body),
       }),
     );
-    return clientRequest(spec, (v) => v, { key, expect: view.expect });
+    return clientRequest(spec, (v) => v, { key, expect });
   };
-  const res = await intent.send(request);
-  if (intent.outcome === "done" || intent.outcome === "notRun") {
-    sessionStorage.removeItem(entry);
-  }
-  return res;
+  return async () => {
+    const res = await intent.send(request);
+    if (intent.outcome === "done" || intent.outcome === "notRun") {
+      sessionStorage.removeItem(entry);
+    }
+    return res;
+  };
+}
+
+function send(intent: KeyedAction, draft: Draft, view: View) {
+  return press(intent, draft, () => view)();
 }
 
 describe("the documented keyed draft", () => {
@@ -126,14 +139,63 @@ describe("the documented keyed draft", () => {
   it("restores nothing for a fresh draft, which stays sendable", () => {
     expect(restore({ id: "fresh", body: { text: "new" } }, { expect: "ada" })).toEqual({
       checkOnly: false,
+      foreign: false,
     });
   });
 
-  it("restores a draft saved under another account as check-only", async () => {
+  it("restores no intent of a draft saved under another account, and marks it foreign", async () => {
     configureClient({ fetchFn: () => Promise.reject(new TypeError("lost")) });
     const draft = { id: "a", body: { text: "one" } };
     await send(keyedAction(WINDOW), draft, { expect: "ada" });
-    expect(restore(draft, { expect: "bob" }).checkOnly).toBe(true);
+    expect(restore(draft, { expect: "bob" })).toEqual({ checkOnly: false, foreign: true });
+    expect(restore(draft, { expect: "ada" }).intent).toBeDefined();
+  });
+
+  it("resends with the press's account after another signs in, which the server refuses", async () => {
+    const page: { view: View } = { view: { expect: "ada" } };
+    let runs = 0;
+    const sentExpect: (string | null)[] = [];
+    configureClient({
+      fetchFn: (_url, init) => {
+        const expected = new Headers(init?.headers).get("Account-Expect");
+        sentExpect.push(expected);
+        if (sentExpect.length === 1) {
+          return Promise.reject(new TypeError("never reached the server"));
+        }
+        const signedIn = `"${page.view.expect}"`;
+        if (expected !== signedIn) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                code: "account_mismatch",
+                message: "m",
+                remediation: "r",
+                request_id: "q",
+              }),
+              {
+                status: 409,
+                headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+              },
+            ),
+          );
+        }
+        runs++;
+        return Promise.resolve(
+          new Response("{}", {
+            headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+          }),
+        );
+      },
+    });
+    const intent = keyedAction(WINDOW);
+    const resend = press(intent, { id: "a", body: { text: "ada's" } }, () => page.view);
+    await resend();
+    expect(intent.canSend()).toBe(true);
+    page.view = { expect: "bob" };
+    await expect(resend()).resolves.toMatchObject({ failure: "http", code: "account_mismatch" });
+    expect(sentExpect).toEqual(['"ada"', '"ada"']);
+    expect(runs).toBe(0);
+    expect(intent.canSend()).toBe(false);
   });
 });
 
