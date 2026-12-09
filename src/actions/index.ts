@@ -50,6 +50,7 @@ export type {
   ActionInstance,
   ActionLifecycleStatus,
   ActionOutcome,
+  ActionWaiting,
   DispatchHandle,
   DispatchOptions,
   NotificationSpec,

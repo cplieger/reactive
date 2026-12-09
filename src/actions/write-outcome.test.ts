@@ -3,7 +3,14 @@ import { describe, expect, it } from "vitest";
 import { WIRE_CODES } from "@cplieger/httpwire";
 
 import { ActionError } from "./error.js";
-import { failedAttempt, MAY_HAVE_RUN, NO_LISTS, writeOutcome } from "./write-outcome.js";
+import {
+  attemptOf,
+  failedAttempt,
+  MAY_HAVE_RUN,
+  NO_LISTS,
+  refused,
+  writeOutcome,
+} from "./write-outcome.js";
 import type { Lists, WriteOutcome } from "./write-outcome.js";
 
 const lists = (noEffect: string[], preLookup: string[] = []): Lists => ({
@@ -78,6 +85,27 @@ const ROWS: [string, Failure, Lists, Answer, Answer][] = [
     { status: 409, code: "idempotency_in_flight", body: {} },
     lists(["idempotency_in_flight"], ["idempotency_in_flight"]),
     "mayHaveRun",
+    "mayHaveRun",
+  ],
+  [
+    "W23 action_unresolved 409, unlisted",
+    { status: 409, code: "action_unresolved", body: {} },
+    NO_LISTS,
+    "notRun",
+    "notRun",
+  ],
+  [
+    "W23 action_unresolved 409, listed before the lookup",
+    { status: 409, code: "action_unresolved", body: {} },
+    lists(["action_unresolved"], ["action_unresolved"]),
+    "notRun",
+    "notRun",
+  ],
+  [
+    "W26 action_unresolved 400",
+    { status: 400, code: "action_unresolved", body: {} },
+    NO_LISTS,
+    "copy",
     "mayHaveRun",
   ],
   [
@@ -190,16 +218,32 @@ describe("writeOutcome", () => {
 });
 
 describe("failedAttempt", () => {
-  const call = { keyed: true, windowMs: 1000, manualRetry: false };
+  const call = { keyed: true, windowMs: 1000, httpwire: false };
 
   it("marks a mayHaveRun once, records it, and gives a keyed row its deadline", () => {
     const sends = { firstAt: 5000, uncertain: false };
-    const err = failedAttempt(sends, { message: "lost", code: "network" }, "mayHaveRun", call);
+    const err = failedAttempt(
+      sends,
+      { error: { message: "lost", code: "network" }, outcome: "mayHaveRun" },
+      call,
+    );
     expect(err).toBeInstanceOf(ActionError);
     expect(err.message).toBe(`lost: ${MAY_HAVE_RUN}`);
     expect([err.mayHaveRun, err.replayUntil, sends.uncertain]).toEqual([true, 6000, true]);
-    const again = failedAttempt(sends, { message: err.message }, "mayHaveRun", call);
+    const again = failedAttempt(
+      sends,
+      { error: { message: err.message }, outcome: "mayHaveRun" },
+      call,
+    );
     expect(again.message).toBe(err.message);
+  });
+
+  it("records half the window past the first send's monotonic time as the replay bound", () => {
+    const sends = { firstAt: 5000, firstMono: 200, uncertain: false };
+    const err = failedAttempt(sends, { error: { message: "lost" }, outcome: "mayHaveRun" }, call);
+    expect(attemptOf(err)).toEqual({ replayBound: 700 });
+    const ran = failedAttempt(sends, { error: { message: "x" }, outcome: "notRun" }, call);
+    expect(attemptOf(ran)).toEqual({});
   });
 
   it("keeps a hook's mayHaveRun, final and manualRetry over a notRun outcome", () => {
@@ -207,15 +251,17 @@ describe("failedAttempt", () => {
     const err = failedAttempt(
       sends,
       {
-        message: "x",
-        status: 400,
-        mayHaveRun: true,
-        final: true,
-        manualRetry: true,
-        replayUntil: 1,
+        error: {
+          message: "x",
+          status: 400,
+          mayHaveRun: true,
+          final: true,
+          manualRetry: true,
+          replayUntil: 1,
+        },
+        outcome: "notRun",
       },
-      "notRun",
-      { keyed: true, windowMs: 1000, manualRetry: false },
+      call,
     );
     expect([err.mayHaveRun, err.final, err.manualRetry, err.replayUntil]).toEqual([
       true,
@@ -228,31 +274,33 @@ describe("failedAttempt", () => {
 
   it("settles the sends on notRun and gives no deadline to an unkeyed or windowless row", () => {
     const sends = { firstAt: 5000, uncertain: true };
-    const ran = failedAttempt(sends, { message: "x", status: 409 }, "notRun", call);
+    const ran = failedAttempt(
+      sends,
+      { error: { message: "x", status: 409 }, outcome: "notRun" },
+      call,
+    );
     expect([ran.mayHaveRun, ran.replayUntil, sends.uncertain]).toEqual([
       undefined,
       undefined,
       false,
     ]);
-    const unkeyed = failedAttempt(sends, { message: "x" }, "mayHaveRun", { ...call, keyed: false });
-    const windowless = failedAttempt(sends, { message: "x" }, "mayHaveRun", {
-      ...call,
-      windowMs: undefined,
-    });
+    const lost = { error: { message: "x" }, outcome: "mayHaveRun" } as const;
+    const unkeyed = failedAttempt(sends, lost, { ...call, keyed: false });
+    const windowless = failedAttempt(sends, lost, { ...call, windowMs: undefined });
     expect([unkeyed.replayUntil, windowless.replayUntil]).toEqual([undefined, undefined]);
   });
 
-  it("sets manualRetry from the call and keeps status, code and cause", () => {
+  it("keeps status, code and cause, and leaves an httpwire failure to a person unless the row replays", () => {
     const cause = new Error("c");
-    const err = failedAttempt(
-      { uncertain: false },
-      { message: "x", status: 409, code: "k", cause },
-      "notRun",
-      {
-        ...call,
-        manualRetry: true,
-      },
-    );
+    const f = {
+      error: { message: "x", status: 409, code: "k", cause },
+      outcome: "notRun",
+    } as const;
+    const err = failedAttempt({ uncertain: false }, f, {
+      ...call,
+      windowMs: undefined,
+      httpwire: true,
+    });
     expect([err.status, err.code, err.cause, err.manualRetry, err.message]).toEqual([
       409,
       "k",
@@ -260,5 +308,33 @@ describe("failedAttempt", () => {
       true,
       "x",
     ]);
+    expect(
+      failedAttempt({ uncertain: false }, f, { ...call, httpwire: true }).manualRetry,
+    ).not.toBe(true);
+  });
+
+  it("leaves a refusal of a keyed row that replays to a person, on either layer", () => {
+    const f = { error: { message: "x", status: 429 }, outcome: "notRun", refused: true } as const;
+    for (const httpwire of [false, true]) {
+      expect(failedAttempt({ uncertain: false }, f, { ...call, httpwire }).manualRetry).toBe(true);
+    }
+  });
+});
+
+describe("refused", () => {
+  it.each([
+    [{ status: 400 }, true],
+    [{ status: 409, code: "stale_version", body: {} }, true],
+    [{ status: 503, code: "maintenance", body: {} }, true],
+    [{ status: 500, code: "unexpected" }, false],
+    [{ status: 503 }, false],
+    [{ status: 502, code: "outcome_unknown", body: {} }, false],
+    [{ status: 500, code: "internal_error", body: {} }, false],
+    [{ status: 504, code: "timeout", body: {} }, false],
+    [{ status: 409, code: "idempotency_in_flight", body: {} }, false],
+    [{ status: 0, code: "network" }, false],
+    [{ status: 200, code: "decode" }, false],
+  ] as const)("%o refuses: %s", (failure, want) => {
+    expect(refused(failure)).toBe(want);
   });
 });

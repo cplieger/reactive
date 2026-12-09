@@ -18,6 +18,8 @@ import type { Action, ActionDefinition, ActionErrorLike, RequestSpec } from "./t
 import {
   failedAttempt,
   NO_LISTS,
+  refused,
+  waitingOf,
   windowEnded,
   windowEndedFailure,
   writeOutcome,
@@ -179,8 +181,8 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
    *  replace the default error's words, or `undefined` to keep the default
    *  {@link ActionError} mapping. Runs after a write's failure is classified:
    *  the replacement, or a throw, keeps its `mayHaveRun`, `final` and
-   *  `manualRetry`. Transport failures (status 0) and a code that ends the
-   *  key never reach this hook. */
+   *  `manualRetry`. Transport failures (status 0), a code that ends the key
+   *  and httpwire's 409 `action_unresolved` never reach this hook. */
   decodeError?: (
     info: ApiErrorInfo,
     ctx: { readonly spec: RequestSpec },
@@ -220,11 +222,7 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
         };
         const keyed = key !== undefined;
         const fail = (f: Failed): never => {
-          throw failedAttempt(sends, f.error, f.outcome, {
-            keyed,
-            windowMs,
-            manualRetry: layer.httpwire && write,
-          });
+          throw failedAttempt(sends, f, { keyed, windowMs, httpwire: layer.httpwire && write });
         };
         let call: Call<TResult>;
         try {
@@ -246,6 +244,7 @@ export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
           return fail(windowEndedFailure());
         }
         sends.firstAt ??= Date.now();
+        sends.firstMono ??= performance.now();
         let sent: Awaited<ReturnType<typeof sendCall<TResult>>>;
         try {
           sent = await sendCall(layer, def, call, sends, signal);
@@ -436,15 +435,25 @@ async function sendCall<T>(
   const outcome = write
     ? writeOutcome(result, call.lists, layer.httpwire, !sends.uncertain)
     : "notRun";
+  const failure = (error: ActionErrorLike): { readonly ok: false } & Failed => ({
+    ok: false,
+    error,
+    outcome,
+    refused: refused(result),
+  });
   const base = actionErrorFromApiErr(result);
   const { code } = result;
+  const waiting = write ? waitingOf(result) : undefined;
+  if (waiting !== undefined) {
+    return { ...failure({ ...toActionError(base), final: true }), waiting };
+  }
   if (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code)) {
-    return { ok: false, error: { ...toActionError(base), final: true }, outcome };
+    return failure({ ...toActionError(base), final: true });
   }
   // Transport failures (status 0) never reach decodeError, so retryNetwork
   // classification and cancellation semantics can't be rewritten by the hook.
   if (hooks.decodeError === undefined || result.status === 0) {
-    return { ok: false, error: base, outcome };
+    return failure(base);
   }
   try {
     const decision = await Promise.resolve(
@@ -460,7 +469,7 @@ async function sendCall<T>(
       ),
     );
     if (decision === undefined) {
-      return { ok: false, error: base, outcome };
+      return failure(base);
     }
     // A success settles even a write that may have run: the seam for a 409 whose body is the
     // payload, and nothing is resent.
@@ -476,9 +485,9 @@ async function sendCall<T>(
       ...(e.final === true && { final: true }),
       ...(e.manualRetry === true && { manualRetry: true }),
     });
-    return { ok: false, error, outcome };
+    return failure(error);
   } catch (e) {
-    return { ok: false, error: toActionError(e), outcome };
+    return failure(toActionError(e));
   }
 }
 

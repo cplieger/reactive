@@ -176,7 +176,7 @@ describe("apiAction, a write answered with a code for a handler that may have co
       ),
     ),
   )(
-    "%s (%s) is sent once, %s, and kept as may have run",
+    "%s (%s), %s, is kept as may have run and replayed only under its key",
     async (code, status, _k, idempotencyKey) => {
       const fetchFn = vi.fn<typeof fetch>(() => json(envelope(code), status));
       configureApi({ fetchFn, wireVersion: WIRE });
@@ -184,11 +184,12 @@ describe("apiAction, a write answered with a code for a handler that may have co
       const outcome = await write({
         idempotencyKey,
         retryable: () => true,
+        retry: { count: 2, delay: 1 },
         optimistic: () => "op",
         rollback,
       }).dispatch("n1").outcome;
       expect(outcome).toMatchObject({ status: "error", error: { status, code, mayHaveRun: true } });
-      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(fetchFn).toHaveBeenCalledTimes(idempotencyKey === true ? 3 : 1);
       expect(rollback).not.toHaveBeenCalled();
       expect(retryOf(0) !== undefined).toBe(idempotencyKey === true);
     },
@@ -309,6 +310,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
     configureApi({ fetchFn, wireVersion: WIRE });
     const { action, rollback } = optimisticSave({
       idempotencyKey: true,
+      retry: undefined,
       request: (id: string) => ({
         method: "POST",
         path: `/api/notes/${id}`,

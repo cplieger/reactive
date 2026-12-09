@@ -7,6 +7,8 @@ import type { Action, ActionDefinition } from "./types.js";
 import {
   failedAttempt,
   NO_LISTS,
+  refused,
+  waitingOf,
   windowEnded,
   windowEndedFailure,
   writeOutcome,
@@ -16,7 +18,7 @@ import type { Failed, Lists, Sends, WriteOutcome } from "./write-outcome.js";
 /** Result returned by the transport send function.
  *  `ok: true` means the command was accepted; `ok: false` triggers the
  *  action's error branch, and a failure that may have been delivered is
- *  `mayHaveRun`: no automatic retry, no rollback. */
+ *  `mayHaveRun`: no rollback, and resent only under its key. */
 export interface TransportSendResult {
   readonly ok: boolean;
   /** The answer's HTTP status, or 0 when none was read. */
@@ -71,13 +73,14 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
    *  definition, and every retry and the notification's Retry send a copy taken then. */
   command: (args: TArgs) => TransportCommand;
   /** The server's replay window for the key: a keyed command that may have been delivered is
-   *  resent under its key, by the notification's Retry, only within `windowMs` of its first send.
-   *  Without it such a failure is final. */
+   *  resent under its key automatically before half of `windowMs` has passed since its first send,
+   *  and by the notification's Retry within `windowMs`, unless the server refused it. Without it
+   *  such a failure is final. */
   readonly replay?: { readonly windowMs: number };
   /** On an httpwire server, the row's codes answered with no effect, as `RequestSpec.noEffect`.
-   *  With either list, a failure is read by httpwire's rules and only the notification's Retry
-   *  resends it, as on an httpwire `apiAction`; with neither, a 4xx is a refusal and a 5xx may have
-   *  run. */
+   *  With either list, a failure is read by httpwire's rules and, unless keyed with `replay`, only
+   *  the notification's Retry resends it, as on an httpwire `apiAction`; with neither, a 4xx is a
+   *  refusal and a 5xx may have run. */
   readonly noEffect?: readonly string[];
   /** On an httpwire server, the row's codes answered before the key lookup, as
    *  `RequestSpec.preLookup`. */
@@ -129,10 +132,17 @@ function failureOf(
       ? "mayHaveRun"
       : writeOutcome({ status, code, sent: r.sent }, lists, httpwire, first);
   const error = sendError(r, aborted);
+  const waiting = waitingOf({ status, code });
   const ended =
+    waiting !== undefined ||
     (status === 0 && code === "invalid") ||
     (status > 0 && code !== undefined && KEY_ENDED_CODES.has(code));
-  return { error: ended ? { ...toActionError(error), final: true } : error, outcome };
+  return {
+    error: ended ? { ...toActionError(error), final: true } : error,
+    outcome,
+    refused: refused({ status, code }),
+    ...(waiting !== undefined && { waiting }),
+  };
 }
 
 /** Build an Action from a transport command descriptor. The generated
@@ -198,6 +208,7 @@ export function transportAction<TArgs, TOp = unknown>(
           return windowEndedFailure();
         }
         sends.firstAt ??= Date.now();
+        sends.firstMono ??= performance.now();
         // Each send gets its own copy, so an adapter that changes the command changes no later send.
         const cmd = pinned.replayable ? structuredClone(pinned.cmd) : pinned.cmd;
         try {
@@ -218,11 +229,11 @@ export function transportAction<TArgs, TOp = unknown>(
           pinned?.replayable === false
             ? { ...toActionError(failed.error), final: true }
             : failed.error;
-        throw failedAttempt(sends, error, failed.outcome, {
-          keyed: key !== undefined,
-          windowMs: windowMs as number | undefined,
-          manualRetry: httpwire,
-        });
+        throw failedAttempt(
+          sends,
+          { ...failed, error },
+          { keyed: key !== undefined, windowMs: windowMs as number | undefined, httpwire },
+        );
       };
     },
     () => _send,

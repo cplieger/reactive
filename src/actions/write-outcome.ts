@@ -1,9 +1,10 @@
 // Whether a failed write may have run, decided before any app hook sees the failure.
 
-import { MAY_HAVE_RUN_CODES } from "../fetch/action.js";
+import { MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
+import { retryAfter } from "../fetch/client.js";
 
 import { ActionError } from "./error.js";
-import type { ActionErrorLike } from "./types.js";
+import type { ActionErrorLike, ActionWaiting } from "./types.js";
 
 /** Appended to a failure that leaves a write's effect unknown. */
 export const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
@@ -26,12 +27,68 @@ interface Failure {
   readonly sent?: boolean | undefined;
   readonly body?: unknown;
   readonly redirected?: boolean | undefined;
+  readonly headers?: Headers | undefined;
 }
 
-/** A failed attempt: the error's words and what the attempt proves about the write. */
+/** A failed attempt: the error's words and what the attempt proves about the write. `refused` is
+ *  a server answer refusing the action, and `waiting` the facts of an `action_unresolved`. */
 export interface Failed {
   readonly error: ActionErrorLike;
   readonly outcome: WriteOutcome;
+  readonly refused?: boolean;
+  readonly waiting?: ActionWaiting;
+}
+
+/** Codes that leave the first copy's outcome still to come, so they refuse nothing. */
+const OPEN_CODES: ReadonlySet<string> = new Set([
+  "internal_error",
+  "timeout",
+  "outcome_unknown",
+  "idempotency_in_flight",
+]);
+
+/** Whether a write's answer refuses the action, which a resend under its key would meet again. */
+export function refused(err: Failure): boolean {
+  const { status, code } = err;
+  if (status < 400) {
+    return false;
+  }
+  // A gateway's 5xx is not the API's answer.
+  if (status >= 500 && (code === undefined || (code === "unexpected" && err.body === undefined))) {
+    return false;
+  }
+  return code === undefined || !OPEN_CODES.has(code);
+}
+
+/** The facts of httpwire's 409 `action_unresolved`, or `undefined` for any other answer. Only a
+ *  string `detail.action_id` or `detail.since` and a non-negative integer `retry_after_ms` of the
+ *  untrusted body are read. */
+export function waitingOf(err: Failure): ActionWaiting | undefined {
+  if (err.status !== 409 || err.code !== UNRESOLVED) {
+    return undefined;
+  }
+  const body = record(err.body);
+  const facts = record(body?.["detail"]);
+  const ms = body?.["retry_after_ms"];
+  const detail: { action_id?: string; since?: string } = {};
+  for (const name of ["action_id", "since"] as const) {
+    const v = facts?.[name];
+    if (typeof v === "string") {
+      detail[name] = v;
+    }
+  }
+  return {
+    code: UNRESOLVED,
+    detail,
+    ...retryAfter(
+      err.headers ?? new Headers(),
+      Number.isSafeInteger(ms) && (ms as number) >= 0 ? (ms as number) : undefined,
+    ),
+  };
+}
+
+function record(v: unknown): Readonly<Record<string, unknown>> | undefined {
+  return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : undefined;
 }
 
 /**
@@ -69,6 +126,11 @@ export function writeOutcome(
   ) {
     return "mayHaveRun";
   }
+  // httpwire's app-api-layer.md 4.7: refused with no effect, and a same-key replay never reaches
+  // the domain owner, so no copy under the key ran.
+  if (status === 409 && code === UNRESOLVED) {
+    return "notRun";
+  }
   // httpwire's client contract, rule 4: a 409 wire_mismatch ran nothing, before any lookup.
   if (httpwire && status === 409 && code === "wire_mismatch") {
     return copy;
@@ -83,6 +145,8 @@ export function writeOutcome(
 export interface Sends {
   /** The `Date.now()` before the first copy was sent. */
   firstAt?: number;
+  /** The `performance.now()` before the first copy was sent. */
+  firstMono?: number;
   /** A copy may have run, and no answer since has settled it. */
   uncertain: boolean;
 }
@@ -106,38 +170,64 @@ export function windowEndedFailure(): Failed {
   };
 }
 
+/** What a builder's failed attempt tells `define.ts` beside its error. */
+interface Attempted {
+  /** The `performance.now()` before which the attempt may be replayed automatically. */
+  readonly replayBound?: number;
+  readonly waiting?: ActionWaiting;
+}
+
+const attempts = new WeakMap<object, Attempted>();
+
+/** What {@link failedAttempt} recorded for the error it threw, `undefined` for any other value. */
+export function attemptOf(e: unknown): Attempted | undefined {
+  return typeof e === "object" && e !== null ? attempts.get(e) : undefined;
+}
+
 /**
- * The error a failed attempt of a write delivers: `err`'s words with `outcome` applied, which a
- * hook's flags can add to and never remove. Records the outcome in `sends`. A keyed `mayHaveRun`
- * carries `replayUntil` when the row has a window.
+ * The error a failed attempt of a write delivers: `f.error`'s words with `f.outcome` applied,
+ * which a hook's flags can add to and never remove. Records the outcome in `sends`. A keyed
+ * `mayHaveRun` carries `replayUntil` when the row has a window, and is replayable only before
+ * half of it has passed on the monotonic clock: the server's record lives `windowMs` from its own
+ * admission, which comes after the first send. Such a row's refusal, or an `httpwire` call's
+ * failure without one, is resent only by a person (`manualRetry`).
  */
 export function failedAttempt(
   sends: Sends,
-  err: ActionErrorLike,
-  outcome: WriteOutcome,
+  f: Failed,
   call: {
     readonly keyed: boolean;
     readonly windowMs: number | undefined;
-    readonly manualRetry: boolean;
+    readonly httpwire: boolean;
   },
 ): ActionError {
+  const { error: err, outcome } = f;
   const mayHaveRun = outcome === "mayHaveRun" || err.mayHaveRun === true;
   sends.uncertain = mayHaveRun;
+  const replays = call.keyed && call.windowMs !== undefined;
+  const windowMs = mayHaveRun && call.keyed ? call.windowMs : undefined;
   const until =
-    mayHaveRun && call.keyed && call.windowMs !== undefined && sends.firstAt !== undefined
-      ? sends.firstAt + call.windowMs
+    windowMs !== undefined && sends.firstAt !== undefined ? sends.firstAt + windowMs : undefined;
+  const bound =
+    windowMs !== undefined && sends.firstMono !== undefined
+      ? sends.firstMono + windowMs / 2
       : undefined;
   const message =
     mayHaveRun && !err.message.endsWith(MAY_HAVE_RUN)
       ? `${err.message}: ${MAY_HAVE_RUN}`
       : err.message;
-  return new ActionError(message, {
+  const thrown = new ActionError(message, {
     ...(err.status !== undefined && { status: err.status }),
     ...(err.code !== undefined && { code: err.code }),
     ...(err.cause !== undefined && { cause: err.cause }),
     mayHaveRun,
     final: err.final === true,
-    manualRetry: call.manualRetry || err.manualRetry === true,
+    manualRetry: (replays ? f.refused === true : call.httpwire) || err.manualRetry === true,
     ...(until !== undefined && { replayUntil: until }),
   });
+  attempts.set(thrown, {
+    ...(bound !== undefined && { replayBound: bound }),
+    ...(f.waiting !== undefined && { waiting: f.waiting }),
+  });
+  return thrown;
 }

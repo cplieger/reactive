@@ -304,6 +304,68 @@ describe("transportAction, a command that may have been delivered", () => {
     expect(notifyError).not.toHaveBeenCalled();
   });
 
+  it("replays a keyed lost reply to an httpwire server, one the definition gives lists", async () => {
+    mockSend
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    const action = keyed(
+      { replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 }, noEffect: ["stale_version"] },
+      (a) => ({ type: "save", doc: a.doc }),
+    );
+    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    expect(outcome).toMatchObject({ status: "success", attempts: 2 });
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(notifyError).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing more once a replay is refused", async () => {
+    mockSend
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValue({ ok: false, status: 429, code: "rate_limited" });
+    const action = keyed({ replay: { windowMs: WINDOW }, retry: { count: 2, delay: 1 } }, (a) => ({
+      type: "save",
+      doc: a.doc,
+    }));
+    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      attempts: 2,
+      error: { status: 429, mayHaveRun: true },
+    });
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(retryOf(0)).toBeDefined();
+  });
+
+  it.each([
+    ["listed in noEffect", ["action_unresolved"]],
+    ["not listed", undefined],
+  ] as const)(
+    "answered action_unresolved, %s, settles waiting and offers nothing",
+    async (_l, noEffect) => {
+      mockSend.mockResolvedValue({ ok: false, status: 409, code: "action_unresolved" });
+      const rollback = vi.fn();
+      const onError = vi.fn();
+      const action = keyed(
+        {
+          replay: { windowMs: WINDOW },
+          retry: { count: 2, delay: 1 },
+          optimistic: () => "op",
+          rollback,
+          onError,
+          ...(noEffect !== undefined && { noEffect }),
+        },
+        (a) => ({ type: "save", doc: a.doc }),
+      );
+      const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+      expect(outcome).toMatchObject({ status: "waiting", code: "action_unresolved", detail: {} });
+      expect(outcome).not.toHaveProperty("retryAfterMs");
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+      expect(notifyError).not.toHaveBeenCalled();
+    },
+  );
+
   it("fails a keyed lost reply as final when the action gives no replay window", async () => {
     mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
     const action = keyed({}, (a) => ({ type: "save", doc: a.doc }));

@@ -1,4 +1,5 @@
 import { newIdempotencyKey } from "../fetch/key.js";
+import { withTimeout } from "../fetch/timeout.js";
 
 import { notifyError, notifySuccess } from "./notifier.js";
 import type { NotifierRetry } from "./notifier.js";
@@ -14,7 +15,7 @@ import {
   _resetSymbols,
   defaultErrorPrefix,
 } from "./define-helpers.js";
-import { MAY_HAVE_RUN } from "./write-outcome.js";
+import { attemptOf, MAY_HAVE_RUN } from "./write-outcome.js";
 import type {
   Action,
   ActionContext,
@@ -22,6 +23,7 @@ import type {
   ActionErrorLike,
   ActionInstanceFields,
   ActionOutcome,
+  ActionWaiting,
   DispatchHandle,
   DispatchOptions,
 } from "./types.js";
@@ -74,11 +76,12 @@ function makeHandle<T>(
 }
 
 /** How the leader dispatch ended, written by `runOnce` and read by every
- *  dispatch that joined its in-flight promise. `error` and `succeeded` are
- *  exhaustive: a leader that resolves `null` with neither set was cancelled,
- *  after its write may have run when `mayHaveRun` is set. */
+ *  dispatch that joined its in-flight promise. `error`, `waiting` and
+ *  `succeeded` are exhaustive: a leader that resolves `null` with none set was
+ *  cancelled, after its write may have run when `mayHaveRun` is set. */
 interface DedupeOutcome {
   error?: ActionErrorLike;
+  waiting?: ActionWaiting;
   succeeded?: boolean;
   mayHaveRun?: true;
 }
@@ -288,6 +291,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         if (v !== null || entry.succeeded === true) {
           fireSuccessCallbacks(v as TResult, args, opts);
           resolveOutcome({ status: "success", value: v as TResult });
+        } else if (entry.waiting !== undefined) {
+          resolveOutcome({ status: "waiting", ...entry.waiting });
         } else if (entry.error !== undefined) {
           const capturedErr = entry.error;
           fireErrorCallbacks(capturedErr, args, opts);
@@ -616,7 +621,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
               ? newIdempotencyKey()
               : null;
       if (def.timeout !== undefined) {
-        runSignal = AbortSignal.any([ac.signal, AbortSignal.timeout(def.timeout)]);
+        runSignal = withTimeout(ac.signal, def.timeout);
       }
     } catch (e) {
       // Nothing was sent; the same definition fails the same way again.
@@ -714,7 +719,11 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       const cancelled = ac.signal.aborted as boolean;
       const mayHaveRun = err.mayHaveRun === true;
       const status = cancelled ? "cancelled" : "error";
-      if (dedupeEntry !== null && !cancelled) {
+      // The act is in progress elsewhere, never a failure to notify.
+      const waiting = cancelled ? undefined : attemptOf(e)?.waiting;
+      if (dedupeEntry !== null && waiting !== undefined) {
+        dedupeEntry.waiting = waiting;
+      } else if (dedupeEntry !== null && !cancelled) {
         dedupeEntry.error = err;
       } else if (dedupeEntry !== null && mayHaveRun) {
         dedupeEntry.mayHaveRun = true;
@@ -741,18 +750,24 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           console.error(`[actions] rollback for ${def.name} threw`, rbCaught);
         }
       }
-      if (!cancelled || mayHaveRun) {
+      if (waiting === undefined && (!cancelled || mayHaveRun)) {
         emitErrorToast(
           args,
           err,
           mayHaveRun && def.optimistic !== undefined ? { ...again, op: { value: optOp } } : again,
         );
       }
-      if (!cancelled) {
+      if (waiting === undefined && !cancelled) {
         fireErrorCallbacks(err, args, opts);
       }
       fireDefSettled(args);
-      if (cancelled) {
+      if (waiting !== undefined) {
+        resolveOutcome({
+          status: "waiting",
+          ...waiting,
+          ...(attempts !== undefined && { attempts }),
+        });
+      } else if (cancelled) {
         resolveOutcome(mayHaveRun ? { status: "cancelled", mayHaveRun } : { status: "cancelled" });
       } else {
         resolveOutcome({
@@ -779,8 +794,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     const factor = cfg?.factor ?? 2;
     const networkMode = def.networkMode ?? "online";
     let attempt = 0;
-    // The last attempt's error once it may have run: a stop carries it, so a cancel or timeout
-    // never reads as a write that ran nothing.
+    // The last attempt's error once it may have run: a cancel, timeout or replay bound during the
+    // wait throws it, so that stop never reads as a write that ran nothing.
     let carried: ActionError | undefined;
     const stop = (): never => {
       const out = carried ?? signalAbortError(signal);
@@ -806,32 +821,25 @@ export function createAction<TArgs, TResult, TOp = unknown>(
           throw e;
         }
         const err = toActionError(e);
-        if (!shouldRetry(err, false, ctx.idempotencyKey !== undefined)) {
+        // Only a builder's attempt carries a replay bound: a custom run() is never replayed.
+        const bound = err.mayHaveRun === true ? attemptOf(e)?.replayBound : undefined;
+        const replaying = bound !== undefined && performance.now() < bound;
+        if (!shouldRetry(err, false, ctx.idempotencyKey !== undefined, replaying)) {
           attachAttempts(e, attempt);
           throw e;
         }
         carried = err.mayHaveRun === true ? new ActionError(err.message, { ...err }) : undefined;
-        // A replay's wait ends at the deadline rather than running its full backoff: past it the
-        // server may run the write again rather than replay it.
-        const until = err.mayHaveRun === true ? err.replayUntil : undefined;
+        // A replay's wait ends at its bound rather than running its full backoff.
         const waitSignal =
-          until === undefined
+          bound === undefined
             ? signal
-            : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, until - Date.now()))]);
-        const waitEnded = (): never => {
-          if (signal.aborted) {
-            stop();
-          }
-          const ended = new ActionError(err.message, { ...err, final: true });
-          attachAttempts(ended, attempt);
-          throw ended;
-        };
+            : withTimeout(signal, Math.max(0, bound - performance.now()));
 
         if (networkMode === "online") {
           try {
             await waitForOnline(waitSignal);
           } catch {
-            waitEnded();
+            stop();
           }
         }
 
@@ -851,7 +859,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         try {
           await sleep(delayMs, waitSignal);
         } catch {
-          waitEnded();
+          stop();
         }
       }
     }
@@ -861,13 +869,18 @@ export function createAction<TArgs, TResult, TOp = unknown>(
   // check ignores them too, for a definition that gains them later. Both the
   // automatic retry and the retry button (`byPerson`) go through it. A write that
   // may have run is resent only under its key (`keyed`), and automatically only
-  // while the server replays that key and no `manualRetry` keeps it for a person.
-  function shouldRetry(err: ActionErrorLike, byPerson: boolean, keyed: boolean): boolean {
+  // before its replay bound (`replaying`) and while no `manualRetry` keeps it for a person.
+  function shouldRetry(
+    err: ActionErrorLike,
+    byPerson: boolean,
+    keyed: boolean,
+    replaying = false,
+  ): boolean {
     if (
       def.sensitive === true ||
       def.retryable === undefined ||
       err.final === true ||
-      (!byPerson && (err.manualRetry === true || (err.mayHaveRun === true && !replayLive(err)))) ||
+      (!byPerson && (err.manualRetry === true || (err.mayHaveRun === true && !replaying))) ||
       (err.mayHaveRun === true && !keyed)
     ) {
       return false;

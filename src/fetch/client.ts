@@ -747,10 +747,10 @@ function unexpected(status: number, headers: Headers): ClientResult<never, never
 }
 
 /**
- * The envelope's `retry_after_ms`, else the Retry-After header's delay-seconds or HTTP-date in any
- * of RFC 9110 section 5.6.7's three forms (a past date is 0), else absent.
+ * @internal The envelope's `retry_after_ms`, else the Retry-After header's delay-seconds or
+ * HTTP-date in any of RFC 9110 section 5.6.7's three forms (a past date is 0), else absent.
  */
-function retryAfter(headers: Headers, envelopeMs?: number): { retryAfterMs?: number } {
+export function retryAfter(headers: Headers, envelopeMs?: number): { retryAfterMs?: number } {
   if (envelopeMs !== undefined) {
     return { retryAfterMs: envelopeMs };
   }
