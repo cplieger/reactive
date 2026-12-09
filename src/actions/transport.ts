@@ -73,9 +73,9 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
    *  definition, and every retry and the notification's Retry send a copy taken then. */
   command: (args: TArgs) => TransportCommand;
   /** The server's replay window for the key: a keyed command that may have been delivered is
-   *  resent under its key automatically before half of `windowMs` has passed since its first send,
-   *  and by the notification's Retry within `windowMs`, unless the server refused it. Without it
-   *  such a failure is final. */
+   *  resent under its key automatically, under `retry` and `retryable`, before half of `windowMs`
+   *  has passed since its first send and never after a refusal, and by the notification's Retry
+   *  within `windowMs`. Without it such a failure is final. */
   readonly replay?: { readonly windowMs: number };
   /** On an httpwire server, the row's codes answered with no effect, as `RequestSpec.noEffect`.
    *  With either list, a failure is read by httpwire's rules and, unless keyed with `replay`, only

@@ -207,6 +207,27 @@ describe("apiAction, a press answered action_unresolved", () => {
     expect(joinerError).not.toHaveBeenCalled();
   });
 
+  it.each(LAYERS)(
+    "on %s, reached through a followed redirect, is delivered as may have run",
+    async (_layer, wireVersion) => {
+      const fetchFn = vi.fn<typeof fetch>(async () => {
+        const res = await answer(unresolved());
+        Object.defineProperty(res, "redirected", { value: true });
+        return res;
+      });
+      configureApi({ fetchFn, ...(wireVersion !== undefined && { wireVersion }) });
+      const rollback = vi.fn();
+      const outcome = await press([], { optimistic: () => "op", rollback }).dispatch("g1").outcome;
+      expect(outcome).toMatchObject({
+        status: "error",
+        error: { code: "action_unresolved", mayHaveRun: true },
+      });
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(rollback).not.toHaveBeenCalled();
+      expect(notifyError).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([
     ["action_running", 409],
     ["grab_in_progress", 409],

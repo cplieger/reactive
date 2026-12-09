@@ -200,6 +200,25 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
     expect(retryOf(0)?.until).toBeGreaterThan(Date.now());
   });
 
+  it("sends no replay when half the window passes as its backoff ends", async () => {
+    const now = performance.now.bind(performance);
+    const fetchFn = vi.fn<typeof fetch>(lost);
+    configureApi({ fetchFn });
+    const outcome = await save({
+      retry: {
+        count: 2,
+        delay: () => {
+          vi.spyOn(performance, "now").mockImplementation(() => now() + WINDOW / 2);
+          return 1;
+        },
+      },
+    }).dispatch("n1").outcome;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true } });
+    expect(outcome.status === "error" && outcome.error.final).not.toBe(true);
+    expect(retryOf(0)?.until).toBeGreaterThan(Date.now());
+  });
+
   it("whose wall clock stands still during the wait, still offers Retry once half the window passes", async () => {
     const windowMs = 1000;
     const fetchFn = vi.fn<typeof fetch>(() => {

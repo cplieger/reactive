@@ -861,6 +861,10 @@ export function createAction<TArgs, TResult, TOp = unknown>(
         } catch {
           stop();
         }
+        // Nothing orders the sleep's timer before the bound's, so the bound is read again here.
+        if (bound !== undefined && performance.now() >= bound) {
+          stop();
+        }
       }
     }
   }

@@ -17,8 +17,9 @@ export interface ActionErrorLike {
   readonly cause?: unknown;
   /** The write may have run: its optimistic state is not rolled back, and only a keyed dispatch
    *  resends it, under the same key, before {@link replayUntil}. An `apiAction` or
-   *  `transportAction` whose row declares `replay` resends it automatically before half the window
-   *  has passed; the notification offers Retry once those resends end. */
+   *  `transportAction` whose row declares `replay` resends it automatically under `retry` and
+   *  `retryable`, before half the window has passed and never after a refusal; the notification
+   *  offers Retry once those resends end. */
   readonly mayHaveRun?: boolean;
   /** No retry and no Retry runs: a resend gets the same answer, or would run again a write the
    *  server may have run. */

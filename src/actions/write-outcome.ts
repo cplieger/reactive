@@ -53,18 +53,18 @@ export function refused(err: Failure): boolean {
   if (status < 400) {
     return false;
   }
-  // A gateway's 5xx is not the API's answer.
+  // A 5xx with no code, or not from this API, refuses nothing.
   if (status >= 500 && (code === undefined || (code === "unexpected" && err.body === undefined))) {
     return false;
   }
   return code === undefined || !OPEN_CODES.has(code);
 }
 
-/** The facts of httpwire's 409 `action_unresolved`, or `undefined` for any other answer. Only a
- *  string `detail.action_id` or `detail.since` and a non-negative integer `retry_after_ms` of the
- *  untrusted body are read. */
+/** The facts of httpwire's 409 `action_unresolved`, or `undefined` for any other answer, a
+ *  followed redirect's included. Only a string `detail.action_id` or `detail.since` and a
+ *  non-negative integer `retry_after_ms` of the untrusted body are read. */
 export function waitingOf(err: Failure): ActionWaiting | undefined {
-  if (err.status !== 409 || err.code !== UNRESOLVED) {
+  if (err.status !== 409 || err.code !== UNRESOLVED || err.redirected === true) {
     return undefined;
   }
   const body = record(err.body);
@@ -126,8 +126,8 @@ export function writeOutcome(
   ) {
     return "mayHaveRun";
   }
-  // httpwire's app-api-layer.md 4.7: refused with no effect, and a same-key replay never reaches
-  // the domain owner, so no copy under the key ran.
+  // httpwire's app-api-layer.md 4.7: refused with no effect. On a replay this trusts the server to
+  // answer a same-key resend from its key, as httpwire's Keyed rows do (2.3).
   if (status === 409 && code === UNRESOLVED) {
     return "notRun";
   }
@@ -189,8 +189,8 @@ export function attemptOf(e: unknown): Attempted | undefined {
  * which a hook's flags can add to and never remove. Records the outcome in `sends`. A keyed
  * `mayHaveRun` carries `replayUntil` when the row has a window, and is replayable only before
  * half of it has passed on the monotonic clock: the server's record lives `windowMs` from its own
- * admission, which comes after the first send. Such a row's refusal, or an `httpwire` call's
- * failure without one, is resent only by a person (`manualRetry`).
+ * admission, which comes after the first send. A refusal of a keyed call whose row has a window,
+ * or any failure of another `httpwire` call, is resent only by a person (`manualRetry`).
  */
 export function failedAttempt(
   sends: Sends,

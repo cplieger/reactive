@@ -73,7 +73,7 @@ A failed write is now resent automatically or rolled back only when its failure 
 
 ## From @cplieger/reactive 2.5.0-dev.7
 
-A keyed `apiAction` or `transportAction` write that may have run, and whose request declares `replay: { windowMs }`, is now resent automatically under its key, as a read is. That holds on a plain API, an httpwire API and a transport, with lists or without. Before, it was delivered at once with its retry button. Edit: none. A write whose server does not replay its key for the window it declares must not declare `replay`.
+A keyed `apiAction` or `transportAction` write that may have run, and whose request declares `replay: { windowMs }`, is now resent automatically under its key, as a read is. That holds on a plain API, an httpwire API and a transport, with lists or without. Before, it was delivered at once with its retry button. Edit: none. A server that declares `replay` must answer every resend under the key from its record for the whole window, after a 5xx and across its own restart. A server that keeps only some answers must not declare `replay`.
 
 - A replay is sent only while `retryable` allows it, the dispatch has attempts left under `retry`, and less than half the window has passed since the first send, on `performance.now()`.
 - The dispatch stays pending and keeps its optimistic state, and nothing is shown or called until it settles. A replay that succeeds is a success.
