@@ -94,6 +94,6 @@
     ]
   },
   "dependencies": {
-    "@cplieger/httpwire": "1.0.0-dev.20"
+    "@cplieger/httpwire": "1.0.0-dev.23"
   }
 }
