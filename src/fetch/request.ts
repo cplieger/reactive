@@ -336,9 +336,13 @@ export function mediaType(headers: Headers): string {
   return (headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
 }
 
-/** An error body's bytes; past httpwire's {@link MAX_ENVELOPE_BYTES} the read fails as it arrives. @internal */
-export async function readEnvelope(answer: Response): Promise<ArrayBuffer> {
-  return new Blob(await readChunks(answer, MAX_ENVELOPE_BYTES)).arrayBuffer();
+/** An error body's bytes; past httpwire's {@link MAX_ENVELOPE_BYTES}, or a smaller `max`, the read
+ *  fails as it arrives. @internal */
+export async function readEnvelope(
+  answer: Response,
+  max = MAX_ENVELOPE_BYTES,
+): Promise<ArrayBuffer> {
+  return new Blob(await readChunks(answer, Math.min(max, MAX_ENVELOPE_BYTES))).arrayBuffer();
 }
 
 /** The error envelope `bytes` hold, or `undefined`. @internal */
@@ -375,7 +379,7 @@ async function parseErrorResponse(
       releaseQuietly(() => res.body?.cancel());
       return unexpectedErr(status, res.headers, redirected);
     }
-    const bytes = await readEnvelope(res);
+    const bytes = await readEnvelope(res, max);
     if (envelopeOf(bytes) === undefined) {
       return unexpectedErr(status, res.headers, redirected);
     }

@@ -283,6 +283,8 @@ describe("requestRaw — non-2xx responses", () => {
   it("keeps an error envelope's message as serverMessage, and only an envelope's", async () => {
     const bodies = [
       JSON.stringify({ code: "note_locked", message: "Note is locked", request_id: "q" }),
+      JSON.stringify({ code: "note_locked", message: "Note is locked" }),
+      JSON.stringify({ code: "x", message: 5 }),
       JSON.stringify({ error: "Not found" }),
       JSON.stringify({ message: "Not found" }),
       "<html>oops</html>",
@@ -300,6 +302,8 @@ describe("requestRaw — non-2xx responses", () => {
     }
     expect(got).toStrictEqual([
       { error: "HTTP 409", serverMessage: "Note is locked" },
+      { error: "HTTP 409", serverMessage: "Note is locked" },
+      { error: "HTTP 409" },
       { error: "Not found" },
       { error: "HTTP 409" },
       { error: "HTTP 409" },

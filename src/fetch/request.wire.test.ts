@@ -324,6 +324,25 @@ describe("requestRaw and a refusal from this API", () => {
     expect(r).toMatchObject({ status: 409, code: "note_locked", error: "HTTP 409" });
     expect(r).toHaveProperty("serverMessage", "m");
   });
+
+  it("refuses a refusal over a smaller maxResponseBytes than httpwire's limit", async () => {
+    const body = JSON.stringify({
+      code: "note_locked",
+      message: "m".repeat(2000),
+      remediation: "r",
+      request_id: "q",
+    });
+    const read = (maxResponseBytes: number) =>
+      createFetch({
+        fetchFn: server({ status: 409, body, wire: WIRE }).fetchFn,
+        wireVersion: WIRE,
+        maxResponseBytes,
+      }).requestRaw("GET", "/api/x");
+    expect(await read(4096)).toMatchObject({ status: 409, code: "note_locked" });
+    const r = await read(1024);
+    expect(r).toMatchObject({ status: 409, code: "unexpected" });
+    expect(r).not.toHaveProperty("serverMessage");
+  });
 });
 
 describe("requestRaw's expect", () => {

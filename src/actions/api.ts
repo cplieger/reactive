@@ -502,14 +502,14 @@ async function sendCall<T>(
   }
 }
 
+/** The default words for an enveloped refusal the app does not word itself. */
+const REFUSED = "The server refused the request";
+
 /**
  * Map a fetch {@link ApiErr} envelope onto an {@link ActionError}. A `status`
  * of 0 marks a transport failure (`code: network | timeout | cancelled |
  * invalid | redirect`); any other status is a real HTTP response.
  */
-/** The default words for an enveloped refusal the app does not word itself. */
-const REFUSED = "The server refused the request";
-
 function actionErrorFromApiErr(err: ApiErr): ActionError {
   const { status, error, code } = err;
   if (status === 0) {
