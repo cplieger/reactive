@@ -12,6 +12,7 @@ import { _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { notifyError } from "./notifier.js";
+import type { ActionErrorLike } from "./types.js";
 
 const WIRE = "0123456789abcdef";
 const OTHER = "fedcba9876543210";
@@ -119,6 +120,75 @@ describe("configureApi's transport settings", () => {
     expect(notifyError).toHaveBeenCalledTimes(1);
     expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
     expect(inits).toHaveLength(0);
+  });
+
+  it("words an enveloped refusal's notice from the app or a generic sentence, never its message", async () => {
+    vi.mocked(notifyError).mockClear();
+    const refusal = JSON.stringify({
+      code: "note_locked",
+      message: "SERVER WORDS",
+      remediation: "r",
+      request_id: "q",
+    });
+    configureApi({ fetchFn: answering(409, refusal, WIRE), wireVersion: WIRE });
+    const read = (name: string, error?: string | ((a: undefined, e: ActionErrorLike) => string)) =>
+      apiAction<undefined>({
+        name,
+        request: () => ({ method: "GET", path: "/api/notes" }),
+        ...(error !== undefined && { error }),
+      });
+    const words: Record<string, string> = { note_locked: "Someone else is editing this note" };
+    const seen: string[] = [];
+    await read("notes.load").dispatch(undefined).outcome;
+    await read("notes.open", "Open failed").dispatch(undefined).outcome;
+    await read("notes.read", (_a, e) => {
+      seen.push(e.message);
+      return words[e.code ?? ""] ?? "Read failed";
+    }).dispatch(undefined).outcome;
+    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0])).toEqual([
+      "Load failed: The server refused the request",
+      "Open failed: The server refused the request",
+      "Someone else is editing this note",
+    ]);
+    expect(seen).toEqual(["The server refused the request"]);
+  });
+
+  it("words a refusal carrying error, code and message with the generic sentence", async () => {
+    vi.mocked(notifyError).mockClear();
+    const refusal = JSON.stringify({
+      error: "LEGACY WORDS",
+      code: "note_locked",
+      message: "SERVER WORDS",
+    });
+    configureApi({ fetchFn: answering(409, refusal) });
+    const result = await apiAction<undefined>({
+      name: "notes.load",
+      request: () => ({ method: "GET", path: "/api/notes" }),
+    }).dispatch(undefined).outcome;
+    expect(result).toMatchObject({ status: "error", error: { status: 409, code: "note_locked" } });
+    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0])).toEqual([
+      "Load failed: The server refused the request",
+    ]);
+  });
+
+  it("words an enveloped refusal from decodeError alone", async () => {
+    vi.mocked(notifyError).mockClear();
+    const refusal = JSON.stringify({ code: "note_locked", message: "SERVER WORDS" });
+    configureApi({ fetchFn: answering(409, refusal) });
+    await apiAction<undefined>({
+      name: "notes.load",
+      request: () => ({ method: "GET", path: "/api/notes" }),
+      decodeError: (info) =>
+        info.code === "note_locked"
+          ? {
+              kind: "error",
+              error: { message: "Someone else is editing this note", code: info.code },
+            }
+          : undefined,
+    }).dispatch(undefined).outcome;
+    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0])).toEqual([
+      "Load failed: Someone else is editing this note",
+    ]);
   });
 
   it("refuses a malformed wireVersion", () => {

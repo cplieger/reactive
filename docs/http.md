@@ -112,6 +112,8 @@ const deleteTool = apiAction<{ name: string }, DeleteToolResult>({
 });
 ```
 
+An error envelope's `message` is the server's text for a developer, kept on the fetch layer's [`serverMessage`](results.md#error-responses) and never shown. The default error of an enveloped refusal says `The server refused the request`, so its notification reads `Delete failed: The server refused the request`. To show the app's own words for a code, return them from `decodeError` as `{ kind: "error", error: { message, code } }`, or from an `error` function that reads `err.code`. In `decodeError`, the envelope's developer text is `info.body.message`, and a raw `requestRaw` result has it as `serverMessage`, for a log or the console.
+
 A network failure, a timeout, a cancellation or a refused redirect has status 0 and never reaches `decodeError`, so the hook cannot change how `retryNetwork` classifies a failure or how cancellation behaves. `info.body` comes from the server, so check its shape before you read a field.
 
 A wire format beyond these hooks still fits a plain `defineAction`, whose `run()` can do anything.

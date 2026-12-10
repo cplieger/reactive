@@ -105,6 +105,10 @@ export interface ApiErr {
   readonly sent?: boolean;
   /** Human-readable message. */
   readonly error: string;
+  /** An error envelope's `message`, set when the body has a string `code` and `message`: developer
+   *  text for logs and the console, never shown by default, as the UI words each `code` itself.
+   *  Server-controlled, like `error`. */
+  readonly serverMessage?: string;
   /** Machine code: `"network"` | `"timeout"` | `"cancelled"` | `"decode"` |
    *  `"invalid"` | `"redirect"` | `"unexpected"`, or a code lifted from the
    *  server's error body, which can spoof a reserved one. Disambiguate by

@@ -502,6 +502,9 @@ async function sendCall<T>(
   }
 }
 
+/** The default words for an enveloped refusal the app does not word itself. */
+const REFUSED = "The server refused the request";
+
 /**
  * Map a fetch {@link ApiErr} envelope onto an {@link ActionError}. A `status`
  * of 0 marks a transport failure (`code: network | timeout | cancelled |
@@ -529,7 +532,8 @@ function actionErrorFromApiErr(err: ApiErr): ActionError {
   if (code !== undefined) {
     opts.code = code;
   }
-  return new ActionError(error, opts);
+  // An envelope's message is developer text: the app words its code through `error` or `decodeError`.
+  return new ActionError(err.serverMessage === undefined ? error : REFUSED, opts);
 }
 
 /** `path` joined to `baseUrl` and resolved against the page's base URL, where the runtime has one. */
