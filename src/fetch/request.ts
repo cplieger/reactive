@@ -359,7 +359,8 @@ export function envelopeOf(bytes: ArrayBuffer): ErrorEnvelope | undefined {
  * (`wire`) a code counts only from a JSON envelope httpwire's `decodeEnvelope` accepts, as the
  * client contract's rules 7 and 8 read one; any other body is `unexpected`. A body that cannot be
  * read rejects, as a 2xx one does.
- * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.19/wiregen/docs/http-client.md#transport-module
+ * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.33/wiregen/docs/http-client.md#rule-7
+ * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.33/wiregen/docs/http-client.md#rule-8
  */
 async function parseErrorResponse(
   res: Response,

@@ -332,7 +332,7 @@ function shapeOf(v: unknown): AnswerShape | undefined {
  * the request `spec` and `opts` describe, or answer `undefined` when it cannot be built or breaks
  * a rule of the contract, so nothing is sent. Reads the spec and the options once, own properties
  * only; a throwing getter throws here, and `clientRequest` catches it and sends nothing.
- * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.19/wiregen/docs/http-client.md#transport-module
+ * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.33/wiregen/docs/http-client.md#rule-1
  */
 export function prepare(
   spec: EndpointSpec | ConditionalSpec,
@@ -803,7 +803,8 @@ async function wireMismatch<E extends string>(
  * httpwire's client contract, rules 7 and 8, in wiregen's "Transport module" section: a 4xx or
  * 5xx JSON body `decodeEnvelope` accepts is `http` when the row lists its code, `refused`
  * otherwise; any other body is `unexpected`.
- * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.19/wiregen/docs/http-client.md#transport-module
+ * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.33/wiregen/docs/http-client.md#rule-7
+ * https://github.com/cplieger/go/blob/wiregen/v3.0.0-dev.33/wiregen/docs/http-client.md#rule-8
  */
 function refusal<E extends string>(
   p: Prepared,
