@@ -4,7 +4,10 @@ import { configureTransport, transportAction, _resetTransportForTest } from "./t
 import { getActionLog } from "./registry.js";
 import { retryNetwork } from "./error.js";
 import { notifyError } from "./notifier.js";
+import { ActionError } from "./error.js";
+import { defineAction } from "./define.js";
 import { RETRY_STANDARD } from "./types.js";
+import type { ActionOutcome } from "./types.js";
 
 vi.mock("./notifier.js", () => ({
   configure: vi.fn(),
@@ -661,5 +664,95 @@ describe("transportAction, a command to an httpwire server that passes its row's
   ])("refuses a %s of %j at definition", (list, value) => {
     const def = { name: "test.transport_bad_list", command: () => ({ type: "x" }), [list]: value };
     expect(() => transportAction(def as never)).toThrow(TypeError);
+  });
+});
+
+describe("transportAction with a definition timeout", () => {
+  const answerOnAbort = (r: unknown) => (_cmd: unknown, opts: { signal: AbortSignal }) =>
+    new Promise((resolve) => {
+      opts.signal.addEventListener("abort", () => resolve(r), { once: true });
+    });
+
+  it("ends timeout, status 0, keeping mayHaveRun, as a plain snapshot", async () => {
+    mockSend.mockImplementation(answerOnAbort({ ok: false, status: 0, code: "timeout" }));
+    const action = transportAction<string>({
+      name: "test.transport_timeout",
+      command: (id) => ({ type: "x", id }),
+      error: false,
+      timeout: 20,
+    });
+    const outcome = await action.dispatch("a").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "timeout", status: 0, mayHaveRun: true },
+    });
+    expect(outcome.status === "error" && outcome.error.message).toMatch(/^cancelled/);
+    expect(outcome.status === "error" && outcome.error).not.toBeInstanceOf(ActionError);
+  });
+
+  it("keeps a carried 502's facts when the timeout fires in the retry backoff", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 502, error: "bad gateway" });
+    const action = transportAction<string>({
+      name: "test.transport_timeout_backoff",
+      command: (id) => ({ type: "x", id }),
+      error: false,
+      idempotencyKey: true,
+      replay: { windowMs: 60_000 },
+      retry: { count: 3, delay: 1000 },
+      retryable: () => true,
+      networkMode: "always",
+      timeout: 50,
+    });
+    const outcome = await action.dispatch("a").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { status: 502, mayHaveRun: true } });
+    expect(outcome.status === "error" && outcome.error.code).toBeUndefined();
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a composed parent whose children take its signal", () => {
+    const ran = (o: ActionOutcome<unknown>): boolean =>
+      o.status === "success" ||
+      (o.status === "error" && o.error.mayHaveRun === true) ||
+      (o.status === "cancelled" && o.mayHaveRun === true);
+    const parent = (timeout: number) => {
+      const child = transportAction<string>({
+        name: "test.child",
+        command: (id) => ({ type: "x", id }),
+        error: false,
+      });
+      return defineAction<string, void>({
+        name: "test.parent",
+        error: false,
+        timeout,
+        run: async (id, signal) => {
+          const outcomes = await Promise.all(
+            [id, `${id}2`].map((n) => child.dispatch(n, { signal }).outcome),
+          );
+          if (signal.aborted) {
+            throw new ActionError("cancelled", {
+              code: "cancelled",
+              mayHaveRun: outcomes.some(ran),
+            });
+          }
+        },
+      });
+    };
+
+    it("ends timeout with mayHaveRun when its own timeout fires mid-fan-out", async () => {
+      mockSend.mockImplementation(answerOnAbort({ ok: false, status: 0, code: "cancelled" }));
+      const outcome = await parent(20).dispatch("a").outcome;
+      expect(outcome).toMatchObject({
+        status: "error",
+        error: { code: "timeout", status: 0, mayHaveRun: true },
+      });
+    });
+
+    it("ends cancelled with mayHaveRun when handle.abort() stops it", async () => {
+      mockSend.mockImplementation(answerOnAbort({ ok: false, status: 0, code: "cancelled" }));
+      const handle = parent(5000).dispatch("a");
+      await Promise.resolve();
+      handle.abort();
+      await expect(handle.outcome).resolves.toEqual({ status: "cancelled", mayHaveRun: true });
+    });
   });
 });

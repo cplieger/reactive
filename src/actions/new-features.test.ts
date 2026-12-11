@@ -335,3 +335,75 @@ describe("getActionLog (public API)", () => {
     expect(log.some((e) => e.name === "log.test" && e.status === "success")).toBe(true);
   });
 });
+
+describe("a definition timeout the run words as its own abort", () => {
+  const hangThen =
+    (reason: () => unknown) =>
+    (_a: string, signal: AbortSignal): Promise<string> =>
+      new Promise<string>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(reason()), { once: true });
+      });
+
+  it("ends timeout, status 0, for a run rejecting with an AbortError", async () => {
+    const action = defineAction({
+      name: "timeout.own_abort",
+      timeout: 20,
+      run: hangThen(() => new DOMException("aborted", "AbortError")),
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "timeout", status: 0, message: "aborted" },
+    });
+  });
+
+  it("ends timeout for a cancelled-coded ActionError, keeping its message and flags", async () => {
+    const action = defineAction({
+      name: "timeout.cancelled_coded",
+      timeout: 20,
+      run: hangThen(
+        () =>
+          new ActionError("stopped", {
+            code: "cancelled",
+            mayHaveRun: true,
+            manualRetry: true,
+            replayUntil: Date.now() + 60_000,
+          }),
+      ),
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: {
+        code: "timeout",
+        status: 0,
+        message: "stopped",
+        mayHaveRun: true,
+        manualRetry: true,
+      },
+    });
+    expect(outcome.status === "error" && outcome.error).not.toBeInstanceOf(ActionError);
+    expect(outcome.status === "error" && outcome.error.replayUntil).toBeGreaterThan(Date.now());
+  });
+
+  it("stays cancelled when handle.abort() stops the run before the timeout", async () => {
+    const action = defineAction({
+      name: "timeout.abort_first",
+      timeout: 5000,
+      run: hangThen(() => new ActionError("stopped", { code: "cancelled", mayHaveRun: true })),
+    });
+    const handle = action.dispatch("x");
+    handle.abort();
+    await expect(handle.outcome).resolves.toEqual({ status: "cancelled", mayHaveRun: true });
+  });
+
+  it("keeps a code other than cancelled", async () => {
+    const action = defineAction({
+      name: "timeout.other_code",
+      timeout: 20,
+      run: hangThen(() => new ActionError("bad gateway", { status: 502, code: "upstream" })),
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "upstream", status: 502 } });
+  });
+});

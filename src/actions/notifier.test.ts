@@ -1,6 +1,9 @@
 // Unconfigured drops warn once; an explicit configure() (even empty/partial) stays silent.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { configure, notifyError, notifySuccess, _resetNotifierForTest } from "./notifier.js";
+import { defineAction } from "./define.js";
+import { ActionError } from "./error.js";
+import { resetActionFramework } from "./test-helpers/action-test-setup.js";
 
 beforeEach(() => {
   _resetNotifierForTest();
@@ -54,5 +57,39 @@ describe("notifier unconfigured-drop warning", () => {
     _resetNotifierForTest();
     notifySuccess("drop 2");
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a notifier whose error throws", () => {
+  beforeEach(() => {
+    resetActionFramework();
+  });
+
+  it("is called once, logged, and leaves the dispatch as without the throw", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const broke = new Error("notifier broke");
+    const error = vi.fn(() => {
+      throw broke;
+    });
+    configure({ error });
+    const calls: string[] = [];
+    const action = defineAction<void, string>({
+      name: "notice.throws",
+      run: () => Promise.reject(new ActionError("no", { code: "refused" })),
+      onError: () => calls.push("def.onError"),
+      onSettled: () => calls.push("def.onSettled"),
+    });
+    const handle = action.dispatch(undefined, {
+      onError: () => calls.push("onError"),
+      onSettled: () => calls.push("onSettled"),
+    });
+    await expect(handle).resolves.toBeNull();
+    await expect(handle.outcome).resolves.toMatchObject({
+      status: "error",
+      error: { message: "no", code: "refused" },
+    });
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith("[actions] notifier error for notice.throws threw", broke);
+    expect(calls).toEqual(["def.onError", "onError", "def.onSettled", "onSettled"]);
   });
 });

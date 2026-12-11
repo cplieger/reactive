@@ -41,12 +41,14 @@ const NOOP = (): void => {
   /* noop */
 };
 
+/** Whether an abort reason is the one `withTimeout` and `AbortSignal.timeout` give. */
+function isTimeoutReason(reason: unknown): reason is DOMException {
+  return reason instanceof DOMException && reason.name === "TimeoutError";
+}
+
 /** Preserves TimeoutError when aborted via AbortSignal.timeout(). */
 function signalAbortError(signal: AbortSignal): DOMException {
-  if (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") {
-    return signal.reason;
-  }
-  return new DOMException("aborted", "AbortError");
+  return isTimeoutReason(signal.reason) ? signal.reason : new DOMException("aborted", "AbortError");
 }
 
 /** Whether the server still replays the key a write that may have run was sent under. */
@@ -721,14 +723,23 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       resolveOutcome({ status: "success", value: result, attempts });
       return result;
     } catch (e: unknown) {
-      const raw = toActionError(e);
+      const caught = toActionError(e);
+      const cancelled = ac.signal.aborted as boolean;
+      // Only the dispatch knows its own timeout fired: a run sees an aborted signal and words it
+      // `cancelled`. A plain snapshot, so a rethrow of the outcome error drops its `replayUntil`.
+      const raw: ActionErrorLike =
+        caught.code === "cancelled" &&
+        !cancelled &&
+        runSignal.aborted &&
+        isTimeoutReason(runSignal.reason)
+          ? { ...caught, code: "timeout", status: 0 }
+          : caught;
       // A keyed write that may have run is resent only while the server replays its key.
       const err =
         idemKey !== null && raw.mayHaveRun === true && raw.final !== true && !replayLive(raw)
           ? new ActionError(raw.message, { ...raw, final: true })
           : raw;
       const attempts = readAttempts(e);
-      const cancelled = ac.signal.aborted as boolean;
       const mayHaveRun = err.mayHaveRun === true;
       const status = cancelled ? "cancelled" : "error";
       // The act is in progress elsewhere, never a failure to notify.
@@ -949,8 +960,8 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     }
     const fallbackMsg = `${defaultErrorPrefix(def.name)}: ${err.message}`;
     const retry = buildRetryButton(args, err, again);
+    let msg: string;
     try {
-      let msg: string;
       if (typeof spec === "string") {
         msg = `${spec}: ${err.message}`;
       } else if (typeof def.error === "function") {
@@ -958,10 +969,15 @@ export function createAction<TArgs, TResult, TOp = unknown>(
       } else {
         msg = fallbackMsg;
       }
-      notifyError(msg, retry);
     } catch (e) {
       console.error(`[actions] emitErrorToast for ${def.name} threw`, e);
-      notifyError(fallbackMsg, retry);
+      msg = fallbackMsg;
+    }
+    // The notifier is app code: its throw must not change the dispatch's result.
+    try {
+      notifyError(msg, retry);
+    } catch (e) {
+      console.error(`[actions] notifier error for ${def.name} threw`, e);
     }
   }
 

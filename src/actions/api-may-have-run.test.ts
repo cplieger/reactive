@@ -793,3 +793,23 @@ describe("apiAction, an httpwire write answered with a code but no envelope", ()
     expect(retryOf(0)).toBeUndefined();
   });
 });
+
+describe("apiAction with a definition timeout", () => {
+  it("ends timeout, status 0, keeping mayHaveRun", async () => {
+    const fetchFn = vi.fn<typeof fetch>(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+    configureApi({ fetchFn });
+    const outcome = await write({ timeout: 20, retry: undefined }).dispatch("n1").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "timeout", status: 0, mayHaveRun: true },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
