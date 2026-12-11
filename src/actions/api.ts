@@ -13,7 +13,13 @@ import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch
 
 import { createAction, IDEMPOTENCY_HEADER, PAST_BOUND } from "./define.js";
 import { ActionError, toActionError } from "./error.js";
-import type { Action, ActionDefinition, ActionErrorLike, RequestSpec } from "./types.js";
+import type {
+  Action,
+  ActionDefinition,
+  ActionErrorLike,
+  ErrorDecision,
+  RequestSpec,
+} from "./types.js";
 import {
   failedAttempt,
   NO_LISTS,
@@ -151,12 +157,6 @@ export interface ApiErrorInfo {
   readonly headers?: Headers;
 }
 
-/** Return shape of {@link ApiActionDefinition.decodeError}: resolve the
- *  dispatch as a success carrying `value`, or replace the default error. */
-export type ApiErrorDecision<TResult> =
-  | { readonly kind: "success"; readonly value: TResult }
-  | { readonly kind: "error"; readonly error: ActionErrorLike };
-
 /** Caller-facing shape of an apiAction definition. Replaces `run` with
  *  a `request` function that returns an HTTP {@link RequestSpec}. */
 export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit<
@@ -185,7 +185,7 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
   decodeError?: (
     info: ApiErrorInfo,
     ctx: { readonly spec: RequestSpec },
-  ) => ApiErrorDecision<TResult> | undefined;
+  ) => ErrorDecision<TResult> | undefined;
 }
 
 /**
@@ -502,9 +502,6 @@ async function sendCall<T>(
   }
 }
 
-/** The default words for an enveloped refusal the app does not word itself. */
-const REFUSED = "The server refused the request";
-
 /**
  * Map a fetch {@link ApiErr} envelope onto an {@link ActionError}. A `status`
  * of 0 marks a transport failure (`code: network | timeout | cancelled |
@@ -532,8 +529,7 @@ function actionErrorFromApiErr(err: ApiErr): ActionError {
   if (code !== undefined) {
     opts.code = code;
   }
-  // An envelope's message is developer text: the app words its code through `error` or `decodeError`.
-  return new ActionError(err.serverMessage === undefined ? error : REFUSED, opts);
+  return new ActionError(err.serverMessage ?? error, opts);
 }
 
 /** `path` joined to `baseUrl` and resolved against the page's base URL, where the runtime has one. */

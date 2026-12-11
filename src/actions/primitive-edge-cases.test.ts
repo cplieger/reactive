@@ -57,7 +57,8 @@ describe("structuredClone fallback on retry (non-cloneable args)", () => {
     const args = { el, label: "Save" };
     await action.dispatch(args);
     args.label = "MUTATED";
-    const retryFn = vi.mocked(notifier.notifyError).mock.calls[0]?.[1]?.onClick as () => void;
+    const retryFn = vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry
+      ?.onClick as () => void;
     expect(retryFn).toBeDefined();
     retryFn();
     await vi.waitFor(() => {

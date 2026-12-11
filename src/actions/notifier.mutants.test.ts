@@ -17,7 +17,7 @@ describe("notifier — the error channel raises the unconfigured-drop warning it
   it("warns when an error notification is the first thing dropped before configure()", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
-    notifyError("something failed");
+    notifyError({ action: "t.x", error: { message: "something failed" } });
 
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toContain("error notification dropped");
@@ -27,7 +27,7 @@ describe("notifier — the error channel raises the unconfigured-drop warning it
   it("does not warn a second time when a success notification drops afterwards", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
-    notifyError("something failed");
+    notifyError({ action: "t.x", error: { message: "something failed" } });
     notifySuccess("something worked");
 
     expect(warn).toHaveBeenCalledTimes(1);

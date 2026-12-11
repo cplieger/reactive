@@ -16,8 +16,6 @@ import { notifyError, notifySuccess } from "./notifier.js";
 import { getActionLog } from "./registry.js";
 import { RETRY_STANDARD } from "./types.js";
 
-const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
-
 const mockFetch = vi.fn();
 
 beforeEach(() => {
@@ -56,7 +54,7 @@ describe("apiAction decode (2xx interpretation)", () => {
     expect(result).toBeNull();
     const log = getActionLog()[0];
     expect(log?.status).toBe("error");
-    expect(log?.error?.message).toBe(`merge conflict: ${MAY_HAVE_RUN}`);
+    expect(log?.error?.message).toBe("merge conflict");
     expect(log?.error).toMatchObject({ code: "git", mayHaveRun: true });
     expect(rollback).not.toHaveBeenCalled();
     expect(vi.mocked(notifyError)).toHaveBeenCalledTimes(1);
@@ -287,7 +285,7 @@ describe("apiAction, a write's hooks never make it safe to resend", () => {
       error: "Save failed",
       ...over,
     });
-  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
 
   it("keeps a 502 outcome_unknown that decodeError replaces as may have run", async () => {
     mockFetch.mockImplementation(() => json({ error: "e", code: "outcome_unknown" }, 502));
@@ -311,7 +309,7 @@ describe("apiAction, a write's hooks never make it safe to resend", () => {
     }).dispatch().outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { message: `maybe saved: ${MAY_HAVE_RUN}`, mayHaveRun: true },
+      error: { message: "maybe saved", mayHaveRun: true },
     });
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(retryOf(0)).toBeUndefined();
@@ -392,7 +390,7 @@ describe("apiAction, a write's hooks never make it safe to resend", () => {
 });
 
 describe("apiAction, a write's asynchronous hooks", () => {
-  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
 
   it("fails a 200 whose decode rejects as may have run, sent once, with no Retry", async () => {
     mockFetch.mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
@@ -422,7 +420,7 @@ describe("apiAction, a write's asynchronous hooks", () => {
     }).dispatch("n1").outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { message: `Server busy: ${MAY_HAVE_RUN}`, mayHaveRun: true },
+      error: { message: "Server busy", mayHaveRun: true },
     });
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(retryOf(0)).toBeUndefined();
@@ -430,7 +428,7 @@ describe("apiAction, a write's asynchronous hooks", () => {
 });
 
 describe("defineAction, a plain thrown error that carries safety flags", () => {
-  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
 
   it.each([
     ["mayHaveRun", { mayHaveRun: true }],

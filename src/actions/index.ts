@@ -1,20 +1,14 @@
 /** Server actions with pending state, retries, optimistic rollback, polling and debouncing. @module */
 
 export { configure } from "./notifier.js";
-export type { Notifier, NotifierRetry } from "./notifier.js";
+export type { ErrorNotice, Notifier, NotifierRetry } from "./notifier.js";
 
 export { configureTransport, transportAction, IDEMPOTENCY_COMMAND_FIELD } from "./transport.js";
 export type { TransportSendResult, TransportCommand, TransportSendFn } from "./transport.js";
 
 export { defineAction, IDEMPOTENCY_HEADER } from "./define.js";
 export { apiAction, configureApi } from "./api.js";
-export type {
-  ApiConfig,
-  ApiActionDefinition,
-  ApiDecodeContext,
-  ApiErrorInfo,
-  ApiErrorDecision,
-} from "./api.js";
+export type { ApiConfig, ApiActionDefinition, ApiDecodeContext, ApiErrorInfo } from "./api.js";
 
 export { ActionError, hasErrorString, classifyFetchError, retryNetwork } from "./error.js";
 
@@ -53,6 +47,7 @@ export type {
   ActionWaiting,
   DispatchHandle,
   DispatchOptions,
+  ErrorDecision,
   NotificationSpec,
   RegistryListener,
   RequestSpec,

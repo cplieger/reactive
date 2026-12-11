@@ -81,7 +81,7 @@ describe("optimistic() throws", () => {
 });
 
 describe("error notification formatter throws", () => {
-  it("still notifies, using the default '<Verb> failed: <message>' text", async () => {
+  it("still notifies, with a notice that carries no words", async () => {
     const action = defineAction<void, string>({
       name: "chat.delete",
       error: () => {
@@ -92,10 +92,10 @@ describe("error notification formatter throws", () => {
 
     await action.dispatch();
 
-    expect(vi.mocked(notifier.notifyError)).toHaveBeenCalledWith(
-      "Delete failed: server said no",
-      undefined,
-    );
+    expect(vi.mocked(notifier.notifyError)).toHaveBeenCalledWith({
+      action: "chat.delete",
+      error: expect.objectContaining({ message: "server said no" }),
+    });
   });
 });
 
@@ -169,7 +169,7 @@ describe("retry button args for a non-cloneable throwable", () => {
 
     await action.dispatch(callback);
 
-    const retry = vi.mocked(notifier.notifyError).mock.calls[0]?.[1]?.onClick;
+    const retry = vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry?.onClick;
     expect(retry).toBeDefined();
     retry?.();
     await vi.waitFor(() => {

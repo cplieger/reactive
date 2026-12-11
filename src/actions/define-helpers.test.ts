@@ -1,14 +1,8 @@
-// Covers safeStringify's bigint / symbol / cyclic-fallback branches and the
-// defaultErrorPrefix transform, exercised only indirectly via dispatch today.
+// Covers safeStringify's bigint / symbol / cyclic-fallback branches, exercised only indirectly
+// via dispatch today.
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
-import {
-  safeStringify,
-  symbolId,
-  _resetSymbols,
-  defaultErrorPrefix,
-  unstableKey,
-} from "./define-helpers.js";
+import { safeStringify, symbolId, _resetSymbols, unstableKey } from "./define-helpers.js";
 
 describe("safeStringify — primitive branches", () => {
   it("returns the literal 'undefined' for undefined", () => {
@@ -122,20 +116,6 @@ describe("symbolId", () => {
     _resetSymbols();
     const afterReset = symbolId(Symbol("again"));
     expect(afterReset).toBe(first);
-  });
-});
-
-describe("defaultErrorPrefix", () => {
-  it("takes the dotted tail, humanizes separators, capitalizes, and appends ' failed'", () => {
-    expect(defaultErrorPrefix("chat.delete")).toBe("Delete failed");
-    expect(defaultErrorPrefix("files.create")).toBe("Create failed");
-    expect(defaultErrorPrefix("upload")).toBe("Upload failed");
-    expect(defaultErrorPrefix("user.profile_update")).toBe("Profile update failed");
-    expect(defaultErrorPrefix("git-push")).toBe("Git push failed");
-  });
-
-  it("handles an empty name without throwing", () => {
-    expect(defaultErrorPrefix("")).toBe(" failed");
   });
 });
 

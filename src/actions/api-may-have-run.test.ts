@@ -40,8 +40,8 @@ const json = (body: unknown, status = 200) =>
     }),
   );
 const keyOf = (init: RequestInit | undefined) => new Headers(init?.headers).get(IDEMPOTENCY_HEADER);
-const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
-const messageOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
+const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
+const noticeOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
 
 const write = (over: Record<string, unknown> = {}) =>
   apiAction<string, unknown, string>({
@@ -74,9 +74,10 @@ describe("apiAction, a write whose reply is lost", () => {
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(rollback).not.toHaveBeenCalled();
-    expect(messageOf(0)).toBe(
-      "Save failed: connection reset: it may already be saved; check before sending it again",
-    );
+    expect(noticeOf(0)).toMatchObject({
+      words: "Save failed",
+      error: { message: "connection reset", mayHaveRun: true },
+    });
     fetchFn.mockImplementation(() => json({}));
     retryOf(0)?.onClick();
     await vi.waitFor(() => {
@@ -370,7 +371,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
     });
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(rows).toEqual([]);
-    expect(messageOf(1)).not.toContain("it may already be saved");
+    expect(noticeOf(1)?.error.mayHaveRun).not.toBe(true);
     expect(retryOf(1)).toBeDefined();
   });
 
@@ -578,9 +579,10 @@ describe("apiAction, the notification's Retry", () => {
     expect(fetchFn).toHaveBeenCalledTimes(3);
     const keys = new Set(fetchFn.mock.calls.map(([, init]) => keyOf(init)));
     expect(keys.size).toBe(1);
-    expect(messageOf(3)).toBe(
-      "Save failed: it may already be saved; check before sending it again",
-    );
+    expect(noticeOf(3)).toMatchObject({
+      words: "Save failed",
+      error: { code: "replay_window_ended", mayHaveRun: true, final: true },
+    });
     expect(retryOf(3)).toBeUndefined();
   });
 });

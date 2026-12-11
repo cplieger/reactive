@@ -138,9 +138,7 @@ describe("transportAction — error classification defaults", () => {
     await action.dispatch({ chatID: "c1" });
     const err = getActionLog()[0]?.error;
     expect(err?.code).toBe("timeout");
-    expect(err?.message).toBe(
-      "Request timed out: it may already be saved; check before sending it again",
-    );
+    expect(err?.message).toBe("Request timed out");
     expect(err?.mayHaveRun).toBe(true);
     expect(err?.status).toBe(504);
   });
@@ -204,7 +202,7 @@ describe("transportAction — idempotency key", () => {
 
 describe("transportAction, a command that may have been delivered", () => {
   const WINDOW = 60_000;
-  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
   interface Doc {
     doc: { text: string };
   }
@@ -598,7 +596,7 @@ describe("transportAction, a command that may have been delivered", () => {
 });
 
 describe("transportAction, a command to an httpwire server that passes its row's lists", () => {
-  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
   const listed = () =>
     transportAction<{ id: string }>({
       name: "test.transport_listed",
@@ -686,7 +684,7 @@ describe("transportAction with a definition timeout", () => {
       status: "error",
       error: { code: "timeout", status: 0, mayHaveRun: true },
     });
-    expect(outcome.status === "error" && outcome.error.message).toMatch(/^cancelled/);
+    expect(outcome.status === "error" && outcome.error.message).toBe("cancelled");
     expect(outcome.status === "error" && outcome.error).not.toBeInstanceOf(ActionError);
   });
 

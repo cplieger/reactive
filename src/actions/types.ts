@@ -9,6 +9,9 @@ export type ActionLifecycleStatus = "pending" | "success" | "error" | "cancelled
 /** Errors thrown by an action's run() function. ActionError subclass
  *  in error.ts attaches HTTP status + server error code metadata. */
 export interface ActionErrorLike {
+  /** Developer text: the server's or the thrower's words as given, or reactive's own diagnostic
+   *  for a failure it detects, which always carries a `code`. reactive never shows it, and an app
+   *  words a failure from `code`, `status` and `mayHaveRun`. */
   readonly message: string;
   /** HTTP status if applicable. */
   readonly status?: number;
@@ -70,11 +73,14 @@ export type ActionInstance<TArgs = unknown, TResult = unknown> =
       readonly error?: never;
     });
 
-/** Notification wiring: either a literal string (used as-is), or a function
- *  computed from action args + result/error at call time. Pass false
- *  to opt out of the default notification for that branch. */
+/** A literal string, a function of the args and the payload, or `false` for no notification. */
 export type NotificationSpec<TArgs, TPayload> =
   string | ((args: TArgs, payload: TPayload) => string) | false;
+
+/** What a `decodeError` hook decides: resolve the dispatch with `value`, or replace the error. */
+export type ErrorDecision<TResult> =
+  | { readonly kind: "success"; readonly value: TResult }
+  | { readonly kind: "error"; readonly error: ActionErrorLike };
 
 /** Per-dispatch context passed to run() as the 3rd argument. Mostly
  *  populated by the framework so adapters (apiAction, transportAction)
@@ -112,7 +118,7 @@ export const RETRY_STANDARD: RetryConfig = { count: 2, delay: 300 } as const;
  *  run(), with code `"optimistic_failed"` unless the error carries its own. */
 export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
   /** Stable identifier, e.g. "chat.delete", "files.create".
-   *  Used in the registry log + as a default notification prefix. */
+   *  Used in the registry log, and as the error notice's `action`. */
   readonly name: string;
 
   /** The work the action performs. Must throw ActionError on failure
@@ -131,7 +137,8 @@ export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
   /** Notification on success. Default: no notification. */
   success?: NotificationSpec<TArgs, TResult>;
 
-  /** Notification on error. Default: action name humanised + error message. */
+  /** The words of this action's error notice: a string as given, a function's return, or
+   *  `false` for no notice. Without it the notice carries no words, and the notifier words it. */
   error?: NotificationSpec<TArgs, ActionErrorLike>;
 
   /** Definition-level success callback. Fires on every successful dispatch.
@@ -175,8 +182,8 @@ export interface ActionDefinition<TArgs, TResult, TOp = unknown> {
   /** For a call carrying a plaintext secret: the action log and every
    *  registry listener get each instance without `args`, `result` and
    *  `error`, so the result and the error reach only the dispatch's handle,
-   *  the callbacks and the notifications (the default and string error
-   *  notifications quote the error's message). Combined with `retry` or
+   *  the callbacks and the notifications (the error notice carries the
+   *  error, as `onError` does). Combined with `retry` or
    *  `retryable`, defineAction() throws: a retry button would hold the args.
    *  A dispatch ignores `retry` and `retryable` the definition gains later. */
   sensitive?: true;

@@ -6,8 +6,8 @@ import { retryAfter } from "../fetch/client.js";
 import { ActionError } from "./error.js";
 import type { ActionErrorLike, ActionWaiting } from "./types.js";
 
-/** Appended to a failure that leaves a write's effect unknown. */
-export const MAY_HAVE_RUN = "it may already be saved; check before sending it again";
+/** The code of a keyed resend stopped at the end of the server's replay window. */
+export const REPLAY_WINDOW_ENDED = "replay_window_ended";
 
 /** What one failed attempt of a write proves: it ran nothing, or it may have run. */
 export type WriteOutcome = "notRun" | "mayHaveRun";
@@ -30,7 +30,7 @@ interface Failure {
   readonly headers?: Headers | undefined;
 }
 
-/** A failed attempt: the error's words and what the attempt proves about the write. `refused` is
+/** A failed attempt: its error and what the attempt proves about the write. `refused` is
  *  a server answer refusing the action, and `waiting` the facts of an `action_unresolved`. */
 export interface Failed {
   readonly error: ActionErrorLike;
@@ -162,12 +162,18 @@ export function windowEnded(sends: Sends, keyed: boolean, windowMs: number | und
   );
 }
 
+/** That failure: nothing was sent, and the server may run a further copy rather than replay it. */
+export function windowEndedError(): ActionError {
+  return new ActionError("replay window ended", {
+    code: REPLAY_WINDOW_ENDED,
+    mayHaveRun: true,
+    final: true,
+  });
+}
+
 /** The failure of a resend stopped at its deadline: the server may run it again rather than replay it. */
 export function windowEndedFailure(): Failed {
-  return {
-    error: new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true }),
-    outcome: "mayHaveRun",
-  };
+  return { error: windowEndedError(), outcome: "mayHaveRun" };
 }
 
 /** What a builder's failed attempt tells `define.ts` beside its error. */
@@ -185,8 +191,8 @@ export function attemptOf(e: unknown): Attempted | undefined {
 }
 
 /**
- * The error a failed attempt of a write delivers: `f.error`'s words with `f.outcome` applied,
- * which a hook's flags can add to and never remove. Records the outcome in `sends`. A keyed
+ * The error a failed attempt of a write delivers: `f.error` with its message as given and
+ * `f.outcome` applied, which a hook's flags can add to and never remove. Records the outcome in `sends`. A keyed
  * `mayHaveRun` carries `replayUntil` when the row has a window, and is replayable only before
  * half of it has passed on the monotonic clock: the server's record lives `windowMs` from its own
  * admission, which comes after the first send. A refusal of a keyed call whose row has a window,
@@ -212,11 +218,7 @@ export function failedAttempt(
     windowMs !== undefined && sends.firstMono !== undefined
       ? sends.firstMono + windowMs / 2
       : undefined;
-  const message =
-    mayHaveRun && !err.message.endsWith(MAY_HAVE_RUN)
-      ? `${err.message}: ${MAY_HAVE_RUN}`
-      : err.message;
-  const thrown = new ActionError(message, {
+  const thrown = new ActionError(err.message, {
     ...(err.status !== undefined && { status: err.status }),
     ...(err.code !== undefined && { code: err.code }),
     ...(err.cause !== undefined && { cause: err.cause }),

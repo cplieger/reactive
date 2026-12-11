@@ -20,7 +20,7 @@ beforeEach(() => {
   vi.mocked(notifyError).mockClear();
 });
 
-const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
 
 /** A keyed custom run() whose reply is lost, as a run() keeps its Retry: `replayUntil` set itself. */
 const keyedRun = (replayUntil: number) => {

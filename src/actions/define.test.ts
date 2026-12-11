@@ -103,7 +103,7 @@ describe("defineAction — error path", () => {
     expect(log[0]?.error?.status).toBe(500);
   });
 
-  it("notifies on error by default with the action-name prefix", async () => {
+  it("notifies on error by default with a notice that carries no words", async () => {
     const action = defineAction({
       name: "chat.delete",
       run: async () => {
@@ -111,10 +111,13 @@ describe("defineAction — error path", () => {
       },
     });
     await action.dispatch({});
-    expect(notifier.notifyError).toHaveBeenCalledWith("Delete failed: not found", undefined);
+    expect(notifier.notifyError).toHaveBeenCalledWith({
+      action: "chat.delete",
+      error: expect.objectContaining({ message: "not found" }),
+    });
   });
 
-  it("`error: 'Custom prefix'` becomes the notification prefix", async () => {
+  it("a string `error` is the notice's words, as given", async () => {
     const action = defineAction({
       name: "test.fail",
       run: async () => {
@@ -123,7 +126,45 @@ describe("defineAction — error path", () => {
       error: "Couldn't do the thing",
     });
     await action.dispatch({});
-    expect(notifier.notifyError).toHaveBeenCalledWith("Couldn't do the thing: nope", undefined);
+    expect(notifier.notifyError).toHaveBeenCalledWith({
+      action: "test.fail",
+      error: expect.objectContaining({ message: "nope" }),
+      words: "Couldn't do the thing",
+    });
+  });
+
+  it("a function `error` gives its returned string as words, called as a method of the definition", async () => {
+    const def = {
+      name: "test.fn_words",
+      label: "Couldn't save",
+      run: async (): Promise<void> => {
+        throw new ActionError("nope", { code: "conflict" });
+      },
+      error(this: { label: string }, args: { id: number }, err: { code?: string }): string {
+        return `${this.label} ${String(args.id)} (${err.code ?? ""})`;
+      },
+    };
+    await defineAction(def).dispatch({ id: 7 });
+    expect(notifier.notifyError).toHaveBeenCalledWith({
+      action: "test.fn_words",
+      error: expect.objectContaining({ message: "nope", code: "conflict" }),
+      words: "Couldn't save 7 (conflict)",
+    });
+  });
+
+  it("a function `error` that returns a non-string gives a notice without words", async () => {
+    const action = defineAction({
+      name: "test.fn_nonstring",
+      run: async () => {
+        throw new ActionError("nope");
+      },
+      error: (() => 42) as unknown as () => string,
+    });
+    await action.dispatch({});
+    expect(notifier.notifyError).toHaveBeenCalledWith({
+      action: "test.fn_nonstring",
+      error: expect.objectContaining({ message: "nope" }),
+    });
   });
 
   it("`error: false` suppresses the error notification", async () => {
@@ -390,8 +431,8 @@ describe("defineAction — retryable error notification", () => {
     await action.dispatch({ id: 1 });
     expect(notifier.notifyError).toHaveBeenCalledTimes(1);
     const args = vi.mocked(notifier.notifyError).mock.calls[0]!;
-    expect(args[1]).toBeDefined();
-    expect(typeof args[1]?.onClick).toBe("function");
+    expect(args[0].retry).toBeDefined();
+    expect(typeof args[0].retry?.onClick).toBe("function");
   });
 
   it("retryable: 'network' includes retry for status 0 / timeout", async () => {
@@ -403,7 +444,7 @@ describe("defineAction — retryable error notification", () => {
       retryable: retryNetwork,
     });
     await a1.dispatch({});
-    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[1]).toBeDefined();
+    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry).toBeDefined();
     vi.clearAllMocks();
     const a2 = defineAction({
       name: "test.retry_net_timeout",
@@ -413,7 +454,7 @@ describe("defineAction — retryable error notification", () => {
       retryable: retryNetwork,
     });
     await a2.dispatch({});
-    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[1]).toBeDefined();
+    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry).toBeDefined();
   });
 
   it("retryable: 'network' suppresses retry for HTTP 4xx/5xx", async () => {
@@ -425,7 +466,7 @@ describe("defineAction — retryable error notification", () => {
       retryable: retryNetwork,
     });
     await action.dispatch({});
-    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry).toBeUndefined();
   });
 
   it("retryable: false (default) never includes retry", async () => {
@@ -436,7 +477,7 @@ describe("defineAction — retryable error notification", () => {
       },
     });
     await action.dispatch({});
-    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry).toBeUndefined();
   });
 
   it("retry handler re-dispatches the same action with the same args", async () => {
@@ -453,7 +494,8 @@ describe("defineAction — retryable error notification", () => {
       retryable: retryNetwork,
     });
     await action.dispatch({ msg: "hello" });
-    const retryFn = vi.mocked(notifier.notifyError).mock.calls[0]?.[1]?.onClick as () => void;
+    const retryFn = vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry
+      ?.onClick as () => void;
     expect(retryFn).toBeDefined();
     retryFn();
     await vi.waitFor(() => {
@@ -511,7 +553,7 @@ describe("defineAction — retryable error notification", () => {
       retryable: () => true,
       error: "Failed",
     }).dispatch(form).outcome;
-    vi.mocked(notifier.notifyError).mock.calls[0]?.[1]?.onClick();
+    vi.mocked(notifier.notifyError).mock.calls[0]?.[0]?.retry?.onClick();
     await vi.waitFor(() => {
       expect(fetchFn).toHaveBeenCalledTimes(2);
     });

@@ -15,7 +15,7 @@ import { notifyError } from "./notifier.js";
 
 const busy = () => Promise.resolve(new Response("slow down", { status: 429 }));
 const ok = () => Promise.resolve(new Response("{}", { status: 200 }));
-const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
 
 interface Sent {
   readonly url: string;

@@ -130,7 +130,7 @@ describe("a request spec carries one body", () => {
     }).dispatch().outcome;
     expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]?.retry).toBeUndefined();
     expect(fetchFn).not.toHaveBeenCalled();
   });
 });
@@ -152,7 +152,7 @@ describe("an apiAction spec's noEffect and preLookup", () => {
       request: () => ({ method: "POST", path: "/items", body: {}, [list]: value }) as never,
     }).dispatch().outcome;
     expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
-    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]?.retry).toBeUndefined();
     expect(fetchFn).not.toHaveBeenCalled();
   });
 });

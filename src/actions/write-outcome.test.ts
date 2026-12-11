@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { WIRE_CODES } from "@cplieger/httpwire";
@@ -6,9 +7,11 @@ import { ActionError } from "./error.js";
 import {
   attemptOf,
   failedAttempt,
-  MAY_HAVE_RUN,
   NO_LISTS,
+  REPLAY_WINDOW_ENDED,
   refused,
+  windowEndedError,
+  windowEndedFailure,
   writeOutcome,
 } from "./write-outcome.js";
 import type { Lists, WriteOutcome } from "./write-outcome.js";
@@ -220,6 +223,26 @@ describe("writeOutcome", () => {
 describe("failedAttempt", () => {
   const call = { keyed: true, windowMs: 1000, httpwire: false };
 
+  it("keeps any message exactly, whatever the outcome and call", () => {
+    fc.assert(
+      fc.property(
+        fc.string(),
+        fc.constantFrom<WriteOutcome>("notRun", "mayHaveRun"),
+        fc.boolean(),
+        fc.boolean(),
+        (message, outcome, keyed, httpwire) => {
+          const sends = { firstAt: 1, firstMono: 1, uncertain: false };
+          const err = failedAttempt(
+            sends,
+            { error: { message, mayHaveRun: outcome === "mayHaveRun" }, outcome },
+            { keyed, windowMs: keyed ? 1000 : undefined, httpwire },
+          );
+          expect(err.message).toBe(message);
+        },
+      ),
+    );
+  });
+
   it("marks a mayHaveRun once, records it, and gives a keyed row its deadline", () => {
     const sends = { firstAt: 5000, uncertain: false };
     const err = failedAttempt(
@@ -228,7 +251,7 @@ describe("failedAttempt", () => {
       call,
     );
     expect(err).toBeInstanceOf(ActionError);
-    expect(err.message).toBe(`lost: ${MAY_HAVE_RUN}`);
+    expect(err.message).toBe("lost");
     expect([err.mayHaveRun, err.replayUntil, sends.uncertain]).toEqual([true, 6000, true]);
     const again = failedAttempt(
       sends,
@@ -336,5 +359,33 @@ describe("refused", () => {
     [{ status: 200, code: "decode" }, false],
   ] as const)("%o refuses: %s", (failure, want) => {
     expect(refused(failure)).toBe(want);
+  });
+});
+
+describe("windowEndedError", () => {
+  it("is a final may-have-run failure coded replay_window_ended", () => {
+    const err = windowEndedError();
+    expect(err).toBeInstanceOf(ActionError);
+    expect(REPLAY_WINDOW_ENDED).toBe("replay_window_ended");
+    expect({
+      message: err.message,
+      code: err.code,
+      mayHaveRun: err.mayHaveRun,
+      final: err.final,
+      status: err.status,
+    }).toEqual({
+      message: "replay window ended",
+      code: "replay_window_ended",
+      mayHaveRun: true,
+      final: true,
+      status: undefined,
+    });
+  });
+
+  it("is the error of windowEndedFailure, which may have run", () => {
+    const f = windowEndedFailure();
+    expect(f.outcome).toBe("mayHaveRun");
+    expect(f.error.code).toBe(REPLAY_WINDOW_ENDED);
+    expect(f.error.final).toBe(true);
   });
 });

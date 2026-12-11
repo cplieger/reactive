@@ -2,7 +2,7 @@ import { newIdempotencyKey } from "../fetch/key.js";
 import { withTimeout } from "../fetch/timeout.js";
 
 import { notifyError, notifySuccess } from "./notifier.js";
-import type { NotifierRetry } from "./notifier.js";
+import type { ErrorNotice, NotifierRetry } from "./notifier.js";
 import { ActionError, toActionError } from "./error.js";
 import { record } from "./registry.js";
 import { sleep, waitForOnline, attachAttempts, readAttempts, untilMono } from "./retry.js";
@@ -13,9 +13,8 @@ import {
   safeStringify,
   unstableKey,
   _resetSymbols,
-  defaultErrorPrefix,
 } from "./define-helpers.js";
-import { attemptOf, MAY_HAVE_RUN } from "./write-outcome.js";
+import { attemptOf, windowEndedError } from "./write-outcome.js";
 import type {
   Action,
   ActionContext,
@@ -674,7 +673,7 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     }
     // At or past the deadline the server may run the write again rather than replay it.
     if (resend?.until !== undefined && Date.now() >= resend.until) {
-      return failBeforeRun(new ActionError(MAY_HAVE_RUN, { mayHaveRun: true, final: true }));
+      return failBeforeRun(windowEndedError());
     }
 
     let optOp: TOp | undefined = resend?.op?.value;
@@ -958,24 +957,27 @@ export function createAction<TArgs, TResult, TOp = unknown>(
     if (spec === false) {
       return;
     }
-    const fallbackMsg = `${defaultErrorPrefix(def.name)}: ${err.message}`;
-    const retry = buildRetryButton(args, err, again);
-    let msg: string;
-    try {
-      if (typeof spec === "string") {
-        msg = `${spec}: ${err.message}`;
-      } else if (typeof def.error === "function") {
-        msg = def.error(args, err);
-      } else {
-        msg = fallbackMsg;
+    let words: string | undefined;
+    if (typeof spec === "string") {
+      words = spec;
+    } else if (typeof spec === "function") {
+      try {
+        const w: unknown = spec.call(def, args, err);
+        words = typeof w === "string" ? w : undefined;
+      } catch (e) {
+        console.error(`[actions] error words for ${def.name} threw`, e);
       }
-    } catch (e) {
-      console.error(`[actions] emitErrorToast for ${def.name} threw`, e);
-      msg = fallbackMsg;
     }
+    const retry = buildRetryButton(args, err, again);
+    const notice: ErrorNotice = {
+      action: def.name,
+      error: err,
+      ...(words !== undefined && { words }),
+      ...(retry !== undefined && { retry }),
+    };
     // The notifier is app code: its throw must not change the dispatch's result.
     try {
-      notifyError(msg, retry);
+      notifyError(notice);
     } catch (e) {
       console.error(`[actions] notifier error for ${def.name} threw`, e);
     }
