@@ -54,7 +54,7 @@ describe("apiAction and a refused redirect", () => {
       error: {
         status: 0,
         code: "redirect",
-        message: "redirect refused: it may already be saved; check before sending it again",
+        message: "redirect refused",
         mayHaveRun: true,
       },
     });

@@ -118,11 +118,11 @@ describe("configureApi's transport settings", () => {
     }).dispatch(undefined).outcome;
     expect(result).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]?.retry).toBeUndefined();
     expect(inits).toHaveLength(0);
   });
 
-  it("words an enveloped refusal's notice from the app or a generic sentence, never its message", async () => {
+  it("keeps an enveloped refusal's message and carries only the app's words in the notice", async () => {
     vi.mocked(notifyError).mockClear();
     const refusal = JSON.stringify({
       code: "note_locked",
@@ -145,15 +145,20 @@ describe("configureApi's transport settings", () => {
       seen.push(e.message);
       return words[e.code ?? ""] ?? "Read failed";
     }).dispatch(undefined).outcome;
-    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0])).toEqual([
-      "Load failed: The server refused the request",
-      "Open failed: The server refused the request",
+    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0].words)).toEqual([
+      undefined,
+      "Open failed",
       "Someone else is editing this note",
     ]);
-    expect(seen).toEqual(["The server refused the request"]);
+    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0].error.message)).toEqual([
+      "SERVER WORDS",
+      "SERVER WORDS",
+      "SERVER WORDS",
+    ]);
+    expect(seen).toEqual(["SERVER WORDS"]);
   });
 
-  it("words a refusal carrying error, code and message with the generic sentence", async () => {
+  it("gives a refusal carrying error, code and message the envelope's message", async () => {
     vi.mocked(notifyError).mockClear();
     const refusal = JSON.stringify({
       error: "LEGACY WORDS",
@@ -165,10 +170,24 @@ describe("configureApi's transport settings", () => {
       name: "notes.load",
       request: () => ({ method: "GET", path: "/api/notes" }),
     }).dispatch(undefined).outcome;
-    expect(result).toMatchObject({ status: "error", error: { status: 409, code: "note_locked" } });
-    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0])).toEqual([
-      "Load failed: The server refused the request",
-    ]);
+    expect(result).toMatchObject({
+      status: "error",
+      error: { status: 409, code: "note_locked", message: "SERVER WORDS" },
+    });
+    expect(vi.mocked(notifyError).mock.calls.map((c) => c[0].words)).toEqual([undefined]);
+  });
+
+  it("gives a refusal without an envelope message the fetch layer's error text", async () => {
+    configureApi({ fetchFn: answering(409, JSON.stringify({ error: "note locked", code: "x" })) });
+    const result = await apiAction<undefined>({
+      name: "notes.load",
+      error: false,
+      request: () => ({ method: "GET", path: "/api/notes" }),
+    }).dispatch(undefined).outcome;
+    expect(result).toMatchObject({
+      status: "error",
+      error: { status: 409, code: "x", message: "note locked" },
+    });
   });
 
   it("words an enveloped refusal from decodeError alone", async () => {
@@ -187,7 +206,10 @@ describe("configureApi's transport settings", () => {
           : undefined,
     }).dispatch(undefined).outcome;
     expect(vi.mocked(notifyError).mock.calls.map((c) => c[0])).toEqual([
-      "Load failed: Someone else is editing this note",
+      {
+        action: "notes.load",
+        error: expect.objectContaining({ message: "Someone else is editing this note" }),
+      },
     ]);
   });
 

@@ -356,7 +356,7 @@ describe("configureApi — fetchFn", () => {
       error: "Failed",
     }).dispatch("a").outcome;
     configureApi({ fetchFn: fetchB });
-    vi.mocked(notifyError).mock.calls[0]?.[1]?.onClick();
+    vi.mocked(notifyError).mock.calls[0]?.[0]?.retry?.onClick();
     await vi.waitFor(() => {
       expect(fetchA.mock.calls.length + fetchB.mock.calls.length).toBe(2);
     });

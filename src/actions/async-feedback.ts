@@ -3,8 +3,6 @@ import { parentNode } from "../dom/node-members.js";
 
 const RESET_MS = 1200;
 
-const DEFAULT_ANNOUNCE = { success: "Action completed", error: "Action failed" } as const;
-
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** A default outcome glyph, built with the DOM API so a page that enforces
@@ -110,7 +108,7 @@ function announce(message: string): void {
   }, 50);
 }
 
-/** Options for {@link withAsyncFeedback}. All fields are optional; the glyph
+/** Options for {@link withAsyncFeedback}. Only `announce` is required; the glyph
  *  renderers default to built-in inline SVGs. */
 export interface AsyncFeedbackOptions {
   /** Post-completion glyph hold in ms before content reverts. Default 1200;
@@ -134,20 +132,40 @@ export interface AsyncFeedbackOptions {
   renderSuccess?: () => Node;
   /** Error-glyph node factory. Returns a fresh node per call. */
   renderError?: () => Node;
-  /** Live-region announcement text, or `false` to disable announcing. */
-  announce?: { readonly success: string; readonly error: string } | false;
+  /** The app's live-region words, or `false` for no announcement. */
+  readonly announce: { readonly success: string; readonly error: string } | false;
+}
+
+/** A copy of `announce`, or a `TypeError` when it is neither `false` nor two strings. */
+function validAnnounce(v: unknown): AsyncFeedbackOptions["announce"] {
+  if (v === false) {
+    return false;
+  }
+  const words = v as { readonly success?: unknown; readonly error?: unknown } | null | undefined;
+  if (
+    typeof words === "object" &&
+    words !== null &&
+    typeof words.success === "string" &&
+    typeof words.error === "string"
+  ) {
+    return { success: words.success, error: words.error };
+  }
+  throw new TypeError("withAsyncFeedback: announce must be { success, error } strings or false");
 }
 
 /** Run an async function with consistent button feedback. The button is
- *  disabled during the call. A call made while `fn` runs is ignored; a call
+ *  disabled during the call. A missing or malformed `announce` rejects with a
+ *  `TypeError` before the button changes; a rejection from `fn` and a renderer that throws resolve. A call made while `fn` runs is ignored; a call
  *  made while the previous outcome glyph is up takes it down first. The
  *  button's own nodes go back at the end, the same nodes, unless the app has
  *  written its own content over the glyph. */
 export async function withAsyncFeedback(
   btn: HTMLButtonElement,
   fn: () => Promise<unknown>,
-  opts: AsyncFeedbackOptions = {},
+  opts: AsyncFeedbackOptions,
 ): Promise<void> {
+  // Checked first: a JavaScript caller can omit it, and the button stays as it was.
+  const announceCfg = validAnnounce((opts as Partial<AsyncFeedbackOptions> | undefined)?.announce);
   // `data-async-status` would deadlock the persist path, whose terminal
   // status is never cleared.
   if (inFlight.has(btn)) {
@@ -166,7 +184,6 @@ export async function withAsyncFeedback(
   const renderPending = opts.renderPending ?? defaultRenderPending;
   const renderSuccess = opts.renderSuccess ?? defaultRenderSuccess;
   const renderError = opts.renderError ?? defaultRenderError;
-  const announceCfg = opts.announce ?? DEFAULT_ANNOUNCE;
 
   // `originalTarget` keeps the exact node so a non-persist reset restores it;
   // `currentSlot` tracks whichever node currently occupies the slot.

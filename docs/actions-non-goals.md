@@ -15,3 +15,4 @@ This page lists what `@cplieger/reactive/actions` leaves out on purpose, with th
 | `onProgress` callback | Transport-specific. Report progress from your `run()` function. |
 | Batch dispatch | A store concern, and this module does not own a store. |
 | `dispose()` or action deregistration | An idle action holds little memory, so a realistic app does not leak. |
+| An exported write classifier for a custom `run()` | Compose builder actions or state the fact, as [Writes that are more than one request](http.md#writes-that-are-more-than-one-request) shows. The classifier needs the dispatch's send history and replay window, which only the builders hold. |

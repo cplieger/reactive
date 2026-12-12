@@ -99,7 +99,7 @@ describe("apiAction — idempotency key", () => {
         error: "Failed",
       });
       await action.dispatch({ id: "a" });
-      const retry = vi.mocked(notifyError).mock.calls[0]?.[1];
+      const retry = vi.mocked(notifyError).mock.calls[0]?.[0]?.retry;
       expect(retry).toBeDefined();
       retry?.onClick();
       await vi.waitFor(() => {
@@ -147,7 +147,7 @@ describe("apiAction — idempotency key", () => {
     }).dispatch(undefined).outcome;
     expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]?.retry).toBeUndefined();
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
@@ -180,7 +180,7 @@ describe("apiAction over a Keyed row", () => {
       retryable: () => true,
       error: "Failed",
     });
-  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
 
   it("replays a lost reply when the retry is clicked within the window", async () => {
     vi.mocked(notifyError).mockClear();
@@ -201,7 +201,7 @@ describe("apiAction over a Keyed row", () => {
     ["at the window's end", WINDOW],
     ["long after it", 10 * WINDOW],
   ])(
-    "sends nothing when the retry is clicked %s, reporting it may already be saved",
+    "sends nothing when the retry is clicked %s, failing replay_window_ended",
     async (_name, later) => {
       vi.mocked(notifyError).mockClear();
       const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
@@ -215,9 +215,10 @@ describe("apiAction over a Keyed row", () => {
       });
       expect(row.keys).toHaveLength(1);
       expect(row.runs()).toBe(1);
-      expect(vi.mocked(notifyError).mock.calls[1]?.[0]).toBe(
-        "Failed: it may already be saved; check before sending it again",
-      );
+      expect(vi.mocked(notifyError).mock.calls[1]?.[0]).toMatchObject({
+        words: "Failed",
+        error: { code: "replay_window_ended", mayHaveRun: true, final: true },
+      });
       expect(retryOf(1)).toBeUndefined();
     },
   );
@@ -239,9 +240,7 @@ describe("apiAction over a Keyed row", () => {
     }).dispatch(undefined).outcome;
     expect(outcome.status === "error" && outcome.error.final).toBe(true);
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(notifyError).mock.calls[0]?.[0]).toMatch(
-      /: it may already be saved; check before sending it again$/,
-    );
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]?.error.mayHaveRun).toBe(true);
     expect(retryOf(0)).toBeUndefined();
     expect(row.keys).toHaveLength(1);
   });
@@ -273,8 +272,8 @@ describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
         headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
       }),
     );
-  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
-  const messageOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
+  const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
+  const noticeOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
   const save = (over: Record<string, unknown> = {}) =>
     apiAction<string, unknown, string>({
       name: "test.idem_bound",
@@ -412,7 +411,7 @@ describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
     });
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(onError.mock.calls[1]?.[0]).toMatchObject({ code: "maintenance", mayHaveRun: true });
-    expect(messageOf(1)).toMatch(/: it may already be saved; check before sending it again$/);
+    expect(noticeOf(1)?.error.mayHaveRun).toBe(true);
     expect(rollback).not.toHaveBeenCalled();
     expect(retryOf(1)).toBeDefined();
   });
@@ -456,7 +455,10 @@ describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(optimistic).toHaveBeenCalledTimes(1);
-    expect(messageOf(1)).toBe("Failed: it may already be saved; check before sending it again");
+    expect(noticeOf(1)).toMatchObject({
+      words: "Failed",
+      error: { code: "replay_window_ended", mayHaveRun: true, final: true },
+    });
     expect(retryOf(1)).toBeUndefined();
   });
 
@@ -505,7 +507,10 @@ describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
     });
     off();
     expect(fetchFn).toHaveBeenCalledTimes(1);
-    expect(messageOf(1)).toBe("Failed: it may already be saved; check before sending it again");
+    expect(noticeOf(1)).toMatchObject({
+      words: "Failed",
+      error: { code: "replay_window_ended", mayHaveRun: true, final: true },
+    });
     expect(retryOf(1)).toBeUndefined();
   });
 });

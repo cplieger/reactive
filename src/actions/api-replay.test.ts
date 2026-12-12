@@ -16,7 +16,6 @@ import { isPending, _resetForTest as resetRegistry } from "./registry.js";
 
 const NAME = "test.replay";
 const WINDOW = 60_000;
-const WORDS = "it may already be saved; check before sending it again";
 
 beforeEach(() => {
   resetDefine();
@@ -40,8 +39,12 @@ const json = (body: unknown, status = 200) =>
       headers: { "Content-Type": "application/json" },
     }),
   );
-const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[1];
-const messageOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
+const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
+const noticeOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0];
+const savedInDoubt = {
+  words: "Save failed",
+  error: { message: "connection reset", mayHaveRun: true },
+};
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
 /** One send as it left: its URL, every header and its body's bytes, read when it was sent. */
@@ -153,7 +156,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
     expect(until).toBeGreaterThanOrEqual(before + WINDOW);
     expect(until).toBeLessThanOrEqual(Date.now() + WINDOW);
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(messageOf(0)).toBe(`Save failed: connection reset: ${WORDS}`);
+    expect(noticeOf(0)).toMatchObject(savedInDoubt);
     expect(retryOf(0)?.until).toBe(until);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(rollback).not.toHaveBeenCalled();
@@ -194,7 +197,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
       expect(outcome.status === "error" && outcome.error.final).not.toBe(true);
       const until = outcome.status === "error" ? outcome.error.replayUntil : undefined;
       expect(until).toBeGreaterThan(Date.now());
-      expect(messageOf(0)).toBe(`Save failed: connection reset: ${WORDS}`);
+      expect(noticeOf(0)).toMatchObject(savedInDoubt);
       expect(retryOf(0)?.until).toBe(until);
       expect(onError).toHaveBeenCalledTimes(1);
       expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -338,7 +341,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
     expect(outcome.status === "error" && outcome.error.mayHaveRun).not.toBe(true);
     expect(rollback).toHaveBeenCalledTimes(1);
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(messageOf(0)).not.toContain(WORDS);
+    expect(noticeOf(0)?.error.mayHaveRun).not.toBe(true);
   });
 
   it("cancelled by its view's teardown during a replay's wait is cancelled as may have run", async () => {
@@ -365,7 +368,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
     expect(rollback).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(messageOf(0)).toBe(`Save failed: connection reset: ${WORDS}`);
+    expect(noticeOf(0)).toMatchObject(savedInDoubt);
     expect(retryOf(0)?.until).toBeGreaterThan(Date.now());
   });
 
@@ -387,7 +390,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
     });
     expect(outcome.status === "error" && outcome.error.final).not.toBe(true);
     expect(rollback).not.toHaveBeenCalled();
-    expect(messageOf(0)).toBe(`Save failed: connection reset: ${WORDS}`);
+    expect(noticeOf(0)).toMatchObject(savedInDoubt);
     expect(retryOf(0)?.until).toBeGreaterThan(Date.now());
   });
 

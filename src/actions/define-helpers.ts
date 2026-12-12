@@ -91,14 +91,6 @@ export function unstableKey(args: unknown): boolean {
   return unstable;
 }
 
-/** "chat.delete" -> "Delete failed". */
-export function defaultErrorPrefix(name: string): string {
-  const parts = name.split(".");
-  const tail = parts[parts.length - 1] ?? name;
-  const readable = tail.replace(/[_-]/g, " ");
-  return readable.charAt(0).toUpperCase() + readable.slice(1) + " failed";
-}
-
 /** A new `FormData` with `f`'s entries in order, repeated names and files included. */
 export function copyForm(f: FormData): FormData {
   const out = new FormData();
@@ -106,4 +98,16 @@ export function copyForm(f: FormData): FormData {
     out.append(name, value);
   }
   return out;
+}
+
+/** Throws a `TypeError` naming `builder` when `decode` or `decodeError` is present and not a function. */
+export function checkHooks(
+  builder: string,
+  def: { readonly decode?: unknown; readonly decodeError?: unknown },
+): void {
+  for (const hook of [def.decode, def.decodeError]) {
+    if (hook !== undefined && typeof hook !== "function") {
+      throw new TypeError(`${builder}: decode and decodeError must be functions`);
+    }
+  }
 }

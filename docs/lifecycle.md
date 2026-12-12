@@ -15,21 +15,22 @@ A dispatch that runs gets its own id, cancellation signal and entry in the actio
 
 `dispatch()` resolves to the result, or to `null` after a failure or a cancellation. It rejects in two cases, both caused by code you pass in. An `idempotencyKey` function that throws rejects the dispatch, and so does a thrown value whose `message` cannot be read. In both cases `handle.outcome` of that dispatch never settles. A dispatch that joined it through `dedupe` resolves to `null`, runs its `onSettled`, and its outcome is an error carrying the thrown value. A `scope` or `dedupe` function that throws makes `dispatch()` itself throw.
 
-A throw from `onSuccess`, `onError`, `onSettled`, `rollback` or a notification message function is logged to the console and leaves the outcome unchanged. A throw from `optimistic` fails the dispatch before `run()` starts, with the code `optimistic_failed` unless the thrown error carries its own code.
+A throw from `onSuccess`, `onError`, `onSettled`, `rollback`, a `success` or `error` words function or the notifier's `error` is logged to the console and leaves the outcome unchanged. A throw from `optimistic` fails the dispatch before `run()` starts, with the code `optimistic_failed` unless the thrown error carries its own code.
 
 ## Notifications
 
-`configure({ success, error })` connects your display. Both methods are optional.
+`configure({ success, error })` connects your display. Both methods are optional. The library composes no text for either: every word a person reads comes from your app.
 
 - Before `configure` is called, notifications are dropped, and the first drop logs one console warning.
 - `configure({})` turns notifications off on purpose, for tests or a headless page, and never warns.
-- `success` on a definition sets the success message. With no `success`, nothing is shown.
-- `error` on a definition sets the error message. A string becomes `"<your text>: <error message>"`, a function returns the whole message, and `false` shows nothing.
-- With no `error`, the message is built from the last part of the action name, so `chat.delete` shows `"Delete failed: <error message>"`. An `apiAction` refusal answered with an error envelope has the error message `The server refused the request`, never the envelope's `message`; an `error` function or `decodeError` words its code ([Decoding responses](http.md#decoding-responses)).
-- When the error passes the action's `retryable` classifier and may be resent, `error(msg, retry)` also receives a retry handler. `retry.onClick()` runs the failed dispatch's attempt again with the same arguments, through the API layer that dispatch used, and joins no other dispatch; a keyed one resends the request it prepared, under its key. `retry.until`, when set, is the `Date.now()` at which a click stops sending, so the display can retire the button. [Writes that may have run](#writes-that-may-have-run) and [Sensitive actions](#sensitive-actions) list the errors that get none.
-- `dispatch(args, { silent: true })` skips the success message for one call. Errors still show.
+- `success` on a definition sets the success words, a string as given or a function's return, and the notifier's `success(words)` receives them. With no `success`, nothing is shown.
+- The notifier's `error(notice)` receives one `ErrorNotice` per failed dispatch: `action`, the definition's `name`; `error`, the failure; `words`, the definition's own words for it, when it has some; and `retry`, when the failure may be resent. Word a notice without `words` from your own table, by `error.code`, `error.status` and `error.mayHaveRun`. `error.message` is developer text: the server's or the thrower's words as given, or the library's own diagnostic. A failure the library detects itself always carries a `code`. A failed transport send result with no `code` keeps only its `status`, under the diagnostic `send failed with status N`.
+- `error` on a definition sets the notice's `words`. A string is passed as given. A function is called as a method of the definition with the arguments and the error, and its return is passed when it is a string. A function that throws is logged, and it gives a notice without `words`, as a return that is not a string does. `false` sends no notice. With no `error`, the notice carries no `words`.
+- When the error passes the action's `retryable` classifier and may be resent, the notice also carries `retry`. `retry.onClick()` runs the failed dispatch's attempt again with the same arguments, through the API layer that dispatch used, and joins no other dispatch; a keyed one resends the request it prepared, under its key. `retry.until`, when set, is the `Date.now()` at which a click stops sending, so the display can retire the button. [Writes that may have run](#writes-that-may-have-run) and [Sensitive actions](#sensitive-actions) list the errors that get none.
+- The notifier's `error` is called once per notice. A throw from it is logged with `console.error`, and the dispatch's handle, outcome and callbacks are what they would be without the throw.
+- `dispatch(args, { silent: true })` skips the success notification for one call. Errors still show.
 
-An error message can carry text from the server's response, so render it as text, never as HTML.
+A notice's `words` and its error's `message` can carry text from the server's response, so render them as text, never as HTML.
 
 ## Optimistic updates and rollback
 
@@ -76,7 +77,7 @@ const result = await handle; // null
 
 `onSettled` fires once in each case. The dispatch stops listening to your signal when it settles.
 
-`timeout` on a definition is a limit in milliseconds for every run and retry wait of a dispatch. It starts after any wait for an earlier dispatch with the same `scope` key. When the signal stops `run()`, or the time runs out during a retry wait, the dispatch is not retried and ends as an error with the code `timeout`. The one exception is a replay's wait: a write that may have run ends with its last attempt's error, often `network`, and keeps its uncertainty and its retry button.
+`timeout` on a definition is a limit in milliseconds for every run and retry wait of a dispatch. It starts after any wait for an earlier dispatch with the same `scope` key. When the signal stops `run()`, or the time runs out during a retry wait, the dispatch is not retried and ends as an error with the code `timeout` and status 0. A `run()` that throws a `cancelled`-coded error on the abort, as the builders and `classifyFetchError` do, ends with `timeout` and status 0 too, keeping its message and `mayHaveRun`, so a `run()` never reads the signal's reason. An error with any other code keeps its code and status. `abort()`, `cancel()` and the dispatch's `signal` still end it as cancelled. The one exception is a replay's wait: a write that may have run ends with its last attempt's error, often `network`, and keeps its uncertainty and its retry button.
 
 ```typescript
 const slow = defineAction({
@@ -126,7 +127,7 @@ switch (outcome.status) {
     use(outcome.value); // TResult, including a legitimate null
     break;
   case "error":
-    show(outcome.error.message);
+    show(wordsFor(outcome.error)); // from your table, by code, status and mayHaveRun
     break;
   case "cancelled":
     break; // abort() or action.cancel()
@@ -150,7 +151,7 @@ Every other failure may have run: no answer after sending, a refused redirect, a
 
 On an httpwire API, pass each write's lists in `request`, from its generated spec or the app's `ERROR_CODES` record: `noEffect: SPEC.noEffect, preLookup: SPEC.preLookup`. Without them every code but `wire_mismatch` may have run. A list that is not an array of strings fails the dispatch with the code `invalid`.
 
-Such a failure carries `mayHaveRun: true` and its message ends "it may already be saved; check before sending it again".
+Such a failure carries `mayHaveRun: true`:
 
 - `rollback` does not run, so the optimistic state stays on screen.
 - Only a keyed dispatch inside its replay window is resent, under the same key. Its error carries `replayUntil`, the first send's time plus the window. A keyed failure delivered with no `replayUntil`, or at or past it, is `final`, with no retry button.
@@ -158,7 +159,7 @@ Such a failure carries `mayHaveRun: true` and its message ends "it may already b
 - A replay is sent only before half the window has passed since the first send, on `performance.now()`, checked as the last step before each send. The server keeps the key's record for the window from when it took the first copy, which comes after the send, so a later replay could outlive the record.
 - A refusal is never replayed. A refusal is any answer of 400 or more, except a 5xx that is not the API's own and the codes `internal_error`, `timeout`, `outcome_unknown` and `idempotency_in_flight`, whose outcome is still to come. An answer whose body fails to arrive is still the refusal its status says. A refused attempt is delivered at once and keeps what it proved about the write.
 - When the attempts run out, or half the window passes during a wait, nothing more is sent and the error shows. It has a retry button while the window lasts, the person's resend, and is `final` after it. A cancellation during a replay sends nothing more and resolves `{ status: "cancelled", mayHaveRun: true }`. A `timeout` delivers the last attempt's error.
-- A click at or past `retry.until` sends nothing, applies no optimistic state, and fails the dispatch with that message as `final`.
+- A click at or past `retry.until`, or a resend that reaches its send at or past the window's end, sends nothing, applies no optimistic state, and fails the dispatch with the code `replay_window_ended`, `mayHaveRun` and `final`.
 - A `defineAction` `run()` that throws `mayHaveRun` on a keyed dispatch sets `replayUntil` itself to keep its retry button. It is never replayed automatically, because only `apiAction` and `transportAction` hold the request they resend. A thrown plain object or `Error` keeps its own `mayHaveRun`, `final` and `manualRetry` too.
 - A custom `run()` must reject on a failed or abandoned write: one that returns early on abort, or returns the `null` of a failed `apiPost()`, reports the write as done, and `rollback` does not run.
 - The retry button keeps the dispatch's optimistic value: its resend does not call `optimistic` again, and `rollback` receives the first value.
@@ -171,7 +172,7 @@ An httpwire server answers 409 `action_unresolved` when it refuses a press becau
 
 - `rollback` runs, the action log records an error entry and `onSettled` fires. No notification, retry button, automatic retry, replay or `onError` follows.
 - The handle resolves `null`. Its outcome, and that of a dispatch that joined it through `dedupe`, is `{ status: "waiting", code: "action_unresolved", detail, retryAfterMs }`.
-- `detail` holds the answer's `action_id` and `since`, each only when it is a string. `retryAfterMs` is the body's `retry_after_ms`, else the `Retry-After` header, and is absent when neither is given. A transport result carries no body or headers, so its `detail` is empty.
+- `detail` holds the answer's `action_id` and `since`, each only when it is a string. `retryAfterMs` is the body's `retry_after_ms`, else the `Retry-After` header, and is absent when neither is given. A transport result gives them from its `body` and carries no headers, so with no `body` its `detail` is empty.
 - Show it as the act in progress, never as an error. `pollAction` stops on it: observe the earlier act through a status read.
 
 ## Idempotency keys
@@ -188,8 +189,8 @@ Import the two constants in a custom `run()` instead of copying the strings.
 Set `sensitive: true` on an action whose arguments or result carry a password, a key, a token or personal data.
 
 - The action log and every `subscribeToActions` and `subscribeByName` listener get each of its entries without `args`, `result` and `error`, marked `sensitive: true`. Status, timings and the attempt count are kept. The error is dropped because its message or cause can quote the arguments.
-- The result reaches only the dispatch's handle, its `outcome`, the `onSuccess` callbacks and a `success` message function. The error reaches only the handle's `outcome`, the `onError` callbacks and the error notification. That notification is an `error` message function, or, with a string or the default spec, the notifier's text, which quotes the error's message. Set `error: false` or a function when the message can quote the arguments.
-- `defineAction` throws a `TypeError` when the definition also sets `retry` or `retryable`, because the error message's retry button would keep the arguments in memory. A definition that gains either after it is built is still never retried and its error notification has no retry button.
+- The result reaches only the dispatch's handle, its `outcome`, the `onSuccess` callbacks and a `success` words function. The error reaches only the handle's `outcome`, the `onError` callbacks, an `error` words function and the error notice, which carries the error as `onError` receives it. Set `error: false` when your notifier would show or log something the error can quote.
+- `defineAction` throws a `TypeError` when the definition also sets `retry` or `retryable`, because the error notice's retry button would keep the arguments in memory. A definition that gains either after it is built is still never retried and its error notification has no retry button.
 
 ```typescript
 const setPassword = defineAction({
@@ -199,7 +200,7 @@ const setPassword = defineAction({
 });
 ```
 
-Your own callbacks and notification message functions still receive the arguments, the result and the error, so keep the secret out of what they log or show.
+Your own callbacks, words functions and notifier still receive the arguments, the result and the error, so keep the secret out of what they log or show.
 
 ## Action names
 

@@ -40,6 +40,6 @@ describe("transportAction, a keyed command holding a SharedArrayBuffer", () => {
     const outcome = await action.dispatch(new SharedArrayBuffer(4)).outcome;
     expect(send).toHaveBeenCalledTimes(1);
     expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true, final: true } });
-    expect(vi.mocked(notifyError).mock.calls[0]?.[1]).toBeUndefined();
+    expect(vi.mocked(notifyError).mock.calls[0]?.[0]?.retry).toBeUndefined();
   });
 });

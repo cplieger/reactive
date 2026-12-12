@@ -98,7 +98,9 @@ const stage = apiAction<{ repo: string }, { output?: string }>({
 - `{ kind: "error", error }` replaces the default error's message, status, code and cause.
 - `undefined` keeps the default error.
 
-On a write, whether the failure [may have run](lifecycle.md#writes-that-may-have-run) is decided before the hook runs. A replacement error can add `mayHaveRun`, `final` or `manualRetry`, never remove them, and a hook that throws fails the dispatch with its error and the same flags. A code that ends the key, such as `idempotency_record_expired`, never reaches the hook.
+A return that is none of the three fails the dispatch as a throw does, with the code `bad_decision`. `apiAction` throws a `TypeError` at definition when `decode` or `decodeError` is present and not a function.
+
+On a write, whether the failure [may have run](lifecycle.md#writes-that-may-have-run) is decided before the hook runs. A replacement error can add `mayHaveRun`, `final` or `manualRetry`, never remove them, and a hook that throws fails the dispatch with its error and the same flags. A code that ends the key, such as `idempotency_record_expired`, never reaches the hook, nor does httpwire's 409 `action_unresolved` or an aborted request.
 
 ```typescript
 const deleteTool = apiAction<{ name: string }, DeleteToolResult>({
@@ -112,7 +114,7 @@ const deleteTool = apiAction<{ name: string }, DeleteToolResult>({
 });
 ```
 
-An error envelope's `message` is the server's text for a developer, kept on the fetch layer's [`serverMessage`](results.md#error-responses) and never shown. The default error of an enveloped refusal says `The server refused the request`, so its notification reads `Delete failed: The server refused the request`. To show the app's own words for a code, return them from `decodeError` as `{ kind: "error", error: { message, code } }`, or from an `error` function that reads `err.code`. In `decodeError`, the envelope's developer text is `info.body.message`, and a raw `requestRaw` result has it as `serverMessage`, for a log or the console.
+An enveloped refusal's error has the envelope's `message` as its `message`, and without an envelope the fetch layer's `error` text, such as `HTTP 409`. Either is developer text, kept as the server gave it for a log or the console, and the library never shows it. The person reads the words your notifier gives the notice: the definition's own `error` words, or your table's words for `err.code` ([Notifications](lifecycle.md#notifications)). A raw `requestRaw` result keeps the envelope's text as [`serverMessage`](results.md#error-responses).
 
 A network failure, a timeout, a cancellation or a refused redirect has status 0 and never reaches `decodeError`, so the hook cannot change how `retryNetwork` classifies a failure or how cancellation behaves. `info.body` comes from the server, so check its shape before you read a field.
 
@@ -125,19 +127,102 @@ A wire format beyond these hooks still fits a plain `defineAction`, whose `run()
 ```typescript
 configureTransport(async (cmd, { signal }) => {
   const res = await fetch("/api/commands", { method: "POST", body: JSON.stringify(cmd), signal });
-  return { ok: res.ok, status: res.status };
+  const body: unknown = await res.json().catch(() => undefined);
+  return { ok: res.ok, status: res.status, body };
 });
 
 const stop = transportAction({
   name: "session.stop",
   command: (id: string) => ({ type: "stop", id }),
 });
+
+const open = transportAction<string, Tab>({
+  name: "tabs.open",
+  command: (path) => ({ type: "open", path }),
+  decode: (body) => tabFrom(body), // checks the body's shape, throws when it is wrong
+});
 ```
 
 - `cmd` always has a `type` field. `command(args)` builds it once per dispatch, and every retry and the retry button send a copy taken then. A command that cannot be copied, holding a function for example, makes every failure of its dispatch final.
-- The send function returns `{ ok, status, error?, code?, sent? }`. `ok: false` sends the dispatch to the error branch. A failure with status 0 [may have run](lifecycle.md#writes-that-may-have-run) unless it carries `sent: false`, which the send function returns when it knows the command never left the page, for example before it called `fetch`. A throw from it may have run too.
+- The send function returns `{ ok, status, error?, code?, sent?, body? }`. `ok: false` sends the dispatch to the error branch. A failure with status 0 [may have run](lifecycle.md#writes-that-may-have-run) unless it carries `sent: false`, which the send function returns when it knows the command never left the page, for example before it called `fetch`. A throw from it may have run too, and so does a result that is not an object, which fails with the code `bad_result`.
+- `body` is the answer's parsed body, a success's or a failure's. A failure is classified from its `status`, `code`, `sent` and `body` as an `apiAction` failure is from the same answer: whether a body is present, and httpwire's 409 `action_unresolved` facts (`detail.action_id`, `detail.since`, `retry_after_ms`), which give the [waiting outcome](lifecycle.md#a-write-waiting-on-an-earlier-one). `body` comes from the server, so check its shape before you read a field.
 - With no lists, a 4xx is a refusal that ran nothing and a 5xx may have run. A command to an httpwire server must pass its row's lists on the definition, `noEffect` and `preLookup`, since an httpwire handler's 4xx can follow an effect; its failures are then read as an httpwire write's, and unless the command is keyed with `replay`, only the retry button resends one, as on an httpwire `apiAction`. `transportAction` throws a `TypeError` for a list that is not an array of strings.
 - A dispatch sends through the send function configured when `dispatch()` was called, its retries and retry button included, and each send gets its own copy of the command. A result the send function returns as a timeout or cancellation lands still read by its own status and code; a result with a status and no code that an abort cut short may have run. A status-0 `invalid` result or a code that ends the key is final.
 - `replay: { windowMs }` is the server's replay window for a keyed command, as [Idempotency keys](lifecycle.md#idempotency-keys) says. `transportAction` throws a `TypeError` unless it is a positive integer.
-- The action's result is `void`, because any reply arrives later through your own channel.
+- `decode(body, { status })` runs on a successful send, as a method of the definition, and its return is the action's result; it may be async. A throw fails the dispatch with its message and `mayHaveRun`, since the server answered success: no rollback. Without `decode` the result is `void`. Give the result type beside the args (`transportAction<Args, Result>`), or no type argument at all, so it is inferred from `decode`. A result type without `decode` does not compile, nor does `transportAction<Args>` with a `decode` that returns a value; a `decode` that only checks the body and returns nothing does.
+- `decodeError(info)` runs, as a method of the definition, on a failure with a real answer, after the failure is classified, with `info` holding the result's own `status`, `error`, `code` and `body`. It returns `{ kind: "success", value }` to resolve the dispatch, for a refusal that is an answer, `{ kind: "error", error }` to replace the error, or `undefined` to keep it, as on [`apiAction`](#decoding-responses): a replacement or a throw keeps the classified `mayHaveRun`, `final` and `manualRetry`, adding never removing. A status not above 0, an aborted send, a code that ends the key and httpwire's 409 `action_unresolved` never reach it.
+- `transportAction` throws a `TypeError` at definition when `decode` or `decodeError` is present and not a function.
+- A wrapper types its definition with the exported `TransportActionDefinition<TArgs, TResult, TOp>` and passes `{ ...def, command }`; a wrapper that destructures the rest out of the definition needs a cast.
 - `configureTransport` is needed only when you use `transportAction`. Without it, a `transportAction` dispatch fails with the code `transport_not_configured`.
+
+## Writes that are more than one request
+
+A `defineAction` `run()` is your code, so the library cannot tell whether its failed write may have run. A write that makes more than one request, or streams one, states it on the error it throws, by these two rules.
+
+### More than one request
+
+Send each request as a child builder action (`apiAction` or `transportAction`) with `error: false`, dispatched with the parent's `signal`. A child has run when it succeeded, or when it failed or was cancelled with `mayHaveRun`. A child that succeeded is a write that landed, so once any child has run, the parent's failure carries `mayHaveRun: true`: its `rollback` then keeps the optimistic state, as [Writes that may have run](lifecycle.md#writes-that-may-have-run) requires, and neither an automatic retry nor a retry button resends the children that landed. A `waiting` child ran nothing. A sequential parent rebuilds a child's failure field by field, keeping its message, `status`, `code`, `cause`, `final` and `manualRetry`, and its `mayHaveRun` while no earlier child has run; once one has, the rebuild sets `mayHaveRun: true`. Either kind checks its own signal first, since a child whose dispatch the parent's signal stopped ends `cancelled`:
+
+```ts
+const ran = (o: ActionOutcome<unknown>): boolean =>
+  o.status === "success" ||
+  (o.status === "error" && o.error.mayHaveRun === true) ||
+  (o.status === "cancelled" && o.mayHaveRun === true);
+
+// Fan-out: every request in flight together.
+const outcomes = await Promise.all(names.map((n) => remove.dispatch(n, { signal }).outcome));
+if (signal.aborted) {
+  throw new ActionError("cancelled", { code: "cancelled", mayHaveRun: outcomes.some(ran) });
+}
+const failed = outcomes.filter((o) => o.status !== "success");
+if (failed.length > 0) {
+  throw new ActionError(`${failed.length} of ${outcomes.length} failed`, {
+    code: "partial",
+    mayHaveRun: outcomes.some(ran),
+  });
+}
+
+// Sequential: each request after the one before it succeeded.
+const done: ActionOutcome<unknown>[] = [];
+for (const step of steps) {
+  const o = await step.dispatch(args, { signal }).outcome;
+  if (o.status === "success") {
+    done.push(o);
+    continue;
+  }
+  const before = done.some(ran);
+  if (signal.aborted) {
+    throw new ActionError("cancelled", { code: "cancelled", mayHaveRun: before || ran(o) });
+  }
+  const e: ActionErrorLike =
+    o.status === "error"
+      ? o.error
+      : {
+          message: o.status,
+          code: o.status === "waiting" ? "action_unresolved" : "cancelled",
+          mayHaveRun: ran(o),
+        };
+  throw new ActionError(e.message, {
+    ...(e.status !== undefined && { status: e.status }),
+    ...(e.code !== undefined && { code: e.code }),
+    ...(e.cause !== undefined && { cause: e.cause }),
+    final: e.final === true,
+    manualRetry: e.manualRetry === true,
+    mayHaveRun: before || e.mayHaveRun === true,
+  });
+}
+```
+
+- A parent never carries a child's `replayUntil`. The parent's retry runs every child again under new keys, so its failure must be final once a child may have run, and the rebuild never copies the window. Do not rethrow `o.error` or spread it into the parent's error.
+- The parent words every abort of its signal `cancelled` and never reads the reason. When its own definition `timeout` fired, the dispatch ends it `{ status: "error", error: { code: "timeout", status: 0, mayHaveRun } }`. When `handle.abort()`, `cancel()` or the dispatch signal stopped it, the outcome is `{ status: "cancelled", mayHaveRun: true }` once a child may have run.
+
+### A streamed request or response
+
+The `run()` states what it knows, by the first of these that applies:
+
+1. A throw before the request was handed to `fetch` or the XHR carries no flag.
+2. An answer that reports what landed, as a batch the server writes in part and does not roll back, decides alone, whatever its status: `mayHaveRun: true` when the report names anything, no flag when it names nothing.
+3. An answer the server gives before it starts the effect carries no flag. On an httpwire API that is a code in the row's `noEffect`. On a plain API it is a 4xx from a handler that refuses before it writes; a handler that can refuse after it has written part must report what landed, and rule 2 decides.
+4. Every other failure carries `mayHaveRun: true`: no answer, a 5xx, a stream cut short or ended without its final verdict, or an abort after the send.
+
+A hand-written `run()` is never replayed automatically, so a keyed one that sets `mayHaveRun` without `replayUntil` is `final`.

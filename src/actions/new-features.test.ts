@@ -8,7 +8,14 @@ vi.mock("./notifier.js", () => ({
 import { defineAction, _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, subscribeByName, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
-import { ActionError } from "./error.js";
+import { ActionError, retryNetwork } from "./error.js";
+import { notifyError } from "./notifier.js";
+import {
+  _resetTransportForTest,
+  configureTransport,
+  IDEMPOTENCY_COMMAND_FIELD,
+  transportAction,
+} from "./transport.js";
 
 beforeEach(() => {
   resetDefine();
@@ -333,5 +340,147 @@ describe("getActionLog (public API)", () => {
     const log = getActionLog();
     expect(log.length).toBeGreaterThanOrEqual(1);
     expect(log.some((e) => e.name === "log.test" && e.status === "success")).toBe(true);
+  });
+});
+
+describe("a definition timeout the run words as its own abort", () => {
+  const hangThen =
+    (reason: () => unknown) =>
+    (_a: string, signal: AbortSignal): Promise<string> =>
+      new Promise<string>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(reason()), { once: true });
+      });
+
+  it("ends timeout, status 0, for a run rejecting with an AbortError", async () => {
+    const action = defineAction({
+      name: "timeout.own_abort",
+      timeout: 20,
+      run: hangThen(() => new DOMException("aborted", "AbortError")),
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "timeout", status: 0, message: "aborted" },
+    });
+  });
+
+  it("ends timeout for a cancelled-coded ActionError, keeping its message and flags", async () => {
+    const action = defineAction({
+      name: "timeout.cancelled_coded",
+      timeout: 20,
+      run: hangThen(
+        () =>
+          new ActionError("stopped", {
+            code: "cancelled",
+            mayHaveRun: true,
+            manualRetry: true,
+            replayUntil: Date.now() + 60_000,
+          }),
+      ),
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: {
+        code: "timeout",
+        status: 0,
+        message: "stopped",
+        mayHaveRun: true,
+        manualRetry: true,
+      },
+    });
+    expect(outcome.status === "error" && outcome.error).not.toBeInstanceOf(ActionError);
+    expect(outcome.status === "error" && outcome.error.replayUntil).toBeGreaterThan(Date.now());
+  });
+
+  it("stays cancelled when handle.abort() stops the run before the timeout", async () => {
+    const action = defineAction({
+      name: "timeout.abort_first",
+      timeout: 5000,
+      run: hangThen(() => new ActionError("stopped", { code: "cancelled", mayHaveRun: true })),
+    });
+    const handle = action.dispatch("x");
+    handle.abort();
+    await expect(handle.outcome).resolves.toEqual({ status: "cancelled", mayHaveRun: true });
+  });
+
+  it("stays cancelled, with no Retry, when a dispatch signal's TimeoutError stops the run", async () => {
+    const action = defineAction({
+      name: "timeout.signal_timeout",
+      timeout: 5000,
+      idempotencyKey: true,
+      retryable: retryNetwork,
+      error: "Save failed",
+      run: hangThen(
+        () =>
+          new ActionError("stopped", {
+            code: "cancelled",
+            mayHaveRun: true,
+            replayUntil: Date.now() + 60_000,
+          }),
+      ),
+    });
+    const outcome = await action.dispatch("x", { signal: AbortSignal.timeout(20) }).outcome;
+    expect(outcome).toEqual({ status: "cancelled", mayHaveRun: true });
+    const notice = vi.mocked(notifyError).mock.calls[0]?.[0];
+    expect(notice?.error.code).toBe("cancelled");
+    expect(notice?.retry).toBeUndefined();
+  });
+
+  it("keeps a code other than cancelled", async () => {
+    const action = defineAction({
+      name: "timeout.other_code",
+      timeout: 20,
+      run: hangThen(() => new ActionError("bad gateway", { status: 502, code: "upstream" })),
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "upstream", status: 502 } });
+  });
+});
+
+describe("a keyed replay transportAction whose definition timeout fires after the send", () => {
+  afterEach(() => {
+    _resetTransportForTest();
+  });
+
+  it("ends timeout as a plain snapshot with a live window, and its Retry resends under the same key", async () => {
+    const keys: unknown[] = [];
+    configureTransport((cmd, opts) => {
+      keys.push(cmd[IDEMPOTENCY_COMMAND_FIELD]);
+      if (keys.length > 1) {
+        return Promise.resolve({ ok: true, status: 200 });
+      }
+      return new Promise((resolve) => {
+        opts.signal.addEventListener(
+          "abort",
+          () => {
+            resolve({ ok: false, status: 0, code: "cancelled" });
+          },
+          { once: true },
+        );
+      });
+    });
+    const action = transportAction<string>({
+      name: "timeout.keyed_replay",
+      command: (id) => ({ type: "save", id }),
+      error: "Save failed",
+      idempotencyKey: true,
+      replay: { windowMs: 60_000 },
+      retryable: () => true,
+      timeout: 20,
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "timeout", status: 0, mayHaveRun: true },
+    });
+    expect(outcome.status === "error" && outcome.error).not.toBeInstanceOf(ActionError);
+    expect(outcome.status === "error" && outcome.error.replayUntil).toBeGreaterThan(Date.now());
+    vi.mocked(notifyError).mock.calls[0]?.[0]?.retry?.onClick();
+    await vi.waitFor(() => {
+      expect(keys).toHaveLength(2);
+    });
+    expect(keys[1]).toBe(keys[0]);
+    expect(typeof keys[0]).toBe("string");
   });
 });

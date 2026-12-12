@@ -55,7 +55,7 @@ function settleTurn(): Promise<void> {
 }
 
 function retryButton(callIndex: number): (() => void) | undefined {
-  return vi.mocked(notifier.notifyError).mock.calls[callIndex]?.[1]?.onClick;
+  return vi.mocked(notifier.notifyError).mock.calls[callIndex]?.[0]?.retry?.onClick;
 }
 
 describe("dispatch instance identity", () => {
@@ -553,7 +553,7 @@ describe("a faulty user callback is reported, never swallowed silently", () => {
     logged.mockRestore();
   });
 
-  it("logs an error-message formatter that throws and falls back to the default text", async () => {
+  it("logs an error-words function that throws and notifies without words", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const action = defineAction<void, string>({
       name: "chat.purge",
@@ -566,13 +566,13 @@ describe("a faulty user callback is reported, never swallowed silently", () => {
     await action.dispatch();
 
     expect(logged).toHaveBeenCalledWith(
-      "[actions] emitErrorToast for chat.purge threw",
+      "[actions] error words for chat.purge threw",
       expect.any(Error),
     );
-    expect(vi.mocked(notifier.notifyError)).toHaveBeenCalledWith(
-      "Purge failed: server said no",
-      undefined,
-    );
+    expect(vi.mocked(notifier.notifyError)).toHaveBeenCalledWith({
+      action: "chat.purge",
+      error: expect.objectContaining({ message: "server said no" }),
+    });
     logged.mockRestore();
   });
 

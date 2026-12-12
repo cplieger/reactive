@@ -183,10 +183,9 @@ describe("apiAction — unexpected empty body warning", () => {
 });
 
 describe("apiAction — a def timeout aborts the run signal but not the dispatch", () => {
-  // def.timeout aborts the caller signal fetch sees while the dispatch's own
-  // AbortSignal stays live, so define.ts classifies it as an ERROR. The only
-  // path that observes api.ts's `code === "cancelled"` arm.
-  it("surfaces fetch's cancelled envelope as a status-less error coded 'cancelled'", async () => {
+  // def.timeout aborts the caller signal fetch sees while the dispatch's own AbortSignal stays
+  // live: api.ts words fetch's envelope "Request cancelled" and the dispatch codes it timeout.
+  it("keeps the cancelled envelope's message and ends with code timeout, status 0", async () => {
     mockFetch.mockImplementation(
       (_url: string, init: RequestInit) =>
         new Promise((_resolve, reject) => {
@@ -208,17 +207,17 @@ describe("apiAction — a def timeout aborts the run signal but not the dispatch
 
     await expect(handle.outcome).resolves.toEqual({
       status: "error",
-      error: { message: "Request cancelled", code: "cancelled" },
+      error: { message: "Request cancelled", code: "timeout", status: 0 },
       attempts: 1,
     });
     expect(onError).toHaveBeenCalledWith(
-      { message: "Request cancelled", code: "cancelled" },
+      { message: "Request cancelled", code: "timeout", status: 0 },
       { id: "1" },
     );
     const log = getActionLog()[0];
     expect(log?.status).toBe("error");
-    expect(log?.error?.code).toBe("cancelled");
-    expect(log?.error?.status).toBeUndefined();
+    expect(log?.error?.code).toBe("timeout");
+    expect(log?.error?.status).toBe(0);
   });
 });
 
