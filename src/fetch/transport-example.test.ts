@@ -7,6 +7,7 @@ import {
   configureClient,
   type EndpointSpec,
 } from "./client.js";
+import { accountHintOf } from "./request.js";
 import { keyedRow } from "./test-helpers/keyed-row.js";
 
 // docs/transport.md "Keeping an intent across a reload" and "The account", run as written there.
@@ -27,47 +28,58 @@ interface Draft {
 interface View {
   readonly expect: string;
 }
+interface SavedIntent {
+  readonly key: string;
+  readonly firstSentAt: number;
+  readonly operation: string;
+  readonly account: string;
+  readonly body: string;
+  readonly checkOnly?: boolean;
+}
 
-const specOf = (draft: Draft): EndpointSpec => ({
-  method: "POST",
-  wire: WIRE,
-  path: "/api/notes",
-  operation: "notes.create",
-  route: "POST /api/notes",
-  body: { kind: "json", value: draft.body },
-  answers: { 200: { body: "json" }, 201: { body: "json" } },
-  codes: ["account_mismatch"],
-  noEffect: ["account_mismatch"],
-  preLookup: ["account_mismatch"],
-  replay: { windowMs: WINDOW },
-});
+const decodeNote = (v: unknown): unknown => v;
+
+/** The app's own step: an entry marked check-only is shown, never sent. */
+function markCheckOnly(entry: string): void {
+  const saved = JSON.parse(sessionStorage.getItem(entry) ?? "{}") as object;
+  sessionStorage.setItem(entry, JSON.stringify({ ...saved, checkOnly: true }));
+}
+
+const specOf = (draft: Draft) =>
+  ({
+    method: "POST",
+    wire: WIRE,
+    path: "/api/notes",
+    operation: "notes.create",
+    route: "POST /api/notes",
+    body: { kind: "json", value: draft.body },
+    answers: { 200: { body: "json" }, 201: { body: "json" } },
+    codes: ["account_mismatch"],
+    noEffect: ["account_mismatch"],
+    preLookup: ["account_mismatch"],
+    replay: { windowMs: WINDOW },
+  }) satisfies EndpointSpec;
 
 function restore(
   draft: Draft,
   view: View,
 ): { intent?: KeyedAction; checkOnly: boolean; foreign: boolean } {
   const spec = specOf(draft);
-  const saved = JSON.parse(sessionStorage.getItem(`intent:${draft.id}`) ?? "null") as {
-    operation?: string;
-    body?: string;
-    account?: string;
-    checkOnly?: boolean;
-    key: string;
-    firstSentAt: number;
-  } | null;
+  const entry = `intent:${draft.id}`;
+  const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null") as SavedIntent | null;
   const foreign = saved !== null && saved.account !== view.expect;
   const same =
     !foreign && saved?.operation === spec.operation && saved.body === JSON.stringify(draft.body);
-  const intent = same ? keyedAction(WINDOW, saved) : undefined;
+  const intent = same ? keyedAction(spec.replay.windowMs, saved) : undefined;
   const checkOnly = !foreign && saved?.checkOnly === true;
   return { ...(intent !== undefined && { intent }), checkOnly, foreign };
 }
 
-/** The documented press: the request is built once, with the account `view()` had then. */
-function press(intent: KeyedAction, draft: Draft, view: () => View) {
+/** The documented press: the request is built once, with the account `view` had then. */
+function press(intent: KeyedAction, draft: Draft, view: View) {
   const spec = specOf(draft);
   const entry = `intent:${draft.id}`;
-  const expect = view().expect;
+  const expect = view.expect;
   const request = (key: string) => {
     sessionStorage.setItem(
       entry,
@@ -79,19 +91,21 @@ function press(intent: KeyedAction, draft: Draft, view: () => View) {
         body: JSON.stringify(draft.body),
       }),
     );
-    return clientRequest(spec, (v) => v, { key, expect });
+    return clientRequest(spec, decodeNote, { key, expect });
   };
   return async () => {
     const res = await intent.send(request);
     if (intent.outcome === "done" || intent.outcome === "notRun") {
       sessionStorage.removeItem(entry);
+    } else if (!intent.canSend()) {
+      markCheckOnly(entry);
     }
     return res;
   };
 }
 
 function send(intent: KeyedAction, draft: Draft, view: View) {
-  return press(intent, draft, () => view)();
+  return press(intent, draft, view)();
 }
 
 describe("the documented keyed draft", () => {
@@ -151,6 +165,33 @@ describe("the documented keyed draft", () => {
     expect(restore(draft, { expect: "ada" }).intent).toBeDefined();
   });
 
+  it("marks a send that may have run and can no longer be sent check-only", async () => {
+    configureClient({
+      fetchFn: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              code: "idempotency_record_expired",
+              message: "m",
+              remediation: "r",
+              request_id: "q",
+            }),
+            {
+              status: 422,
+              headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+            },
+          ),
+        ),
+    });
+    const draft = { id: "a", body: { text: "hi" } };
+    const view = { expect: "ada" };
+    const intent = keyedAction(WINDOW);
+    await send(intent, draft, view);
+    expect(intent.outcome).toBe("mayHaveRun");
+    expect(intent.canSend()).toBe(false);
+    expect(restore(draft, view)).toMatchObject({ checkOnly: true, foreign: false });
+  });
+
   it("resends with the press's account after another signs in, which the server refuses", async () => {
     const page: { view: View } = { view: { expect: "ada" } };
     let runs = 0;
@@ -188,7 +229,7 @@ describe("the documented keyed draft", () => {
       },
     });
     const intent = keyedAction(WINDOW);
-    const resend = press(intent, { id: "a", body: { text: "ada's" } }, () => page.view);
+    const resend = press(intent, { id: "a", body: { text: "ada's" } }, page.view);
     await resend();
     expect(intent.canSend()).toBe(true);
     page.view = { expect: "bob" };
@@ -196,6 +237,40 @@ describe("the documented keyed draft", () => {
     expect(sentExpect).toEqual(['"ada"', '"ada"']);
     expect(runs).toBe(0);
     expect(intent.canSend()).toBe(false);
+  });
+});
+
+describe("the documented account read", () => {
+  it("fills the view with the read's data and its unquoted Account-Hint", async () => {
+    configureClient({
+      fetchFn: () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ text: "hi" }), {
+            headers: {
+              "Content-Type": "application/json",
+              "Wire-Version": WIRE,
+              "Account-Hint": '"ada"',
+            },
+          }),
+        ),
+    });
+    const readSpec: EndpointSpec = {
+      method: "GET",
+      wire: WIRE,
+      path: "/api/notes/a",
+      operation: "notes.get",
+      route: "GET /api/notes/{id}",
+      answers: { 200: { body: "json" } },
+      codes: [],
+      noEffect: [],
+      preLookup: [],
+    };
+    let view: { readonly note?: unknown; readonly expect: string } = { expect: "" };
+    const read = await clientRequest(readSpec, decodeNote);
+    if (read.ok) {
+      view = { note: read.data, expect: accountHintOf(read.headers) ?? "" };
+    }
+    expect(view).toEqual({ note: { text: "hi" }, expect: "ada" });
   });
 });
 
@@ -234,13 +309,13 @@ describe("the documented account mismatch", () => {
         }),
     );
     let reread: Promise<void> | undefined;
-    const onAccountMismatch = (from: View): Promise<void> => {
+    function onAccountMismatch(from: View): Promise<void> {
       if (from !== view) {
-        return Promise.resolve();
+        return Promise.resolve(); // already replaced
       }
       view.suspended = true;
       return (reread ??= reload().finally(() => (reread = undefined)));
-    };
+    }
     const write = async (draft: Draft) => {
       const from = view;
       const res = await send(keyedAction(WINDOW), draft, from);

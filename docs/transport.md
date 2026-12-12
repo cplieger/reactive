@@ -148,26 +148,45 @@ Whenever `outcome` is `mayHaveRun`, show the app's words for a write that may ha
 A draft kept across reloads saves its intent in `sessionStorage`, one entry per draft, which a reload keeps and another tab does not see. Save it inside the callback, which `send` calls after it set `firstSentAt` and before the request goes out. Save with it what the request was: the operation, the account the view was filled as, and the request's body. A tab opened from this one starts with a copy of its `sessionStorage`; that copy is the same draft until the person starts a new one.
 
 ```typescript
+interface SavedIntent {
+  readonly key: string;
+  readonly firstSentAt: number;
+  readonly operation: string;
+  readonly account: string;
+  readonly body: string;
+  readonly checkOnly?: boolean;
+}
+
 const entry = `intent:${draft.id}`;
 const expect = view.expect;
 const request = (key: string) => {
-  sessionStorage.setItem(entry, JSON.stringify({
-    key, firstSentAt: intent.firstSentAt, operation: spec.operation,
-    account: expect, body: JSON.stringify(draft.body),
-  }));
+  sessionStorage.setItem(
+    entry,
+    JSON.stringify({
+      key,
+      firstSentAt: intent.firstSentAt,
+      operation: spec.operation,
+      account: expect,
+      body: JSON.stringify(draft.body),
+    }),
+  );
   return clientRequest(spec, decodeNote, { key, expect });
 };
 const res = await intent.send(request);
-if (intent.outcome === "done" || intent.outcome === "notRun") sessionStorage.removeItem(entry);
-else if (!intent.canSend()) markCheckOnly(entry);
+if (intent.outcome === "done" || intent.outcome === "notRun") {
+  sessionStorage.removeItem(entry);
+} else if (!intent.canSend()) {
+  markCheckOnly(entry);
+}
 ```
 
 On reload, restore the entry only when it is this request and this account's, else treat the draft as unsent:
 
 ```typescript
-const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null");
+const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null") as SavedIntent | null;
 const foreign = saved !== null && saved.account !== view.expect;
-const same = !foreign && saved?.operation === spec.operation && saved?.body === JSON.stringify(draft.body);
+const same =
+  !foreign && saved?.operation === spec.operation && saved.body === JSON.stringify(draft.body);
 const intent = same ? keyedAction(spec.replay.windowMs, saved) : undefined;
 const checkOnly = !foreign && saved?.checkOnly === true;
 ```
@@ -198,7 +217,9 @@ Keep the hint with the data it came with, never in one variable the whole page s
 import { accountHintOf } from "@cplieger/reactive/fetch";
 
 const read = await clientRequest(readSpec, decodeNote);
-if (read.ok) view = { note: read.data, expect: accountHintOf(read.headers) ?? "" };
+if (read.ok) {
+  view = { note: read.data, expect: accountHintOf(read.headers) ?? "" };
+}
 ```
 
 A write passes its view's `expect`. The server refuses it with `account_mismatch` when another account is signed in, and runs nothing. On that refusal, stop the view from sending, read who is signed in once however many writes were refused, without the stale `expect`, and replace the identity and the view's data together. Drop a refusal or an answer that arrives for a view already replaced. The library does not replay the write.
@@ -206,7 +227,9 @@ A write passes its view's `expect`. The server refuses it with `account_mismatch
 ```typescript
 let reread: Promise<void> | undefined;
 function onAccountMismatch(from: View): Promise<void> {
-  if (from !== view) return Promise.resolve(); // already replaced
+  if (from !== view) {
+    return Promise.resolve(); // already replaced
+  }
   view.suspended = true;
   return (reread ??= reload().finally(() => (reread = undefined)));
 }
