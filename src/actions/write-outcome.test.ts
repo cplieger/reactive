@@ -403,6 +403,8 @@ describe("decideFailure", () => {
   it.each([
     ["no hook", failed, { status: 502 }, false, false],
     ["a status-0 answer", failed, { status: 0 }, false, true],
+    ["a negative status", failed, { status: -1 }, false, true],
+    ["a NaN status", failed, { status: NaN }, false, true],
     ["an aborted attempt", failed, answer, true, true],
     [
       "a waiting failure",

@@ -190,10 +190,11 @@ function isDecision(v: unknown): v is ErrorDecision<unknown> {
 }
 
 /**
- * Apply a `decodeError` hook to a classified failure. The hook never sees an answer with status 0,
- * an aborted attempt, an `action_unresolved` or a final failure. A replacement error keeps the
- * failure's outcome, so {@link failedAttempt} lets it add `mayHaveRun` and `manualRetry` and clear
- * neither; a throw becomes the failure's error, and a malformed decision a `bad_decision` one.
+ * Apply a `decodeError` hook to a classified failure. The hook never sees an answer whose status
+ * is not above 0, an aborted attempt, an `action_unresolved` or a final failure. A replacement error
+ * keeps the failure's outcome, so {@link failedAttempt} lets it add `mayHaveRun` and `manualRetry`
+ * and clear neither; a throw becomes the failure's error, and a malformed decision a `bad_decision`
+ * one.
  */
 export async function decideFailure<T>(
   failed: Failed,
@@ -204,7 +205,7 @@ export async function decideFailure<T>(
   const kept = { ok: false, ...failed } as const;
   if (
     hook === undefined ||
-    answer.status === 0 ||
+    !(answer.status > 0) ||
     aborted ||
     failed.waiting !== undefined ||
     failed.error.final === true

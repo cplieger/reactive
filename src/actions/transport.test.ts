@@ -974,6 +974,7 @@ describe("transportAction decodeError", () => {
 
   it.each([
     ["a status-0 failure", { ok: false, status: 0, code: "network" }, {}],
+    ["a failure with no status", { ok: false, status: undefined }, {}],
     [
       "a code that ends the key",
       { ok: false, status: 409, code: "idempotency_record_expired" },

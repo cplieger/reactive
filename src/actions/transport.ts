@@ -97,9 +97,9 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
   /** Reinterpret a failed send that has a real answer: `{ kind: "success", value }` resolves the
    *  dispatch, `{ kind: "error", error }` replaces the error, `undefined` keeps it. Runs after the
    *  failure is classified, and the replacement, or a throw, keeps its `mayHaveRun`, `final` and
-   *  `manualRetry`. A status 0, an aborted send, a code that ends the key and httpwire's 409
-   *  `action_unresolved` never reach it; a return that is neither `undefined` nor a decision
-   *  fails the dispatch with the code `bad_decision`. */
+   *  `manualRetry`. A status not above 0, an aborted send, a code that ends the key and
+   *  httpwire's 409 `action_unresolved` never reach it; a return that is neither `undefined` nor
+   *  a decision fails the dispatch with the code `bad_decision`. */
   decodeError?: (info: TransportErrorInfo) => ErrorDecision<TResult> | undefined;
   /** The server's replay window for the key: a keyed command that may have been delivered is
    *  resent under its key automatically, under `retry` and `retryable`, before half of `windowMs`
