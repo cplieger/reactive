@@ -141,7 +141,7 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
-Whenever `outcome` is `mayHaveRun`, show "This may already be saved. Check before sending again", whether or not `canSend()` allows a resend. Nothing resends on its own: only the person sends it again.
+Whenever `outcome` is `mayHaveRun`, show the app's words for a write that may have run, whether or not `canSend()` allows a resend. Nothing resends on its own: only the person sends it again.
 
 ### Keeping an intent across a reload
 

@@ -49,8 +49,12 @@ Connect your notifications to the actions once at startup, then define each acti
 ```typescript
 import { apiAction, configure, retryNetwork } from "@cplieger/reactive/actions";
 
-// Your app's own notifications, such as @cplieger/ui's toasts.
-configure({ success: notifySuccess, error: notifyError });
+// Your app's own notifications, such as @cplieger/ui's toasts. The library writes no words:
+// a notice carries the definition's own `words`, or your table words its error's code.
+configure({
+  success: (words) => showToast(words),
+  error: (n) => showToast(n.words ?? wordsFor(n.action, n.error), n.retry),
+});
 
 const deleteItem = apiAction<string>({
   name: "items.delete",
@@ -112,7 +116,7 @@ When `count.value = 1` returns, every effect that depends on `count` has already
 ## Server text is untrusted
 
 - With an absolute `baseUrl`, a request path cannot reach another origin. Without one, the path goes to `fetch()` unchanged, so never build a whole path from untrusted text.
-- An error message can carry text from the server's response. Your `configure` adapter renders it as text, never as HTML.
+- A notice's `words` and its error's `message` can carry text from the server's response. Your `configure` adapter renders them as text, never as HTML, and words a failure from its `code`, never from its `message`.
 - A failed response's `body` and `code` come from the server. Check their shape and the `status` before you act on them.
 - Set `sensitive: true` on an action whose arguments or result carry a secret, a token or personal data, so the action log keeps none of them.
 
