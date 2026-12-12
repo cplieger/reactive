@@ -328,3 +328,73 @@ describe("clientRequest", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 });
+
+describe("keepalive", () => {
+  /** A JSON body whose serialized form is `bytes` bytes of UTF-8: a string of `ch`, quoted. */
+  const jsonOf = (bytes: number, ch = "x"): EndpointSpec => ({
+    ...save,
+    body: { kind: "json", value: ch.repeat((bytes - 2) / new TextEncoder().encode(ch).length) },
+  });
+  const blobOf = (bytes: number): EndpointSpec => ({
+    ...upload,
+    body: { kind: "bytes", value: new Blob([new Uint8Array(bytes)]), type: "image/png" },
+  });
+  const answered = () =>
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 204, headers: { "Wire-Version": WIRE } }));
+
+  it("is passed to fetch when the options ask for it", async () => {
+    const fetchFn = answered();
+    configureClient({ fetchFn });
+    await clientRequest(save, () => undefined, { keepalive: true });
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0]?.[1]?.keepalive).toBe(true);
+  });
+
+  it("is not passed to fetch when the options leave it out", async () => {
+    const fetchFn = answered();
+    configureClient({ fetchFn });
+    await clientRequest(save, () => undefined, {});
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0]?.[1]).not.toHaveProperty("keepalive");
+  });
+
+  it("allows a body of exactly 64 KiB", () => {
+    expect(ok(jsonOf(65_536), { keepalive: true }).init.keepalive).toBe(true);
+    expect(ok(jsonOf(65_536, "\u00e9"), { keepalive: true }).init.keepalive).toBe(true);
+    expect(ok(blobOf(65_536), { keepalive: true }).init.keepalive).toBe(true);
+  });
+
+  it("refuses a body over 64 KiB, counted in bytes", () => {
+    expect(prepare(jsonOf(65_537), { keepalive: true })).toBeUndefined();
+    // 65,538 bytes in 32,770 characters.
+    expect(prepare(jsonOf(65_538, "\u00e9"), { keepalive: true })).toBeUndefined();
+    expect(prepare(blobOf(65_537), { keepalive: true })).toBeUndefined();
+  });
+
+  it("leaves a large body alone without it", () => {
+    expect(ok(jsonOf(65_538)).init.body).toHaveLength(65_538);
+    expect(ok(blobOf(65_537)).init.body).toBeInstanceOf(Blob);
+  });
+
+  it("refuses a value other than true", () => {
+    expect(prepare(save, { keepalive: false } as unknown as ClientOpts)).toBeUndefined();
+    expect(prepare(save, { keepalive: 1 } as unknown as ClientOpts)).toBeUndefined();
+  });
+
+  it("sends nothing for a body over 64 KiB", async () => {
+    const fetchFn = answered();
+    configureClient({ fetchFn });
+    const r = await clientRequest(blobOf(65_537), () => undefined, { keepalive: true });
+    expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("is typed to accept only true", () => {
+    const on: ClientOpts = { keepalive: true };
+    // @ts-expect-error keepalive is true or absent
+    const off: ClientOpts = { keepalive: false };
+    expect([on.keepalive, off.keepalive]).toEqual([true, false]);
+  });
+});

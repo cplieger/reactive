@@ -64,6 +64,7 @@ The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the reque
 | `timeoutMs` | The time limit for this call, `API_TIMEOUT_MS` (30,000 ms) by default. It covers the body read too. 0 gives `timeout` without sending |
 | `key` | The idempotency key of a `replay` call. See [Keyed writes](#keyed-writes) |
 | `expect` | The account hint the page last received, unquoted, `""` when signed out, sent as `Account-Expect`. See [The account](#the-account) |
+| `keepalive` | `true` to send the request with `keepalive`, so it still reaches the server after the page closes, such as a last report as the person signs out. The body may be at most 64 KiB (65,536 bytes), the limit browsers set for these requests |
 
 ## What it sends
 
@@ -119,7 +120,8 @@ A request answers `invalid`, with nothing sent, when:
 - `ifNoneMatch` is on another method than GET, or an answer status is outside 2xx
 - `setsAccount` is on a `replay` write, or `replay` is on a read, an upload or a write that answers bytes
 - a `replay` call has no `key`, a call without `replay` has one, or the key is not 22 to 255 characters of letters, digits, `-` and `_`
-- `expect` holds a character outside printable ASCII, or `signal` or `timeoutMs` is malformed.
+- `keepalive` is set and the body is over 65,536 bytes, its JSON counted as UTF-8
+- `expect` holds a character outside printable ASCII, or `signal`, `timeoutMs` or `keepalive` is malformed.
 
 ## Keyed writes
 
