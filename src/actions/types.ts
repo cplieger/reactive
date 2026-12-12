@@ -9,8 +9,9 @@ export type ActionLifecycleStatus = "pending" | "success" | "error" | "cancelled
 /** Errors thrown by an action's run() function. ActionError subclass
  *  in error.ts attaches HTTP status + server error code metadata. */
 export interface ActionErrorLike {
-  /** Developer text: the server's or the thrower's words as given, or reactive's own diagnostic
-   *  for a failure it detects, which always carries a `code`. reactive never shows it, and an app
+  /** Developer text: the server's or the thrower's words as given, or reactive's own diagnostic.
+   *  A failure reactive detects itself always carries a `code`; a failed transport send result
+   *  with no `code` keeps only its `status`. reactive never shows it, and an app
    *  words a failure from `code`, `status` and `mayHaveRun`. */
   readonly message: string;
   /** HTTP status if applicable. */

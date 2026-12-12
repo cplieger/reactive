@@ -155,7 +155,7 @@ function validAnnounce(v: unknown): AsyncFeedbackOptions["announce"] {
 
 /** Run an async function with consistent button feedback. The button is
  *  disabled during the call. A missing or malformed `announce` rejects with a
- *  `TypeError` before the button changes; every other failure resolves. A call made while `fn` runs is ignored; a call
+ *  `TypeError` before the button changes; a rejection from `fn` and a renderer that throws resolve. A call made while `fn` runs is ignored; a call
  *  made while the previous outcome glyph is up takes it down first. The
  *  button's own nodes go back at the end, the same nodes, unless the app has
  *  written its own content over the glyph. */

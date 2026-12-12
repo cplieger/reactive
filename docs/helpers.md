@@ -57,7 +57,7 @@ Without a DOM, the pause and the focus refresh are skipped and the loop polls on
 `withAsyncFeedback(button, fn, options)` runs `fn` and shows its progress on the button: a pending node while it runs, then a check mark or a cross, then the original content. The button's own child nodes go back, the same nodes with their listeners and bindings, not copies. Content the app writes over the glyph stays: the original nodes go back only while the glyph is still in the button.
 
 - The button is disabled and marked `aria-busy` while `fn` runs. A second click during that time is ignored. A call made while the previous outcome glyph is still up takes that glyph down first.
-- A rejection from `fn` shows the cross. `withAsyncFeedback` itself resolves, even when a renderer throws: the error is logged, and the button goes back to its content and is enabled again. Only a missing or malformed `announce` rejects, with a `TypeError`, before the button changes.
+- A rejection from `fn` shows the cross. `withAsyncFeedback` itself resolves, even when a renderer throws: the error is logged, and the button goes back to its content and is enabled again. A missing or malformed `announce` rejects with a `TypeError` before the button changes.
 - `announce` is required: `{ success, error }`, the two strings a screen reader hears, in your app's words, or `false` for no announcement. There is no default announcement.
 - `resetMs` is how long the outcome glyph stays, 1200 milliseconds by default. A value of 0 or less keeps the glyph, re-enables the button and leaves `data-async-status` on it.
 - `keepLabel: true` puts the pending node before the label instead of replacing it.
