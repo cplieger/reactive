@@ -9,6 +9,13 @@ import { defineAction, _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, subscribeByName, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { ActionError } from "./error.js";
+import { notifyError } from "./notifier.js";
+import {
+  _resetTransportForTest,
+  configureTransport,
+  IDEMPOTENCY_COMMAND_FIELD,
+  transportAction,
+} from "./transport.js";
 
 beforeEach(() => {
   resetDefine();
@@ -405,5 +412,52 @@ describe("a definition timeout the run words as its own abort", () => {
     });
     const outcome = await action.dispatch("x").outcome;
     expect(outcome).toMatchObject({ status: "error", error: { code: "upstream", status: 502 } });
+  });
+});
+
+describe("a keyed replay transportAction whose definition timeout fires after the send", () => {
+  afterEach(() => {
+    _resetTransportForTest();
+  });
+
+  it("ends timeout as a plain snapshot with a live window, and its Retry resends under the same key", async () => {
+    const keys: unknown[] = [];
+    configureTransport((cmd, opts) => {
+      keys.push(cmd[IDEMPOTENCY_COMMAND_FIELD]);
+      if (keys.length > 1) {
+        return Promise.resolve({ ok: true, status: 200 });
+      }
+      return new Promise((resolve) => {
+        opts.signal.addEventListener(
+          "abort",
+          () => {
+            resolve({ ok: false, status: 0, code: "cancelled" });
+          },
+          { once: true },
+        );
+      });
+    });
+    const action = transportAction<string>({
+      name: "timeout.keyed_replay",
+      command: (id) => ({ type: "save", id }),
+      error: "Save failed",
+      idempotencyKey: true,
+      replay: { windowMs: 60_000 },
+      retryable: () => true,
+      timeout: 20,
+    });
+    const outcome = await action.dispatch("x").outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "timeout", status: 0, mayHaveRun: true },
+    });
+    expect(outcome.status === "error" && outcome.error).not.toBeInstanceOf(ActionError);
+    expect(outcome.status === "error" && outcome.error.replayUntil).toBeGreaterThan(Date.now());
+    vi.mocked(notifyError).mock.calls[0]?.[0]?.retry?.onClick();
+    await vi.waitFor(() => {
+      expect(keys).toHaveLength(2);
+    });
+    expect(keys[1]).toBe(keys[0]);
+    expect(typeof keys[0]).toBe("string");
   });
 });

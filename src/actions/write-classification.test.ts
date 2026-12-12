@@ -1,5 +1,6 @@
 // One failed answer classifies the same on both builders: apiAction reads it from the fetch
 // layer's ApiErr, transportAction from the TransportSendResult carrying the same fields.
+import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./notifier.js", () => ({
@@ -114,11 +115,12 @@ async function viaApi(row: Row, httpwire: boolean, keyed: boolean) {
     ...(keyed && { idempotencyKey: true }),
   });
   const outcome = await action.dispatch(undefined).outcome;
-  return { facts: factsOf(outcome), sends: fetchFn.mock.calls.length };
+  return { facts: factsOf(outcome), sends: fetchFn.mock.calls.length, outcome };
 }
 
-async function viaTransport(row: Row, httpwire: boolean, keyed: boolean) {
-  const send = vi.fn(() => Promise.resolve(sendResult(row, httpwire)));
+async function viaTransport(row: Row, httpwire: boolean, keyed: boolean, error?: string) {
+  const result = { ...sendResult(row, httpwire), ...(error !== undefined && { error }) };
+  const send = vi.fn(() => Promise.resolve(result));
   configureTransport(send as never);
   const action = transportAction<undefined>({
     name: "classify.transport",
@@ -128,7 +130,7 @@ async function viaTransport(row: Row, httpwire: boolean, keyed: boolean) {
     ...(httpwire && { noEffect: NO_EFFECT }),
   });
   const outcome = await action.dispatch(undefined).outcome;
-  return { facts: factsOf(outcome), sends: send.mock.calls.length };
+  return { facts: factsOf(outcome), sends: send.mock.calls.length, outcome };
 }
 
 beforeEach(() => {
@@ -145,7 +147,7 @@ describe("a failed write classifies the same on apiAction and transportAction", 
       const api = await viaApi(row, httpwire, keyed);
       resetActionFramework();
       const transport = await viaTransport(row, httpwire, keyed);
-      expect(transport).toEqual(api);
+      expect([transport.facts, transport.sends]).toEqual([api.facts, api.sends]);
       expect(api.sends).toBe(1);
     });
   });
@@ -171,5 +173,23 @@ describe("a failed write classifies the same on apiAction and transportAction", 
       detail: { action_id: "a1", since: "t0" },
       retryAfterMs: 5,
     });
+  });
+});
+
+describe("a builder failure that may have run keeps the server's message", () => {
+  it("delivers any 500's error text exactly, with mayHaveRun, on both builders", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.string(), fc.boolean(), async (message, keyed) => {
+        const row: Row = { status: 500, body: { error: message } };
+        resetActionFramework();
+        const api = await viaApi(row, false, keyed);
+        resetActionFramework();
+        const transport = await viaTransport(row, false, keyed, message);
+        for (const { outcome } of [api, transport]) {
+          expect(outcome).toMatchObject({ status: "error", error: { message, mayHaveRun: true } });
+        }
+      }),
+      { numRuns: 50 },
+    );
   });
 });
