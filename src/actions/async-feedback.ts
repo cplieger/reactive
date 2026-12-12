@@ -136,7 +136,7 @@ export interface AsyncFeedbackOptions {
   readonly announce: { readonly success: string; readonly error: string } | false;
 }
 
-/** `announce` as given, or a `TypeError` when it is neither `false` nor two strings. */
+/** A copy of `announce`, or a `TypeError` when it is neither `false` nor two strings. */
 function validAnnounce(v: unknown): AsyncFeedbackOptions["announce"] {
   if (v === false) {
     return false;
