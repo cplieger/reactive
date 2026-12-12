@@ -450,3 +450,41 @@ describe("defineAction, a plain thrown error that carries safety flags", () => {
     expect(retryOf(0)).toBeUndefined();
   });
 });
+
+describe("apiAction definition checks", () => {
+  it.each([
+    ["decode", 1],
+    ["decode", "fn"],
+    ["decodeError", {}],
+    ["decodeError", null],
+  ])("throws a TypeError at definition for a %s of %j", (hook, value) => {
+    const def = {
+      name: "decode.bad_hook",
+      request: () => ({ method: "GET" as const, path: "/x" }),
+      [hook]: value,
+    };
+    expect(() => apiAction(def as never)).toThrow(
+      new TypeError("apiAction: decode and decodeError must be functions"),
+    );
+  });
+});
+
+describe("apiAction decodeError — a malformed decision", () => {
+  it("fails with a TypeError's message and the classified flags", async () => {
+    mockFetch.mockResolvedValue(new Response("{}", { status: 503 }));
+    const action = apiAction<undefined, unknown>({
+      name: "decode.bad_decision",
+      request: () => ({ method: "POST", path: "/x" }),
+      error: false,
+      decodeError: (() => ({ kind: "maybe" })) as never,
+    });
+    const outcome = await action.dispatch(undefined).outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: {
+        message: "decodeError returned neither undefined nor a decision",
+        mayHaveRun: true,
+      },
+    });
+  });
+});

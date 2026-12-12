@@ -1,11 +1,12 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { WIRE_CODES } from "@cplieger/httpwire";
 
 import { ActionError } from "./error.js";
 import {
   attemptOf,
+  decideFailure,
   failedAttempt,
   NO_LISTS,
   REPLAY_WINDOW_ENDED,
@@ -14,7 +15,7 @@ import {
   windowEndedFailure,
   writeOutcome,
 } from "./write-outcome.js";
-import type { Lists, WriteOutcome } from "./write-outcome.js";
+import type { Failed, Lists, WriteOutcome } from "./write-outcome.js";
 
 const lists = (noEffect: string[], preLookup: string[] = []): Lists => ({
   noEffect: new Set(noEffect),
@@ -387,5 +388,144 @@ describe("windowEndedError", () => {
     expect(f.outcome).toBe("mayHaveRun");
     expect(f.error.code).toBe(REPLAY_WINDOW_ENDED);
     expect(f.error.final).toBe(true);
+  });
+});
+
+describe("decideFailure", () => {
+  const failed: Failed = {
+    error: new ActionError("no", { status: 502, code: "upstream" }),
+    outcome: "mayHaveRun",
+    refused: false,
+  };
+  const answer = { status: 502 };
+  const kept = { ok: false, ...failed };
+
+  it.each([
+    ["no hook", failed, { status: 502 }, false, false],
+    ["a status-0 answer", failed, { status: 0 }, false, true],
+    ["an aborted attempt", failed, answer, true, true],
+    [
+      "a waiting failure",
+      { ...failed, waiting: { code: "action_unresolved", detail: {} } },
+      answer,
+      false,
+      true,
+    ],
+    ["a final failure", { ...failed, error: { message: "no", final: true } }, answer, false, true],
+  ] as const)("skips the hook for %s and keeps the failure", async (_n, f, a, aborted, hooked) => {
+    const hook = vi.fn(() => ({ kind: "success" as const, value: 1 }));
+    await expect(decideFailure(f, a, aborted, hooked ? hook : undefined)).resolves.toEqual({
+      ok: false,
+      ...f,
+    });
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it("resolves a success decision with its value, for a failure that may have run", async () => {
+    await expect(
+      decideFailure(failed, answer, false, () => ({ kind: "success", value: "v" })),
+    ).resolves.toEqual({ ok: true, value: "v" });
+  });
+
+  it("awaits a hook that returns a promise", async () => {
+    const hook = () => Promise.resolve({ kind: "success", value: 2 }) as never;
+    await expect(decideFailure(failed, answer, false, hook)).resolves.toEqual({
+      ok: true,
+      value: 2,
+    });
+  });
+
+  it("keeps the failure for an undefined decision", async () => {
+    await expect(decideFailure(failed, answer, false, () => undefined)).resolves.toEqual(kept);
+  });
+
+  it("rebuilds a replacement error from its own fields, keeping the outcome", async () => {
+    const cause = new Error("root");
+    const decided = await decideFailure(failed, answer, false, () => ({
+      kind: "error",
+      error: {
+        message: "worded",
+        status: 409,
+        code: "taken",
+        cause,
+        mayHaveRun: true,
+        final: true,
+        manualRetry: true,
+        replayUntil: 99,
+      },
+    }));
+    expect(decided.ok).toBe(false);
+    if (decided.ok) return;
+    expect(decided.outcome).toBe("mayHaveRun");
+    expect(decided.refused).toBe(false);
+    expect(decided.error).toBeInstanceOf(ActionError);
+    const e = decided.error;
+    expect([e.message, e.status, e.code, e.cause, e.mayHaveRun, e.final, e.manualRetry]).toEqual([
+      "worded",
+      409,
+      "taken",
+      cause,
+      true,
+      true,
+      true,
+    ]);
+    expect(decided.error.replayUntil).toBeUndefined();
+  });
+
+  it("copies no field a replacement leaves out", async () => {
+    const decided = await decideFailure(failed, answer, false, () => ({
+      kind: "error",
+      error: { message: "bare" },
+    }));
+    if (decided.ok) throw new Error("expected a failure");
+    const e = decided.error;
+    expect([e.status, e.code, e.cause, e.mayHaveRun, e.final, e.manualRetry]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("never clears the classified flags: failedAttempt restores mayHaveRun and keeps manualRetry", async () => {
+    const decided = await decideFailure(
+      { ...failed, error: { message: "no", manualRetry: true } },
+      answer,
+      false,
+      () => ({ kind: "error", error: { message: "worded", mayHaveRun: false } }),
+    );
+    if (decided.ok) throw new Error("expected a failure");
+    const thrown = failedAttempt({ uncertain: false }, decided, {
+      keyed: false,
+      windowMs: undefined,
+      httpwire: true,
+    });
+    expect([thrown.message, thrown.mayHaveRun, thrown.manualRetry]).toEqual(["worded", true, true]);
+  });
+
+  it("fails with the thrown error when the hook throws", async () => {
+    const decided = await decideFailure(failed, answer, false, () => {
+      throw new ActionError("hook broke", { code: "hook" });
+    });
+    if (decided.ok) throw new Error("expected a failure");
+    expect([decided.error.message, decided.error.code, decided.outcome]).toEqual([
+      "hook broke",
+      "hook",
+      "mayHaveRun",
+    ]);
+  });
+
+  it.each([
+    ["null", null],
+    ["a string", "success"],
+    ["an unknown kind", { kind: "retry" }],
+    ["no kind", { value: 1 }],
+  ])("fails with a TypeError's message for a decision that is %s", async (_n, v) => {
+    const decided = await decideFailure(failed, answer, false, () => v as never);
+    if (decided.ok) throw new Error("expected a failure");
+    expect(decided.error.message).toBe("decodeError returned neither undefined nor a decision");
+    expect(decided.outcome).toBe("mayHaveRun");
   });
 });

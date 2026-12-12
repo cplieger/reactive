@@ -13,14 +13,10 @@ import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch
 
 import { createAction, IDEMPOTENCY_HEADER, PAST_BOUND } from "./define.js";
 import { ActionError, toActionError } from "./error.js";
-import type {
-  Action,
-  ActionDefinition,
-  ActionErrorLike,
-  ErrorDecision,
-  RequestSpec,
-} from "./types.js";
+import { checkHooks } from "./define-helpers.js";
+import type { Action, ActionDefinition, ErrorDecision, RequestSpec } from "./types.js";
 import {
+  decideFailure,
   failedAttempt,
   NO_LISTS,
   refused,
@@ -29,7 +25,7 @@ import {
   windowEndedFailure,
   writeOutcome,
 } from "./write-outcome.js";
-import type { Failed, Lists, Sends } from "./write-outcome.js";
+import type { Decided, Failed, Lists, Sends } from "./write-outcome.js";
 
 const JSON_CT = "application/json";
 
@@ -180,8 +176,10 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
    *  replace the default error's words, or `undefined` to keep the default
    *  {@link ActionError} mapping. Runs after a write's failure is classified:
    *  the replacement, or a throw, keeps its `mayHaveRun`, `final` and
-   *  `manualRetry`. Transport failures (status 0), a code that ends the key
-   *  and httpwire's 409 `action_unresolved` never reach this hook. */
+   *  `manualRetry`. Transport failures (status 0), an aborted attempt, a code
+   *  that ends the key and httpwire's 409 `action_unresolved` never reach this
+   *  hook; a return that is neither `undefined` nor a decision fails the
+   *  dispatch with a `TypeError`. */
   decodeError?: (
     info: ApiErrorInfo,
     ctx: { readonly spec: RequestSpec },
@@ -195,10 +193,12 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
  * request once, and every retry and the Retry resend its URL, headers and
  * bytes. A write's failure is classified as may-have-run or not before
  * `decodeError` runs, and no hook can clear `mayHaveRun`, `final` or `manualRetry`.
+ * Throws a `TypeError` when `decode` or `decodeError` is present and not a function.
  */
 export function apiAction<TArgs, TResult = unknown, TOp = unknown>(
   def: ApiActionDefinition<TArgs, TResult, TOp>,
 ): Action<TArgs, TResult> {
+  checkHooks("apiAction", def);
   return createAction<TArgs, TResult, TOp>(
     def,
     () => {
@@ -405,7 +405,7 @@ async function sendCall<T>(
   call: Call<T>,
   sends: Sends,
   signal: AbortSignal,
-): Promise<{ readonly ok: true; readonly value: T } | ({ readonly ok: false } & Failed)> {
+): Promise<Decided<T>> {
   const { spec, method, path } = call;
   const write = method !== "GET" && method !== "HEAD";
   const { rawBody } = call.opts;
@@ -446,60 +446,37 @@ async function sendCall<T>(
   const outcome = write
     ? writeOutcome(result, call.lists, layer.httpwire, !sends.uncertain)
     : "notRun";
-  const failure = (error: ActionErrorLike): { readonly ok: false } & Failed => ({
-    ok: false,
-    error,
-    outcome,
-    refused: refused(result),
-  });
   const base = actionErrorFromApiErr(result);
   const { code } = result;
   const waiting = write ? waitingOf(result) : undefined;
-  if (waiting !== undefined) {
-    return { ...failure({ ...toActionError(base), final: true }), waiting };
-  }
-  if (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code)) {
-    return failure({ ...toActionError(base), final: true });
-  }
-  // Transport failures (status 0) never reach decodeError, so retryNetwork
-  // classification and cancellation semantics can't be rewritten by the hook.
-  if (hooks.decodeError === undefined || result.status === 0) {
-    return failure(base);
-  }
-  try {
-    const decision = await Promise.resolve(
-      hooks.decodeError(
-        {
-          status: result.status,
-          message: result.error,
-          ...(result.code !== undefined && { code: result.code }),
-          ...(result.body !== undefined && { body: result.body }),
-          ...(result.headers !== undefined && { headers: result.headers }),
-        },
-        { spec },
-      ),
-    );
-    if (decision === undefined) {
-      return failure(base);
-    }
-    // A success settles even a write that may have run: the seam for a 409 whose body is the
-    // payload, and nothing is resent.
-    if (decision.kind === "success") {
-      return { ok: true, value: decision.value };
-    }
-    const e = decision.error;
-    const error = new ActionError(e.message, {
-      ...(e.status !== undefined && { status: e.status }),
-      ...(e.code !== undefined && { code: e.code }),
-      ...(e.cause !== undefined && { cause: e.cause }),
-      ...(e.mayHaveRun === true && { mayHaveRun: true }),
-      ...(e.final === true && { final: true }),
-      ...(e.manualRetry === true && { manualRetry: true }),
-    });
-    return failure(error);
-  } catch (e) {
-    return failure(toActionError(e));
-  }
+  const ended =
+    waiting !== undefined ||
+    (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code));
+  const failed: Failed = {
+    error: ended ? { ...toActionError(base), final: true } : base,
+    outcome,
+    refused: refused(result),
+    ...(waiting !== undefined && { waiting }),
+  };
+  const { decodeError } = hooks;
+  return decideFailure(
+    failed,
+    result,
+    signal.aborted,
+    decodeError &&
+      (() =>
+        decodeError.call(
+          hooks,
+          {
+            status: result.status,
+            message: result.error,
+            ...(result.code !== undefined && { code: result.code }),
+            ...(result.body !== undefined && { body: result.body }),
+            ...(result.headers !== undefined && { headers: result.headers }),
+          },
+          { spec },
+        )),
+  );
 }
 
 /**

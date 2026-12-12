@@ -4,7 +4,14 @@ export { configure } from "./notifier.js";
 export type { ErrorNotice, Notifier, NotifierRetry } from "./notifier.js";
 
 export { configureTransport, transportAction, IDEMPOTENCY_COMMAND_FIELD } from "./transport.js";
-export type { TransportSendResult, TransportCommand, TransportSendFn } from "./transport.js";
+export type {
+  TransportActionDefinition,
+  TransportCommand,
+  TransportDecodeContext,
+  TransportErrorInfo,
+  TransportSendFn,
+  TransportSendResult,
+} from "./transport.js";
 
 export { defineAction, IDEMPOTENCY_HEADER } from "./define.js";
 export { apiAction, configureApi } from "./api.js";

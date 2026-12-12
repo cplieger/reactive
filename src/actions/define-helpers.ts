@@ -99,3 +99,15 @@ export function copyForm(f: FormData): FormData {
   }
   return out;
 }
+
+/** Throws a `TypeError` naming `builder` when `decode` or `decodeError` is present and not a function. */
+export function checkHooks(
+  builder: string,
+  def: { readonly decode?: unknown; readonly decodeError?: unknown },
+): void {
+  for (const hook of [def.decode, def.decodeError]) {
+    if (hook !== undefined && typeof hook !== "function") {
+      throw new TypeError(`${builder}: decode and decodeError must be functions`);
+    }
+  }
+}

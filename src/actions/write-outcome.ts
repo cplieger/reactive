@@ -3,8 +3,8 @@
 import { MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
 import { retryAfter } from "../fetch/client.js";
 
-import { ActionError } from "./error.js";
-import type { ActionErrorLike, ActionWaiting } from "./types.js";
+import { ActionError, toActionError } from "./error.js";
+import type { ActionErrorLike, ActionWaiting, ErrorDecision } from "./types.js";
 
 /** The code of a keyed resend stopped at the end of the server's replay window. */
 export const REPLAY_WINDOW_ENDED = "replay_window_ended";
@@ -174,6 +174,68 @@ export function windowEndedError(): ActionError {
 /** The failure of a resend stopped at its deadline: the server may run it again rather than replay it. */
 export function windowEndedFailure(): Failed {
   return { error: windowEndedError(), outcome: "mayHaveRun" };
+}
+
+/** A builder's attempt with its hooks applied: the value, or the failure it delivers. */
+export type Decided<T> =
+  { readonly ok: true; readonly value: T } | ({ readonly ok: false } & Failed);
+
+/** Whether `v` is a `decodeError` decision, read by its `kind` alone. */
+function isDecision(v: unknown): v is ErrorDecision<unknown> {
+  if (typeof v !== "object" || v === null) {
+    return false;
+  }
+  const { kind } = v as { readonly kind?: unknown };
+  return kind === "success" || kind === "error";
+}
+
+/**
+ * Apply a `decodeError` hook to a classified failure. The hook never sees an answer with status 0,
+ * an aborted attempt, an `action_unresolved` or a final failure. A replacement error keeps the
+ * failure's outcome, so {@link failedAttempt} lets it add `mayHaveRun` and `manualRetry` and clear
+ * neither; a throw or a malformed decision becomes the failure's error.
+ */
+export async function decideFailure<T>(
+  failed: Failed,
+  answer: { readonly status: number },
+  aborted: boolean,
+  hook: (() => ErrorDecision<T> | undefined) | undefined,
+): Promise<Decided<T>> {
+  const kept = { ok: false, ...failed } as const;
+  if (
+    hook === undefined ||
+    answer.status === 0 ||
+    aborted ||
+    failed.waiting !== undefined ||
+    failed.error.final === true
+  ) {
+    return kept;
+  }
+  try {
+    const decision: unknown = await Promise.resolve(hook());
+    if (decision === undefined) {
+      return kept;
+    }
+    if (!isDecision(decision)) {
+      throw new TypeError("decodeError returned neither undefined nor a decision");
+    }
+    // A success settles even a write that may have run, and nothing is resent.
+    if (decision.kind === "success") {
+      return { ok: true, value: decision.value as T };
+    }
+    const e = decision.error;
+    const error = new ActionError(e.message, {
+      ...(e.status !== undefined && { status: e.status }),
+      ...(e.code !== undefined && { code: e.code }),
+      ...(e.cause !== undefined && { cause: e.cause }),
+      ...(e.mayHaveRun === true && { mayHaveRun: true }),
+      ...(e.final === true && { final: true }),
+      ...(e.manualRetry === true && { manualRetry: true }),
+    });
+    return { ...kept, error };
+  } catch (e) {
+    return { ...kept, error: toActionError(e) };
+  }
 }
 
 /** What a builder's failed attempt tells `define.ts` beside its error. */

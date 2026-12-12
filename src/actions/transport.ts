@@ -2,9 +2,11 @@ import { KEY_ENDED_CODES } from "../fetch/action.js";
 import { isStrings } from "../fetch/client.js";
 
 import { createAction, PAST_BOUND } from "./define.js";
+import { checkHooks } from "./define-helpers.js";
 import { ActionError, toActionError } from "./error.js";
-import type { Action, ActionDefinition } from "./types.js";
+import type { Action, ActionDefinition, ErrorDecision } from "./types.js";
 import {
+  decideFailure,
   failedAttempt,
   NO_LISTS,
   refused,
@@ -13,7 +15,7 @@ import {
   windowEndedFailure,
   writeOutcome,
 } from "./write-outcome.js";
-import type { Failed, Lists, Sends, WriteOutcome } from "./write-outcome.js";
+import type { Decided, Failed, Lists, Sends, WriteOutcome } from "./write-outcome.js";
 
 /** Result returned by the transport send function.
  *  `ok: true` means the command was accepted; `ok: false` triggers the
@@ -23,11 +25,16 @@ export interface TransportSendResult {
   readonly ok: boolean;
   /** The answer's HTTP status, or 0 when none was read. */
   readonly status: number;
+  /** The server's or the adapter's text for a failure: developer text, never shown. */
   readonly error?: string;
   readonly code?: string;
   /** On a failure with status 0, `false` only when the command never left the page. Absent, the
    *  command may have been delivered. */
   readonly sent?: boolean;
+  /** The answer's parsed body, a success's or a failure's. Server-controlled: classification
+   *  reads only whether it is present and the `action_unresolved` facts; `decode` and
+   *  `decodeError` read the rest. */
+  readonly body?: unknown;
 }
 
 /** A command object sent via the transport layer. Must include a `type`
@@ -62,16 +69,38 @@ export function _resetTransportForTest(): void {
   _send = undefined;
 }
 
-/** Caller-facing shape of a transportAction definition. `command`
- *  replaces `run`. Result is `void` because transport.send does not
- *  return a payload (the response arrives later via SSE events). */
-interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
-  ActionDefinition<TArgs, void, TOp>,
+/** Context passed to {@link TransportActionDefinition.decode}. */
+export interface TransportDecodeContext {
+  /** The status of the successful answer. */
+  readonly status: number;
+}
+
+/** A failed send with a real answer, as `decodeError` sees it. */
+export interface TransportErrorInfo {
+  /** Greater than 0. */
+  readonly status: number;
+  readonly error?: string;
+  readonly code?: string;
+  /** Server-controlled: check its shape before reading a field. */
+  readonly body?: unknown;
+}
+
+type TransportDecode<TResult> = (body: unknown, ctx: TransportDecodeContext) => TResult;
+
+interface TransportFields<TArgs, TResult, TOp> extends Omit<
+  ActionDefinition<TArgs, TResult, TOp>,
   "run"
 > {
   /** Build the command for this dispatch; called once per dispatch, as a method of the
    *  definition, and every retry and the notification's Retry send a copy taken then. */
   command: (args: TArgs) => TransportCommand;
+  /** Reinterpret a failed send that has a real answer: `{ kind: "success", value }` resolves the
+   *  dispatch, `{ kind: "error", error }` replaces the error, `undefined` keeps it. Runs after the
+   *  failure is classified, and the replacement, or a throw, keeps its `mayHaveRun`, `final` and
+   *  `manualRetry`. A status 0, an aborted send, a code that ends the key and httpwire's 409
+   *  `action_unresolved` never reach it; a return that is neither `undefined` nor a decision
+   *  fails the dispatch with a `TypeError`. */
+  decodeError?: (info: TransportErrorInfo) => ErrorDecision<TResult> | undefined;
   /** The server's replay window for the key: a keyed command that may have been delivered is
    *  resent under its key automatically, under `retry` and `retryable`, before half of `windowMs`
    *  has passed since its first send and never after a refusal, and by the notification's Retry
@@ -87,6 +116,22 @@ interface TransportActionDefinition<TArgs, TOp = unknown> extends Omit<
   readonly preLookup?: readonly string[];
 }
 
+/** A transportAction definition. A result other than `void` needs `decode`; a `void` one's
+ *  `decode` may only check the body, returning nothing. `decode` gets a successful answer's
+ *  `body`, is called as a method of the definition, and its throw fails the dispatch
+ *  `mayHaveRun`, since the server answered success. */
+export type TransportActionDefinition<TArgs, TResult = void, TOp = unknown> = TransportFields<
+  TArgs,
+  TResult,
+  TOp
+> &
+  // `undefined`, not `void`: any function is assignable to one returning `void`, so a
+  // value-returning `decode` on `transportAction<A>` would compile and its value be lost.
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- the void result is the branch's test
+  ([TResult] extends [void]
+    ? { readonly decode?: TransportDecode<undefined> }
+    : { readonly decode: TransportDecode<TResult> });
+
 /** The lists a definition gives, or `NO_LISTS`; a list that is not strings is a `TypeError`. */
 function listsOf(noEffect: unknown, preLookup: unknown): Lists {
   if (noEffect === undefined && preLookup === undefined) {
@@ -101,7 +146,29 @@ function listsOf(noEffect: unknown, preLookup: unknown): Lists {
   return { noEffect: new Set(noEffect), preLookup: new Set(preLookup) };
 }
 
-function sendError(r: TransportSendResult, aborted: boolean): ActionError {
+/** A send result's fields, each read once inside the adapter's guard; `code` and `error` only as strings. */
+interface Answer {
+  readonly status: number;
+  readonly code: string | undefined;
+  readonly error: string | undefined;
+  readonly sent: boolean | undefined;
+  readonly body: unknown;
+}
+
+function answerOf(r: TransportSendResult): Answer {
+  const { status, code, error, sent, body } = r as Readonly<
+    Record<keyof TransportSendResult, unknown>
+  >;
+  return {
+    status: status as number,
+    code: typeof code === "string" ? code : undefined,
+    error: typeof error === "string" ? error : undefined,
+    sent: sent as boolean | undefined,
+    body,
+  };
+}
+
+function sendError(r: Answer, aborted: boolean): ActionError {
   if (aborted || r.code === "cancelled") {
     return new ActionError("cancelled", { code: "cancelled" });
   }
@@ -137,20 +204,20 @@ function holdsShared(v: unknown, seen = new Set<object>()): boolean {
 
 /** What a failed result proves: its own code decides, and an abort only changes the words. */
 function failureOf(
-  r: TransportSendResult,
+  r: Answer,
   aborted: boolean,
   lists: Lists,
   httpwire: boolean,
   first: boolean,
 ): Failed {
-  const { status, code } = r;
+  const { status, code, body } = r;
   // An answer the abort cut short lost its code, so its effect is unknown.
   const outcome: WriteOutcome =
     aborted && status > 0 && code === undefined
       ? "mayHaveRun"
-      : writeOutcome({ status, code, sent: r.sent }, lists, httpwire, first);
+      : writeOutcome({ status, code, sent: r.sent, body }, lists, httpwire, first);
   const error = sendError(r, aborted);
-  const waiting = waitingOf({ status, code });
+  const waiting = waitingOf({ status, code, body });
   const ended =
     waiting !== undefined ||
     (status === 0 && code === "invalid") ||
@@ -158,30 +225,35 @@ function failureOf(
   return {
     error: ended ? { ...toActionError(error), final: true } : error,
     outcome,
-    refused: refused({ status, code }),
+    refused: refused({ status, code, body }),
     ...(waiting !== undefined && { waiting }),
   };
 }
 
 /** Build an Action from a transport command descriptor. The generated
  *  `run()` calls the configured send function and throws {@link ActionError}
- *  on `!ok`, so the dispatcher's error branch fires consistently. Every hook
+ *  on a failure, classified as may-have-run or not before `decodeError` runs,
+ *  so no hook can clear `mayHaveRun`, `final` or `manualRetry`. Every hook
  *  is called as a method of `def`. The key field is not checked against
  *  httpwire's key format: the key is the transport server's. Throws a
- *  `TypeError` unless `replay.windowMs` is a positive safe integer and each
- *  list an array of strings. */
-export function transportAction<TArgs, TOp = unknown>(
-  def: TransportActionDefinition<TArgs, TOp>,
-): Action<TArgs, void> {
+ *  `TypeError` unless `replay.windowMs` is a positive safe integer, each
+ *  list an array of strings, and `decode` and `decodeError` functions when present. */
+export function transportAction<TArgs, TResult = void, TOp = unknown>(
+  def: TransportActionDefinition<TArgs, TResult, TOp>,
+): Action<TArgs, TResult> {
   const windowMs: unknown = def.replay?.windowMs;
   if (def.replay !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
     throw new TypeError("transportAction: replay.windowMs must be a positive integer");
   }
   const lists = listsOf(def.noEffect, def.preLookup);
+  checkHooks("transportAction", def);
   // With lists the server is httpwire's, whose 4xx can come from a handler that ran.
   const httpwire = lists !== NO_LISTS;
-  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- void used as generic type argument
-  return createAction<TArgs, void, TOp>(
+  // Either branch of the definition's `decode`; a `void` result's value is `undefined`.
+  const hooks = def as TransportFields<TArgs, TResult, TOp> & {
+    readonly decode?: TransportDecode<TResult>;
+  };
+  return createAction<TArgs, TResult, TOp>(
     def,
     () => {
       // Taken when dispatch() is called, so a configureTransport call after it reaches no send of it.
@@ -193,9 +265,10 @@ export function transportAction<TArgs, TOp = unknown>(
         signal: AbortSignal,
         key: string | undefined,
         replayBound: number | undefined,
-      ): Promise<Failed | undefined> => {
+      ): Promise<Decided<TResult>> => {
         // Nothing is sent before the adapter is called.
-        const unsent = (e: unknown): Failed => ({
+        const unsent = (e: unknown): Decided<TResult> => ({
+          ok: false,
           error: toActionError(e),
           outcome: sends.uncertain ? "mayHaveRun" : "notRun",
         });
@@ -225,7 +298,7 @@ export function transportAction<TArgs, TOp = unknown>(
         }
         // Checked at the send, after every callback the click ran.
         if (windowEnded(sends, key !== undefined, windowMs as number | undefined)) {
-          return windowEndedFailure();
+          return { ok: false, ...windowEndedFailure() };
         }
         // Each send gets its own copy, so an adapter that changes the command changes no later send.
         const cmd = pinned.replayable ? structuredClone(pinned.cmd) : pinned.cmd;
@@ -236,29 +309,63 @@ export function transportAction<TArgs, TOp = unknown>(
         const first = sends.firstAt === undefined;
         sends.firstAt ??= Date.now();
         sends.firstMono ??= performance.now();
+        let ok: boolean;
+        let answer: Answer;
         try {
-          const r = await send(cmd, { signal });
-          if (r.ok) {
-            return undefined;
+          const r: unknown = await send(cmd, { signal });
+          if (typeof r !== "object" || r === null) {
+            throw new TypeError("transport send result is not an object");
           }
-          const failed = failureOf(r, signal.aborted, lists, httpwire, !sends.uncertain);
-          // No copy has left yet, so the window starts at the send that does.
-          if (first && r.sent === false && failed.outcome === "notRun") {
-            delete sends.firstAt;
-            delete sends.firstMono;
-          }
-          return failed;
+          ok = Boolean((r as { readonly ok?: unknown }).ok);
+          answer = answerOf(r as TransportSendResult);
         } catch (e) {
           // The adapter was called, so a throw or a malformed result leaves the effect unknown.
-          return { error: toActionError(e), outcome: "mayHaveRun" };
+          return { ok: false, error: toActionError(e), outcome: "mayHaveRun" };
         }
+        if (ok) {
+          const { decode } = hooks;
+          if (decode === undefined) {
+            return { ok: true, value: undefined as TResult };
+          }
+          try {
+            const value = await Promise.resolve(
+              decode.call(def, answer.body, { status: answer.status }),
+            );
+            return { ok: true, value };
+          } catch (e) {
+            // The server answered success, so the effect is unknown.
+            return { ok: false, error: toActionError(e), outcome: "mayHaveRun" };
+          }
+        }
+        const failed = failureOf(answer, signal.aborted, lists, httpwire, !sends.uncertain);
+        // No copy has left yet, so the window starts at the send that does.
+        if (first && answer.sent === false && failed.outcome === "notRun") {
+          delete sends.firstAt;
+          delete sends.firstMono;
+        }
+        const { decodeError } = hooks;
+        const { status, error, code, body } = answer;
+        return decideFailure(
+          failed,
+          answer,
+          signal.aborted,
+          decodeError &&
+            (() =>
+              decodeError.call(def, {
+                status,
+                ...(error !== undefined && { error }),
+                ...(code !== undefined && { code }),
+                ...(body !== undefined && { body }),
+              })),
+        );
       };
       return async (args, signal, ctx, replayBound) => {
         const key = ctx?.idempotencyKey;
-        const failed = await attempt(args, signal, key, replayBound);
-        if (failed === undefined) {
-          return undefined;
+        const decided = await attempt(args, signal, key, replayBound);
+        if (decided.ok) {
+          return decided.value;
         }
+        const { ok: _, ...failed } = decided;
         const error =
           pinned?.replayable === false
             ? { ...toActionError(failed.error), final: true }
