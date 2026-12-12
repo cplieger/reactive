@@ -152,7 +152,12 @@ export interface ClientOpts {
   readonly key?: string;
   /** The account hint of the answer that filled the view this call acts on, unquoted as `accountHintOf` reads it, `""` signed out, sent as `Account-Expect`. */
   readonly expect?: string;
+  /** Sent with `keepalive`, so the request outlives the page; a body over 64 KiB is `invalid`. */
+  readonly keepalive?: true;
 }
+
+/** The browsers' keepalive budget, the Fetch standard's 64 KiB: a larger body is `invalid` under `keepalive`. */
+const KEEPALIVE_MAX_BYTES = 65_536;
 
 /** The realm's one transport configuration. */
 export interface ClientConfig {
@@ -362,7 +367,7 @@ export function prepare(
   const replay: Fields<"windowMs"> | undefined =
     s.replay === undefined ? undefined : ownCopy(s.replay);
   const rowHeaders = s.headers === undefined ? {} : ownCopy(s.headers);
-  const { signal, timeoutMs, key, expect } = o;
+  const { signal, timeoutMs, key, expect, keepalive } = o;
   if (
     typeof method !== "string" ||
     !METHODS.has(method) ||
@@ -382,7 +387,8 @@ export function prepare(
     (signal !== undefined && !(signal instanceof AbortSignal)) ||
     (timeoutMs !== undefined &&
       !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 0)) ||
-    (expect !== undefined && typeof expect !== "string")
+    (expect !== undefined && typeof expect !== "string") ||
+    (keepalive !== undefined && keepalive !== true)
   ) {
     return undefined;
   }
@@ -498,6 +504,9 @@ export function prepare(
     // JSON.stringify threw (a cycle, a BigInt, a throwing toJSON) or Headers refused a name or value.
     return undefined;
   }
+  if (keepalive === true && byteLength(payload) > KEEPALIVE_MAX_BYTES) {
+    return undefined;
+  }
   const init: RequestInit = Object.assign(Object.create(null) as RequestInit, {
     method,
     headers,
@@ -506,6 +515,7 @@ export function prepare(
     cache: "no-store",
     redirect: "manual",
     credentials: "same-origin",
+    ...(keepalive === true && { keepalive }),
   } satisfies RequestInit);
   return {
     url: url.href,
@@ -521,6 +531,14 @@ export function prepare(
     preLookup: new Set(preLookup),
     setsAccount: setsAccount === true,
   };
+}
+
+/** The bytes `payload` sends: a JSON text as UTF-8, a Blob's size. */
+function byteLength(payload: BodyInit | null): number {
+  if (typeof payload === "string") {
+    return new TextEncoder().encode(payload).byteLength;
+  }
+  return payload instanceof Blob ? payload.size : 0;
 }
 
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
