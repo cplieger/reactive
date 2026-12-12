@@ -8,7 +8,7 @@ vi.mock("./notifier.js", () => ({
 import { defineAction, _resetForTest as resetDefine } from "./define.js";
 import { _resetForTest as resetRegistry, subscribeByName, getActionLog } from "./registry.js";
 import { _resetForTest as resetCleanup } from "./cleanup.js";
-import { ActionError } from "./error.js";
+import { ActionError, retryNetwork } from "./error.js";
 import { notifyError } from "./notifier.js";
 import {
   _resetTransportForTest,
@@ -402,6 +402,29 @@ describe("a definition timeout the run words as its own abort", () => {
     const handle = action.dispatch("x");
     handle.abort();
     await expect(handle.outcome).resolves.toEqual({ status: "cancelled", mayHaveRun: true });
+  });
+
+  it("stays cancelled, with no Retry, when a dispatch signal's TimeoutError stops the run", async () => {
+    const action = defineAction({
+      name: "timeout.signal_timeout",
+      timeout: 5000,
+      idempotencyKey: true,
+      retryable: retryNetwork,
+      error: "Save failed",
+      run: hangThen(
+        () =>
+          new ActionError("stopped", {
+            code: "cancelled",
+            mayHaveRun: true,
+            replayUntil: Date.now() + 60_000,
+          }),
+      ),
+    });
+    const outcome = await action.dispatch("x", { signal: AbortSignal.timeout(20) }).outcome;
+    expect(outcome).toEqual({ status: "cancelled", mayHaveRun: true });
+    const notice = vi.mocked(notifyError).mock.calls[0]?.[0];
+    expect(notice?.error.code).toBe("cancelled");
+    expect(notice?.retry).toBeUndefined();
   });
 
   it("keeps a code other than cancelled", async () => {
