@@ -179,7 +179,7 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
    *  `manualRetry`. Transport failures (status 0), an aborted attempt, a code
    *  that ends the key and httpwire's 409 `action_unresolved` never reach this
    *  hook; a return that is neither `undefined` nor a decision fails the
-   *  dispatch with a `TypeError`. */
+   *  dispatch with the code `bad_decision`. */
   decodeError?: (
     info: ApiErrorInfo,
     ctx: { readonly spec: RequestSpec },

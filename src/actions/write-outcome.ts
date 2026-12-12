@@ -193,7 +193,7 @@ function isDecision(v: unknown): v is ErrorDecision<unknown> {
  * Apply a `decodeError` hook to a classified failure. The hook never sees an answer with status 0,
  * an aborted attempt, an `action_unresolved` or a final failure. A replacement error keeps the
  * failure's outcome, so {@link failedAttempt} lets it add `mayHaveRun` and `manualRetry` and clear
- * neither; a throw or a malformed decision becomes the failure's error.
+ * neither; a throw becomes the failure's error, and a malformed decision a `bad_decision` one.
  */
 export async function decideFailure<T>(
   failed: Failed,
@@ -217,7 +217,9 @@ export async function decideFailure<T>(
       return kept;
     }
     if (!isDecision(decision)) {
-      throw new TypeError("decodeError returned neither undefined nor a decision");
+      throw new ActionError("decodeError returned neither undefined nor a decision", {
+        code: "bad_decision",
+      });
     }
     // A success settles even a write that may have run, and nothing is resent.
     if (decision.kind === "success") {

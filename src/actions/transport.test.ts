@@ -498,7 +498,7 @@ describe("transportAction, a command that may have been delivered", () => {
   });
 
   it.each([
-    ["null", null],
+    ["null", null, "bad_result"],
     [
       "a result whose ok throws",
       Object.defineProperty({}, "ok", {
@@ -506,8 +506,9 @@ describe("transportAction, a command that may have been delivered", () => {
           throw new Error("bad");
         },
       }),
+      undefined,
     ],
-  ])("fails an adapter answering %s as may have run, sent once", async (_name, answer) => {
+  ])("fails an adapter answering %s as may have run, sent once", async (_name, answer, code) => {
     mockSend.mockResolvedValue(answer);
     const action = transportAction<{ chatID: string }>({
       name: "test.transport_bad_result",
@@ -518,6 +519,7 @@ describe("transportAction, a command that may have been delivered", () => {
     });
     const outcome = await action.dispatch({ chatID: "c1" }).outcome;
     expect(outcome).toMatchObject({ status: "error", error: { mayHaveRun: true } });
+    expect(outcome.status === "error" && outcome.error.code).toBe(code);
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(retryOf(0)).toBeUndefined();
   });
@@ -843,7 +845,11 @@ describe("transportAction decode", () => {
     const outcome = await testAction().dispatch({ chatID: "c1" }).outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { message: "transport send result is not an object", mayHaveRun: true },
+      error: {
+        message: "transport send result is not an object",
+        code: "bad_result",
+        mayHaveRun: true,
+      },
     });
     expect(mockSend).toHaveBeenCalledTimes(1);
   });
@@ -954,12 +960,15 @@ describe("transportAction decodeError", () => {
     });
   });
 
-  it("fails with a TypeError's message when the hook returns neither undefined nor a decision", async () => {
+  it("fails bad_decision when the hook returns neither undefined nor a decision", async () => {
     mockSend.mockResolvedValue({ ok: false, status: 400 });
     const outcome = await make((() => ({ kind: "maybe" })) as never).dispatch("x").outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { message: "decodeError returned neither undefined nor a decision" },
+      error: {
+        message: "decodeError returned neither undefined nor a decision",
+        code: "bad_decision",
+      },
     });
   });
 

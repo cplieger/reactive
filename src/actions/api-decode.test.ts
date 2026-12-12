@@ -470,7 +470,7 @@ describe("apiAction definition checks", () => {
 });
 
 describe("apiAction decodeError — a malformed decision", () => {
-  it("fails with a TypeError's message and the classified flags", async () => {
+  it("fails bad_decision with the classified flags", async () => {
     mockFetch.mockResolvedValue(new Response("{}", { status: 503 }));
     const action = apiAction<undefined, unknown>({
       name: "decode.bad_decision",
@@ -483,6 +483,7 @@ describe("apiAction decodeError — a malformed decision", () => {
       status: "error",
       error: {
         message: "decodeError returned neither undefined nor a decision",
+        code: "bad_decision",
         mayHaveRun: true,
       },
     });

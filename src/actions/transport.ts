@@ -99,7 +99,7 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  failure is classified, and the replacement, or a throw, keeps its `mayHaveRun`, `final` and
    *  `manualRetry`. A status 0, an aborted send, a code that ends the key and httpwire's 409
    *  `action_unresolved` never reach it; a return that is neither `undefined` nor a decision
-   *  fails the dispatch with a `TypeError`. */
+   *  fails the dispatch with the code `bad_decision`. */
   decodeError?: (info: TransportErrorInfo) => ErrorDecision<TResult> | undefined;
   /** The server's replay window for the key: a keyed command that may have been delivered is
    *  resent under its key automatically, under `retry` and `retryable`, before half of `windowMs`
@@ -314,7 +314,7 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
         try {
           const r: unknown = await send(cmd, { signal });
           if (typeof r !== "object" || r === null) {
-            throw new TypeError("transport send result is not an object");
+            throw new ActionError("transport send result is not an object", { code: "bad_result" });
           }
           ok = Boolean((r as { readonly ok?: unknown }).ok);
           answer = answerOf(r as TransportSendResult);

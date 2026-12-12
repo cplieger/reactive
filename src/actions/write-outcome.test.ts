@@ -522,10 +522,11 @@ describe("decideFailure", () => {
     ["a string", "success"],
     ["an unknown kind", { kind: "retry" }],
     ["no kind", { value: 1 }],
-  ])("fails with a TypeError's message for a decision that is %s", async (_n, v) => {
+  ])("fails bad_decision for a decision that is %s", async (_n, v) => {
     const decided = await decideFailure(failed, answer, false, () => v as never);
     if (decided.ok) throw new Error("expected a failure");
     expect(decided.error.message).toBe("decodeError returned neither undefined nor a decision");
+    expect(decided.error.code).toBe("bad_decision");
     expect(decided.outcome).toBe("mayHaveRun");
   });
 });
