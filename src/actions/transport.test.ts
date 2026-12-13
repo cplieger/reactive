@@ -373,7 +373,7 @@ describe("transportAction, a command that may have been delivered", () => {
     }
   });
 
-  it("replays a keyed lost reply to an httpwire server, one the definition gives lists", async () => {
+  it("replays a keyed lost reply when the definition gives lists", async () => {
     mockSend
       .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
       .mockResolvedValueOnce({ ok: true, status: 200 });
@@ -598,9 +598,10 @@ describe("transportAction, a command that may have been delivered", () => {
   });
 });
 
-describe("transportAction, a command to an httpwire server that passes its row's lists", () => {
+describe("transportAction lists", () => {
+  const WINDOW = 60_000;
   const retryOf = (call: number) => vi.mocked(notifyError).mock.calls[call]?.[0]?.retry;
-  const listed = () =>
+  const listed = (over: Record<string, unknown> = {}) =>
     transportAction<{ id: string }>({
       name: "test.transport_listed",
       command: ({ id }) => ({ type: "rename", id }),
@@ -609,31 +610,83 @@ describe("transportAction, a command to an httpwire server that passes its row's
       noEffect: ["name_taken"],
       preLookup: [],
       error: "Rename failed",
+      ...over,
     });
 
-  it("fails a not_found the lists do not hold as mayHaveRun, sent once, with no Retry", async () => {
+  it("reads an unlisted 4xx as a refusal that ran nothing when the definition gives lists", async () => {
     mockSend.mockResolvedValue({ ok: false, status: 404, code: "not_found" });
-    const outcome = await listed().dispatch({ id: "c1" }).outcome;
-    expect(outcome).toMatchObject({
-      status: "error",
-      error: { code: "not_found", mayHaveRun: true },
-    });
-    expect(mockSend).toHaveBeenCalledTimes(1);
-    expect(retryOf(0)).toBeUndefined();
+    const rollback = vi.fn();
+    const outcome = await listed({ optimistic: () => "op", rollback }).dispatch({ id: "c1" })
+      .outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "not_found" } });
+    expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(3);
   });
 
-  it("sends a code in noEffect once, and its Retry sends it again", async () => {
+  it("retries a listed code automatically on an unkeyed dispatch", async () => {
     mockSend.mockResolvedValue({ ok: false, status: 409, code: "name_taken" });
     const outcome = await listed().dispatch({ id: "c1" }).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "name_taken" } });
+    expect(outcome.status === "error" && outcome.error.manualRetry).toBeFalsy();
+    expect(mockSend).toHaveBeenCalledTimes(3);
+    expect(retryOf(0)).toBeDefined();
+  });
+
+  it("reads a listed 503 code as notRun and rolls back", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 503, code: "chat_unreadable" });
+    const rollback = vi.fn();
+    const outcome = await listed({
+      noEffect: ["chat_unreadable"],
+      optimistic: () => "op",
+      rollback,
+    }).dispatch({ id: "c1" }).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { code: "chat_unreadable" } });
+    expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a codeless 503 may have run with lists", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 503 });
+    const outcome = await listed().dispatch({ id: "c1" }).outcome;
+    expect(outcome).toMatchObject({ status: "error", error: { status: 503, mayHaveRun: true } });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("a listed code on a keyed row with replay is resent only by a person", async () => {
+    mockSend.mockResolvedValue({ ok: false, status: 503, code: "chat_unreadable" });
+    const outcome = await listed({
+      idempotencyKey: true,
+      replay: { windowMs: WINDOW },
+      noEffect: ["chat_unreadable"],
+    }).dispatch({ id: "c1" }).outcome;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { code: "name_taken", manualRetry: true },
+      error: { code: "chat_unreadable", manualRetry: true },
     });
     expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
     expect(mockSend).toHaveBeenCalledTimes(1);
     retryOf(0)?.onClick();
     await vi.waitFor(() => {
       expect(mockSend).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("a code in both lists after a lost reply may have run", async () => {
+    mockSend
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValue({ ok: false, status: 409, code: "engine_down" });
+    const outcome = await listed({
+      idempotencyKey: true,
+      replay: { windowMs: WINDOW },
+      retry: { count: 2, delay: 1 },
+      noEffect: ["engine_down"],
+      preLookup: ["engine_down"],
+    }).dispatch({ id: "c1" }).outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "engine_down", mayHaveRun: true },
     });
   });
 

@@ -141,6 +141,13 @@ const ROWS: [string, Failure, Lists, Answer, Answer][] = [
     "notRun",
   ],
   [
+    "W9 a listed 5xx on a plain layer",
+    { status: 503, code: "chat_unreadable", body: {} },
+    lists(["chat_unreadable"]),
+    "notRun",
+    "notRun",
+  ],
+  [
     "W10 or W11 a preLookup-only code",
     { status: 409, code: "name_taken", body: {} },
     lists([], ["name_taken"]),
