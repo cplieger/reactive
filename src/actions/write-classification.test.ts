@@ -1,5 +1,5 @@
-// One failed answer classifies the same on both builders: apiAction reads it from the fetch
-// layer's ApiErr, transportAction from the TransportSendResult carrying the same fields.
+// One failed answer classifies the same on both builders: apiAction on a plain layer reads it from
+// the fetch layer's ApiErr, transportAction from the TransportSendResult carrying the same fields.
 import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,17 +15,17 @@ import { resetActionFramework } from "./test-helpers/action-test-setup.js";
 import { configureTransport, transportAction } from "./transport.js";
 import type { ActionOutcome } from "./types.js";
 
-const WIRE = "0123456789abcdef";
 const WINDOW = 60_000;
 
 interface Row {
   readonly status: number;
   readonly code?: string;
-  /** The server's JSON body; on an httpwire row, the envelope's fields less `request_id`. */
+  /** The server's JSON body. */
   readonly body?: Record<string, unknown>;
 }
 
-// [name, answer, httpwire]. A plain row's code is read from its body, as the fetch layer does.
+// [name, answer, listed]. The code is read from the body, as the fetch layer does; a listed row's
+// definition gives NO_EFFECT.
 const ROWS: [string, Row, boolean][] = [
   ["a 400 refusal with no code", { status: 400, body: { error: "bad" } }, false],
   ["a 400 with a code", { status: 400, code: "name_taken", body: { error: "taken" } }, false],
@@ -43,27 +43,26 @@ const ROWS: [string, Row, boolean][] = [
     },
     false,
   ],
-  ["an httpwire code in noEffect", { status: 409, code: "note_locked", body: {} }, true],
-  ["an httpwire code not in noEffect", { status: 400, code: "bad_input", body: {} }, true],
-  ["an httpwire 503 internal_error", { status: 503, code: "internal_error", body: {} }, true],
+  ["a 4xx code in noEffect", { status: 409, code: "note_locked", body: {} }, true],
+  ["a 4xx code outside the lists", { status: 400, code: "bad_input", body: {} }, true],
+  ["a 5xx code in noEffect", { status: 503, code: "note_locked", body: {} }, true],
+  ["a 5xx code outside the lists", { status: 503, code: "sync_failed", body: {} }, true],
+  ["a 503 internal_error in noEffect", { status: 503, code: "internal_error", body: {} }, true],
 ];
 
-const NO_EFFECT = ["note_locked"];
+const NO_EFFECT = ["note_locked", "internal_error"];
 
 /** The JSON the server sends for `row`. */
-function wireBody(row: Row, httpwire: boolean): string | undefined {
+function wireBody(row: Row): string | undefined {
   if (row.body === undefined) {
     return undefined;
   }
-  const fields = { ...row.body, ...(row.code !== undefined && { code: row.code }) };
-  return JSON.stringify(
-    httpwire ? { message: "m", remediation: "r", request_id: "q", ...fields } : fields,
-  );
+  return JSON.stringify({ ...row.body, ...(row.code !== undefined && { code: row.code }) });
 }
 
 /** What the transport adapter answers for the same row: the parsed body the fetch layer keeps. */
-function sendResult(row: Row, httpwire: boolean): Record<string, unknown> {
-  const raw = wireBody(row, httpwire);
+function sendResult(row: Row): Record<string, unknown> {
+  const raw = wireBody(row);
   return {
     ok: false,
     status: row.status,
@@ -92,16 +91,13 @@ function factsOf(o: ActionOutcome<unknown>): Record<string, unknown> {
   };
 }
 
-async function viaApi(row: Row, httpwire: boolean, keyed: boolean) {
-  const raw = wireBody(row, httpwire);
+async function viaApi(row: Row, listed: boolean, keyed: boolean) {
+  const raw = wireBody(row);
   const fetchFn = vi.fn(() => {
     const headers = new Headers({ "Content-Type": "application/json" });
-    if (httpwire) {
-      headers.set("Wire-Version", WIRE);
-    }
     return Promise.resolve(new Response(raw ?? null, { status: row.status, headers }));
   });
-  configureApi({ fetchFn: fetchFn as typeof fetch, ...(httpwire && { wireVersion: WIRE }) });
+  configureApi({ fetchFn: fetchFn as typeof fetch });
   const action = apiAction<undefined>({
     name: "classify.api",
     request: () => ({
@@ -109,7 +105,7 @@ async function viaApi(row: Row, httpwire: boolean, keyed: boolean) {
       path: "/api/x",
       body: {},
       ...(keyed && { replay: { windowMs: WINDOW } }),
-      ...(httpwire && { noEffect: NO_EFFECT }),
+      ...(listed && { noEffect: NO_EFFECT }),
     }),
     error: false,
     ...(keyed && { idempotencyKey: true }),
@@ -118,8 +114,8 @@ async function viaApi(row: Row, httpwire: boolean, keyed: boolean) {
   return { facts: factsOf(outcome), sends: fetchFn.mock.calls.length, outcome };
 }
 
-async function viaTransport(row: Row, httpwire: boolean, keyed: boolean, error?: string) {
-  const result = { ...sendResult(row, httpwire), ...(error !== undefined && { error }) };
+async function viaTransport(row: Row, listed: boolean, keyed: boolean, error?: string) {
+  const result = { ...sendResult(row), ...(error !== undefined && { error }) };
   const send = vi.fn(() => Promise.resolve(result));
   configureTransport(send as never);
   const action = transportAction<undefined>({
@@ -127,7 +123,7 @@ async function viaTransport(row: Row, httpwire: boolean, keyed: boolean, error?:
     command: () => ({ type: "x" }),
     error: false,
     ...(keyed && { idempotencyKey: true, replay: { windowMs: WINDOW } }),
-    ...(httpwire && { noEffect: NO_EFFECT }),
+    ...(listed && { noEffect: NO_EFFECT }),
   });
   const outcome = await action.dispatch(undefined).outcome;
   return { facts: factsOf(outcome), sends: send.mock.calls.length, outcome };
@@ -143,23 +139,30 @@ describe("a failed write classifies the same on apiAction and transportAction", 
     ["unkeyed", false],
     ["keyed with a replay window", true],
   ])("%s", (_k, keyed) => {
-    it.each(ROWS)("%s", async (_n, row, httpwire) => {
-      const api = await viaApi(row, httpwire, keyed);
+    it.each(ROWS)("%s", async (_n, row, listed) => {
+      const api = await viaApi(row, listed, keyed);
       resetActionFramework();
-      const transport = await viaTransport(row, httpwire, keyed);
+      const transport = await viaTransport(row, listed, keyed);
       expect([transport.facts, transport.sends]).toEqual([api.facts, api.sends]);
       expect(api.sends).toBe(1);
     });
   });
 
   it("pins the answers the table relies on", async () => {
-    const facts = async (row: Row, httpwire = false) =>
-      (await viaTransport(row, httpwire, false)).facts;
+    const facts = async (row: Row, listed = false) =>
+      (await viaTransport(row, listed, false)).facts;
     expect(await facts({ status: 400, code: "unexpected", body: {} })).toMatchObject({
       mayHaveRun: false,
     });
     expect(await facts({ status: 500, body: { error: "boom" } })).toMatchObject({
       mayHaveRun: true,
+    });
+    expect(await facts({ status: 400, code: "bad_input", body: {} }, true)).toMatchObject({
+      mayHaveRun: false,
+      manualRetry: false,
+    });
+    expect(await facts({ status: 503, code: "note_locked", body: {} }, true)).toMatchObject({
+      mayHaveRun: false,
     });
     expect(
       await facts({

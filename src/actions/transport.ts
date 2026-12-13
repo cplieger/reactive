@@ -98,7 +98,7 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  dispatch, `{ kind: "error", error }` replaces the error, `undefined` keeps it. Runs after the
    *  failure is classified, and the replacement, or a throw, keeps its `mayHaveRun`, `final` and
    *  `manualRetry`. A status not above 0, an aborted send, a code that ends the key and
-   *  httpwire's 409 `action_unresolved` never reach it; a return that is neither `undefined` nor
+   *  a 409 `action_unresolved` never reach it; a return that is neither `undefined` nor
    *  a decision fails the dispatch with the code `bad_decision`. */
   decodeError?: (info: TransportErrorInfo) => ErrorDecision<TResult> | undefined;
   /** The server's replay window for the key: a keyed command that may have been delivered is
@@ -106,13 +106,13 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  has passed since its first send and never after a refusal, and by the notification's Retry
    *  within `windowMs`. Without it such a failure is final. */
   readonly replay?: { readonly windowMs: number };
-  /** On an httpwire server, the row's codes answered with no effect, as `RequestSpec.noEffect`.
-   *  With either list, a failure is read by httpwire's rules and, unless keyed with `replay`, only
-   *  the notification's Retry resends it, as on an httpwire `apiAction`; with neither, a 4xx is a
-   *  refusal and a 5xx may have run. */
+  /** The codes the server answers when the command ran nothing. With `preLookup` too, only this
+   *  copy ran nothing. A failure outside the lists follows the plain rule: a 4xx ran nothing and a
+   *  5xx may have run. No list overrides the codes that always may have run, such as
+   *  `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md, "Writes that may have run"). */
   readonly noEffect?: readonly string[];
-  /** On an httpwire server, the row's codes answered before the key lookup, as
-   *  `RequestSpec.preLookup`. */
+  /** The codes of `noEffect` the server answers before it looks up the command's idempotency key,
+   *  so they prove nothing about an earlier copy. */
   readonly preLookup?: readonly string[];
 }
 
@@ -203,19 +203,13 @@ function holdsShared(v: unknown, seen = new Set<object>()): boolean {
 }
 
 /** What a failed result proves: its own code decides, and an abort only changes the words. */
-function failureOf(
-  r: Answer,
-  aborted: boolean,
-  lists: Lists,
-  httpwire: boolean,
-  first: boolean,
-): Failed {
+function failureOf(r: Answer, aborted: boolean, lists: Lists, first: boolean): Failed {
   const { status, code, body } = r;
   // An answer the abort cut short lost its code, so its effect is unknown.
   const outcome: WriteOutcome =
     aborted && status > 0 && code === undefined
       ? "mayHaveRun"
-      : writeOutcome({ status, code, sent: r.sent, body }, lists, httpwire, first);
+      : writeOutcome({ status, code, sent: r.sent, body }, lists, false, first);
   const error = sendError(r, aborted);
   const waiting = waitingOf({ status, code, body });
   const ended =
@@ -247,8 +241,6 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
   }
   const lists = listsOf(def.noEffect, def.preLookup);
   checkHooks("transportAction", def);
-  // With lists the server is httpwire's, whose 4xx can come from a handler that ran.
-  const httpwire = lists !== NO_LISTS;
   // Either branch of the definition's `decode`; a `void` result's value is `undefined`.
   const hooks = def as TransportFields<TArgs, TResult, TOp> & {
     readonly decode?: TransportDecode<TResult>;
@@ -337,7 +329,7 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
             return { ok: false, error: toActionError(e), outcome: "mayHaveRun" };
           }
         }
-        const failed = failureOf(answer, signal.aborted, lists, httpwire, !sends.uncertain);
+        const failed = failureOf(answer, signal.aborted, lists, !sends.uncertain);
         // No copy has left yet, so the window starts at the send that does.
         if (first && answer.sent === false && failed.outcome === "notRun") {
           delete sends.firstAt;
@@ -373,7 +365,7 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
         throw failedAttempt(
           sends,
           { ...failed, error },
-          { keyed: key !== undefined, windowMs: windowMs as number | undefined, httpwire },
+          { keyed: key !== undefined, windowMs: windowMs as number | undefined, httpwire: false },
         );
       };
     },

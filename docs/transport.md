@@ -64,7 +64,7 @@ The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the reque
 | `timeoutMs` | The time limit for this call, `API_TIMEOUT_MS` (30,000 ms) by default. It covers the body read too. 0 gives `timeout` without sending |
 | `key` | The idempotency key of a `replay` call. See [Keyed writes](#keyed-writes) |
 | `expect` | The account hint the page last received, unquoted, `""` when signed out, sent as `Account-Expect`. See [The account](#the-account) |
-| `keepalive` | `true` to send the request with `keepalive`, so it still reaches the server after the page closes, such as a last report as the person signs out. The body may be at most 64 KiB (65,536 bytes), the limit browsers set for these requests |
+| `keepalive` | `true` to send the request with `keepalive`, so it still reaches the server after the page closes, such as a last report as the person signs out. The body may be at most 64 KiB (65,536 bytes), the limit browsers set for these requests. The browser counts every keepalive body still in flight against it, and fails a request past it as `network` with `sent: true` |
 
 ## What it sends
 

@@ -112,3 +112,8 @@ The library writes no words a person reads: an error notice carries the failure 
 10. **`ErrorDecision`.** `ApiErrorDecision` is renamed. Edit: rename the import.
 11. **`withAsyncFeedback` needs `announce`.** A call without it, or with a malformed one, now rejects with a `TypeError` before the button changes; a rejection from `fn` and a renderer that throws still resolve. Edit: pass `{ success, error }` in your words, or `false`.
 12. **A throwing notifier.** It no longer rejects the dispatch. Edit: none.
+
+## From @cplieger/reactive 3.0.0-dev.2
+
+1. **`transportAction` lists.** Before, a definition with `noEffect` or `preLookup` was read as an httpwire server's: an unlisted 4xx may have run, and only the retry button resent a failure. Now lists name the codes that ran nothing, and every other failure follows the plain rule. Edit: none unless a transport talks to an httpwire server. Move such a command to `apiAction` with `wireVersion`.
+2. **`keepalive` on `createFetch`.** New. Nothing changes unless you set it.
