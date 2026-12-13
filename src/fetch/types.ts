@@ -164,6 +164,11 @@ interface RequestOptionsBase {
    *  reads it, `""` signed out, sent as `Account-Expect` in RFC 9651 String
    *  form. Outside printable ASCII it is an `"invalid"` failure and nothing is sent. */
   expect?: string;
+  /** Sent with `keepalive`, so the request still reaches the server after the page closes, such as
+   *  a last report as it unloads. The body may be at most 64 KiB (65,536 bytes), the browsers'
+   *  limit: a larger body, a `ReadableStream`, or a value other than `true` is an `"invalid"`
+   *  failure and nothing is sent. */
+  keepalive?: true;
 }
 
 /** Options for a request whose 2xx body is read as JSON, the default. */

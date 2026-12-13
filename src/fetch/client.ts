@@ -18,6 +18,7 @@ import {
   isStoppedRedirect,
   mediaType,
   readEnvelope,
+  KEEPALIVE_MAX_BYTES,
   releaseQuietly,
   sfString,
   WIRE_VERSION,
@@ -155,9 +156,6 @@ export interface ClientOpts {
   /** Sent with `keepalive`, so the request outlives the page; a body over 64 KiB is `invalid`. */
   readonly keepalive?: true;
 }
-
-/** The browsers' keepalive budget, the Fetch standard's 64 KiB: a larger body is `invalid` under `keepalive`. */
-const KEEPALIVE_MAX_BYTES = 65_536;
 
 /** The realm's one transport configuration. */
 export interface ClientConfig {
