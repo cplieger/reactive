@@ -115,5 +115,5 @@ The library writes no words a person reads: an error notice carries the failure 
 
 ## From @cplieger/reactive 3.0.0-dev.2
 
-1. **`transportAction` lists.** Before, a definition with `noEffect` or `preLookup` was read as an httpwire server's: an unlisted 4xx may have run, and only the retry button resent a failure. Now lists name the codes that ran nothing, and every other failure follows the plain rule. Edit: none unless a transport talks to an httpwire server; move such a command to `apiAction` with `wireVersion`.
-2. **`keepalive` on `createFetch`.** New; nothing changes unless you set it.
+1. **`transportAction` lists.** Before, a definition with `noEffect` or `preLookup` was read as an httpwire server's: an unlisted 4xx may have run, and only the retry button resent a failure. Now lists name the codes that ran nothing, and every other failure follows the plain rule. Edit: none unless a transport talks to an httpwire server. Move such a command to `apiAction` with `wireVersion`.
+2. **`keepalive` on `createFetch`.** New. Nothing changes unless you set it.

@@ -167,7 +167,8 @@ interface RequestOptionsBase {
   /** Sent with `keepalive`, so the request still reaches the server after the page closes, such as
    *  a last report as it unloads. The body may be at most 64 KiB (65,536 bytes), the browsers'
    *  limit: a larger body, a `ReadableStream`, or a value other than `true` is an `"invalid"`
-   *  failure and nothing is sent. */
+   *  failure and nothing is sent. The browser counts every keepalive body still in flight against
+   *  the limit, and fails a request past it as `"network"` with `sent: true`. */
   keepalive?: true;
 }
 

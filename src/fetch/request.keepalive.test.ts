@@ -174,6 +174,19 @@ describe("createFetch keepalive", () => {
     expect(new Headers(initOf(fetchFn).headers).get("Content-Type")).toBe("application/x-mine");
   });
 
+  it("reads a caller's headers at the call, before the body is measured", async () => {
+    const fetchFn = answered();
+    const fx = createFetch({ fetchFn });
+    const shared: Record<string, string> = {};
+    const sends = ["1", "2", "3"].map((n) => {
+      shared["X-N"] = n;
+      return fx.requestRaw("POST", "/x", { rawBody: n, headers: shared, keepalive: true });
+    });
+    await Promise.all(sends);
+    const seen = fetchFn.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-N"));
+    expect(seen).toEqual(["1", "2", "3"]);
+  });
+
   it.each<[string, RequestOptions]>([
     ["a body over the limit", { rawBody: new Uint8Array(LIMIT + 1), keepalive: true }],
     ["a ReadableStream", { rawBody: new ReadableStream(), keepalive: true }],

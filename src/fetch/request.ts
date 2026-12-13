@@ -233,6 +233,10 @@ async function keepaliveBody(body: BodyInit): Promise<{ bytes: ArrayBuffer; type
   if (Object.prototype.toString.call(body) === "[object ReadableStream]") {
     throw new TypeError("keepalive cannot send a ReadableStream");
   }
+  // A Blob knows its size, so one past the budget is refused without reading it.
+  if (body instanceof Blob && body.size > KEEPALIVE_MAX_BYTES) {
+    throw new TypeError(`keepalive body over ${String(KEEPALIVE_MAX_BYTES)} bytes`);
+  }
   const read = new Response(body);
   const bytes = await read.arrayBuffer();
   if (bytes.byteLength > KEEPALIVE_MAX_BYTES) {
@@ -575,6 +579,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         encoded = json;
         headers.set("Content-Type", JSON_CT);
       }
+      mergeHeaders(headers, optHeaders);
       const sent = rawBody ?? encoded;
       // Before the hook, so a refused body calls no hook and the hook sees the inferred type.
       if (keepalive === true && write && sent !== undefined) {
@@ -585,7 +590,6 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
           headers.set("Content-Type", type);
         }
       }
-      mergeHeaders(headers, optHeaders);
       if (cfg.credentials !== undefined) {
         init.credentials = cfg.credentials;
       }
