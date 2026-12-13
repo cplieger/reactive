@@ -184,7 +184,7 @@ describe("createFetch keepalive", () => {
     });
     await Promise.all(sends);
     // Firefox settles concurrent body reads in no fixed order, so the calls are matched by body:
-    // https://github.com/mozilla-firefox/firefox/blob/main/dom/base/BodyConsumer.cpp
+    // https://github.com/mozilla-firefox/firefox/blob/22f942bd6d6de1372788f8f68d6583f7146ec62b/dom/base/BodyConsumer.cpp#L549-L550
     const seen = await Promise.all(
       fetchFn.mock.calls.map(
         async ([, init]) =>
