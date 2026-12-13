@@ -117,3 +117,7 @@ The library writes no words a person reads: an error notice carries the failure 
 
 1. **`transportAction` lists.** Before, a definition with `noEffect` or `preLookup` was read as an httpwire server's: an unlisted 4xx may have run, and only the retry button resent a failure. Now lists name the codes that ran nothing, and every other failure follows the plain rule. Edit: none unless a transport talks to an httpwire server. Move such a command to `apiAction` with `wireVersion`.
 2. **`keepalive` on `createFetch`.** New. Nothing changes unless you set it.
+
+## From @cplieger/reactive 3.0.0-dev.3
+
+1. **`@cplieger/httpwire` is a peer dependency**, `^1.0.0-dev.20`, so an app holds one copy of it. Before, reactive pinned its own copy, and an app that pinned another version installed two. An app that does not list httpwire gets it installed as a peer by npm 7 and later; an app that pins one below 1.0.0-dev.20 gets a peer conflict, which npm 7 and later reports as `ERESOLVE` and refuses to install. Edit for such an app: move its pin to 1.0.0-dev.20 or later.
