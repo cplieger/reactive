@@ -407,16 +407,17 @@ describe("the write throttle", () => {
     expect(router.current.value.focus).toBe("/agents/ann");
   });
 
-  it("keeps a held Tab key under WebKit's 100 state writes in 10 s", async () => {
+  it("keeps a held Tab key under WebKit's 100 state writes in 10 s", () => {
     start("/messages");
     const links = Array.from({ length: 150 }, (_, i) => link(`/agents/a${String(i)}`));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const writes = vi.spyOn(history, "replaceState");
 
     for (const a of links) {
       a.focus();
-      await new Promise((resolve) => setTimeout(resolve, 2));
+      vi.advanceTimersByTime(2);
     }
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    vi.advanceTimersByTime(300);
 
     expect(writes.mock.calls.length).toBeLessThan(10);
     expect(state()?.focus).toBe("/agents/a149");
