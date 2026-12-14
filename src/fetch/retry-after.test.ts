@@ -57,6 +57,7 @@ describe("parseRetryAfter", () => {
     "Sun, 13-Dec-26 12:01:00 GMT",
     "Sun Dec 13 12:01:00 2026 GMT",
     "Sun Dec 13 25:01:00 2026",
+    "Sat, 01 Jan 10000 00:00:00 GMT",
   ])("is undefined for %j, which is neither form", (value) => {
     expect(parseRetryAfter(value, { now: NOW })).toBeUndefined();
   });
@@ -83,7 +84,7 @@ describe("parseRetryAfter", () => {
     expect(parseRetryAfter("Sunday, 13-Dec-26 12:01:00 GMT")).toBe(60_000);
   });
 
-  // RFC 9110 section 5.6.7: a two-digit year over 50 years on is the latest past year with those digits.
+  // RFC 9110 section 5.6.7's 50-year rule, applied by year number: over 50 past now's year reads a century back.
   it.each([
     ["76 as 2076", "Wednesday, 01-Jan-76 00:00:00 GMT", NOW, Date.UTC(2076, 0, 1) - NOW],
     ["77 as 1977", "Saturday, 01-Jan-77 00:00:00 GMT", NOW, 0],
