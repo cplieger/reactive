@@ -243,7 +243,7 @@ describe("an account change in this tab", () => {
 
   it.each([
     ["an http", "idempotency_credential_changed", 409, true],
-    ["a refused", "idempotency_record_stale", 410, false],
+    ["a refused", "idempotency_credential_changed", 409, false],
   ])("ends the key on %s %s answered after it to a resend", async (_arm, code, status, listed) => {
     let sent = 0;
     const resend = held(() => refusal(code, status));

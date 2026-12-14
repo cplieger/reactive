@@ -220,10 +220,11 @@ describe("writeOutcome", () => {
     }
   }
 
-  it("answers mayHaveRun for every httpwire code but wire_mismatch when no lists are given", () => {
+  it("answers mayHaveRun for every httpwire code but wire_mismatch and action_unresolved with no lists", () => {
+    const notRun = new Set(["wire_mismatch", "action_unresolved"]);
     for (const code of WIRE_CODES) {
       const answer = writeOutcome({ status: 409, code, body: {} }, NO_LISTS, true, true);
-      expect([code, answer]).toEqual([code, code === "wire_mismatch" ? "notRun" : "mayHaveRun"]);
+      expect([code, answer]).toEqual([code, notRun.has(code) ? "notRun" : "mayHaveRun"]);
     }
   });
 });

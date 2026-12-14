@@ -580,7 +580,7 @@ describe("transportAction, a command that may have been delivered", () => {
 
   it.each([
     [0, "invalid"],
-    [409, "idempotency_record_expired"],
+    [409, "idempotency_credential_changed"],
   ])("fails a %s %s as final, sent once, with no Retry", async (status, code) => {
     mockSend.mockResolvedValue({ ok: false, status, code });
     const action = keyed({ replay: { windowMs: WINDOW } }, (a) => ({ type: "save", doc: a.doc }));
@@ -1030,7 +1030,7 @@ describe("transportAction decodeError", () => {
     ["a failure with no status", { ok: false, status: undefined }, {}],
     [
       "a code that ends the key",
-      { ok: false, status: 409, code: "idempotency_record_expired" },
+      { ok: false, status: 409, code: "idempotency_credential_changed" },
       { idempotencyKey: true },
     ],
     ["an action_unresolved", { ok: false, status: 409, code: "action_unresolved" }, {}],
