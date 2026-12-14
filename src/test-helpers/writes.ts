@@ -13,8 +13,8 @@ const WATCHED = [
   "aria-selected",
 ];
 
-/** Each tab order, role, `hidden`, `inert` or `aria-*` attribute record a
- *  `MutationObserver` on `root` queues while `run` runs, as
+/** Each record of an attribute `WATCHED` names that a `MutationObserver`
+ *  on `root` queues while `run` runs, as
  *  `<tag> <name>: <old value>`, in order. */
 export async function attributeWrites(root: Node, run: () => unknown): Promise<string[]> {
   const records: MutationRecord[] = [];
