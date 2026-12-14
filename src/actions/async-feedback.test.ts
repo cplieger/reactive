@@ -1,10 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { withAsyncFeedback } from "./async-feedback.js";
+import { FEEDBACK } from "./test-helpers/feedback.js";
 import { blurredOff } from "./test-helpers/focus.js";
-
-const ANNOUNCE = { success: "Saved", error: "Not saved" } as const;
-const FEEDBACK = { announce: ANNOUNCE } as const;
 
 function makeButton(html = "Click me"): HTMLButtonElement {
   const btn = document.createElement("button");
@@ -14,52 +12,14 @@ function makeButton(html = "Click me"): HTMLButtonElement {
   return btn;
 }
 
-// Runs first on purpose: a later makeButton() call replaces <body> and
-// detaches the lazily-created live region, so this must run before any eviction.
-describe("withAsyncFeedback — live region announce", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("announces the app's success words via an sr-only live region", async () => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    document.body.appendChild(btn); // append, do not evict
-
-    await withAsyncFeedback(btn, () => Promise.resolve(), FEEDBACK);
-    vi.advanceTimersByTime(50);
-
-    const region = document.querySelector(".sr-only");
-    expect(region).not.toBeNull();
-    expect(region?.getAttribute("aria-live")).toBe("polite");
-    expect(region?.getAttribute("aria-atomic")).toBe("true");
-    expect(region?.textContent).toBe("Saved");
-    // Hidden by its own inline styles, so a page with no .sr-only rule shows nothing.
-    const style = (region as HTMLElement).style;
-    expect([style.position, style.width, style.height, style.overflow, style.clipPath]).toEqual([
-      "absolute",
-      "1px",
-      "1px",
-      "hidden",
-      "inset(50%)",
-    ]);
-    vi.advanceTimersByTime(1200);
-  });
-});
-
-describe("withAsyncFeedback — announce is required", () => {
+describe("withAsyncFeedback — the renderers are required", () => {
+  const noop = (): Node => document.createTextNode("");
   it.each([
     ["missing options", undefined],
-    ["no announce", {}],
-    ["announce true", { announce: true }],
-    ["announce null", { announce: null }],
-    ["a string", { announce: "Saved" }],
-    ["no error words", { announce: { success: "Saved" } }],
-    ["non-string words", { announce: { success: "Saved", error: 1 } }],
+    ["no renderers", {}],
+    ["only renderPending", { renderPending: noop }],
+    ["a renderSuccess that is not a function", { ...FEEDBACK, renderSuccess: "done" }],
+    ["a null renderError", { ...FEEDBACK, renderError: null }],
   ])("rejects %s with a TypeError before the button changes", async (_name, opts) => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -69,7 +29,9 @@ describe("withAsyncFeedback — announce is required", () => {
     await expect(
       withAsyncFeedback(btn, fn, opts as unknown as Parameters<typeof withAsyncFeedback>[2]),
     ).rejects.toThrow(
-      new TypeError("withAsyncFeedback: announce must be { success, error } strings or false"),
+      new TypeError(
+        "withAsyncFeedback: renderPending, renderSuccess and renderError must be functions",
+      ),
     );
     expect(fn).not.toHaveBeenCalled();
     expect([btn.disabled, btn.textContent, btn.dataset["asyncStatus"]]).toEqual([
@@ -81,32 +43,90 @@ describe("withAsyncFeedback — announce is required", () => {
     btn.remove();
   });
 
-  it("announces nothing with announce: false", async () => {
-    vi.useFakeTimers();
+  it("rejects a missing renderer at compile time", () => {
     const btn = document.createElement("button");
-    document.body.appendChild(btn);
-    const before = document.querySelector('[aria-live="polite"]')?.textContent;
-    await withAsyncFeedback(btn, () => Promise.reject(new Error("x")), { announce: false });
-    vi.advanceTimersByTime(50);
-    expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe(before);
-    vi.advanceTimersByTime(1200);
-    vi.useRealTimers();
-    btn.remove();
-  });
-
-  it("rejects an omitted announce at compile time", () => {
-    const btn = document.createElement("button");
-    const call = (): Promise<void> =>
-      // @ts-expect-error announce is required
-      withAsyncFeedback(btn, () => Promise.resolve(), { resetMs: 0 });
+    const noPending = (): Promise<void> =>
+      // @ts-expect-error renderPending is required
+      withAsyncFeedback(btn, () => Promise.resolve(), { renderSuccess: noop, renderError: noop });
+    const noSuccess = (): Promise<void> =>
+      // @ts-expect-error renderSuccess is required
+      withAsyncFeedback(btn, () => Promise.resolve(), { renderPending: noop, renderError: noop });
+    const noError = (): Promise<void> =>
+      // @ts-expect-error renderError is required
+      withAsyncFeedback(btn, () => Promise.resolve(), { renderPending: noop, renderSuccess: noop });
     const bare = (): Promise<void> =>
       // @ts-expect-error the options are required
       withAsyncFeedback(btn, () => Promise.resolve());
-    expect([typeof call, typeof bare]).toEqual(["function", "function"]);
+    expect([typeof noPending, typeof noSuccess, typeof noError, typeof bare]).toEqual([
+      "function",
+      "function",
+      "function",
+      "function",
+    ]);
   });
 });
 
-describe("withAsyncFeedback — default glyphs", () => {
+describe("withAsyncFeedback — draws nothing of its own", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["success", (): Promise<void> => Promise.resolve()],
+    ["error", (): Promise<void> => Promise.reject(new Error("x"))],
+  ])("on %s, adds to the page only the renders' nodes and the button's own", async (_name, fn) => {
+    const btn = makeButton("Save");
+    const own: Node[] = [...btn.childNodes];
+    const drawn: Node[] = [];
+    const draw = (cls: string) => (): Node => {
+      const node = document.createElement("i");
+      node.className = cls;
+      drawn.push(node);
+      return node;
+    };
+    // A leftover `announce` draws nothing either.
+    const opts = {
+      announce: { success: "Saved", error: "Not saved" },
+      renderPending: draw("p"),
+      renderSuccess: draw("s"),
+      renderError: draw("e"),
+    };
+    const added: Node[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const r of records) added.push(...r.addedNodes);
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+
+    await withAsyncFeedback(btn, fn, opts);
+    vi.advanceTimersByTime(1200);
+    for (const r of observer.takeRecords()) added.push(...r.addedNodes);
+    observer.disconnect();
+
+    expect(added.filter((n) => !drawn.includes(n) && !own.includes(n))).toEqual([]);
+    expect(drawn).toHaveLength(2);
+    expect(document.querySelector("[aria-live], svg, .btn-async-spinner, .sr-only")).toBeNull();
+  });
+
+  it("rejects a call that relied on the defaults, and draws nothing", async () => {
+    const btn = makeButton("Save");
+    const fn = vi.fn(() => Promise.resolve());
+    await expect(
+      withAsyncFeedback(btn, fn, {
+        announce: { success: "Saved", error: "Not saved" },
+      } as unknown as Parameters<typeof withAsyncFeedback>[2]),
+    ).rejects.toThrow(TypeError);
+    vi.advanceTimersByTime(1200);
+    expect(fn).not.toHaveBeenCalled();
+    expect([btn.textContent, btn.childElementCount]).toEqual(["Save", 0]);
+    expect(document.querySelector("[aria-live], svg, .btn-async-spinner, .sr-only")).toBeNull();
+  });
+});
+
+describe("withAsyncFeedback — the cycle", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -126,19 +146,58 @@ describe("withAsyncFeedback — default glyphs", () => {
     expect(btn.dataset["asyncStatus"]).toBe("pending");
     expect(btn.disabled).toBe(true);
     expect(btn.getAttribute("aria-busy")).toBe("true");
-    expect(btn.querySelector(".btn-async-spinner")).not.toBeNull();
+    expect(btn.innerHTML).toBe('<i class="pending"></i>');
 
     resolveFn!();
     await promise;
   });
+
+  it.each([
+    ["success", "replace", "done"],
+    ["error", "replace", "failed"],
+    ["success", "keepLabel", "done"],
+    ["error", "keepLabel", "failed"],
+    ["success", "target", "done"],
+    ["error", "target", "failed"],
+  ] as const)(
+    "on %s (%s), pins aria-busy and data-async-status through each state",
+    async (outcome, mode, shown) => {
+      const btn = makeButton('<span class="icon">i</span>Save');
+      const opts = {
+        ...FEEDBACK,
+        ...(mode === "keepLabel" ? { keepLabel: true } : {}),
+        ...(mode === "target" ? { target: btn.querySelector<HTMLElement>(".icon")! } : {}),
+      };
+      const state = (): unknown[] => [
+        btn.getAttribute("aria-busy"),
+        btn.getAttribute("data-async-status"),
+        btn.disabled,
+        btn.querySelector(".pending, .done, .failed")?.className ?? null,
+      ];
+      let settle!: () => void;
+      const work = new Promise<void>((res, rej) => {
+        settle = outcome === "success" ? res : () => rej(new Error("x"));
+      });
+
+      const cycle = withAsyncFeedback(btn, () => work, opts);
+      expect(state()).toEqual(["true", "pending", true, "pending"]);
+      settle();
+      await cycle;
+      expect(state()).toEqual([null, outcome, true, shown]);
+      vi.advanceTimersByTime(1199);
+      expect(state()).toEqual([null, outcome, true, shown]);
+      vi.advanceTimersByTime(1);
+      expect(state()).toEqual([null, null, false, null]);
+      expect(btn.innerHTML).toBe('<span class="icon">i</span>Save');
+    },
+  );
 
   it("transitions to success when fn resolves; reverts after resetMs", async () => {
     const btn = makeButton("<span>Original</span>");
     await withAsyncFeedback(btn, () => Promise.resolve(), FEEDBACK);
 
     expect(btn.dataset["asyncStatus"]).toBe("success");
-    expect(btn.querySelector(".btn-async-glyph")).not.toBeNull();
-    expect(btn.innerHTML).toContain("polyline");
+    expect(btn.innerHTML).toBe('<i class="done"></i>');
 
     vi.advanceTimersByTime(1200);
     expect(btn.dataset["asyncStatus"]).toBeUndefined();
@@ -152,7 +211,7 @@ describe("withAsyncFeedback — default glyphs", () => {
     await withAsyncFeedback(btn, () => Promise.reject(new Error("fail")), FEEDBACK);
 
     expect(btn.dataset["asyncStatus"]).toBe("error");
-    expect(btn.innerHTML).toContain("M18 6L6 18");
+    expect(btn.innerHTML).toBe('<i class="failed"></i>');
 
     vi.advanceTimersByTime(1200);
     expect(btn.dataset["asyncStatus"]).toBeUndefined();
@@ -193,7 +252,7 @@ describe("withAsyncFeedback — default glyphs", () => {
 
   it("respects a custom resetMs", async () => {
     const btn = makeButton();
-    await withAsyncFeedback(btn, () => Promise.resolve(), { announce: ANNOUNCE, resetMs: 50 });
+    await withAsyncFeedback(btn, () => Promise.resolve(), { ...FEEDBACK, resetMs: 50 });
     expect(btn.dataset["asyncStatus"]).toBe("success");
     vi.advanceTimersByTime(49);
     expect(btn.dataset["asyncStatus"]).toBe("success");
@@ -201,92 +260,28 @@ describe("withAsyncFeedback — default glyphs", () => {
     expect(btn.dataset["asyncStatus"]).toBeUndefined();
   });
 
-  it("with keepLabel renders the spinner alongside the original content", async () => {
+  it("with keepLabel renders the pending node before the original content", async () => {
     const btn = makeButton("Clone");
     let resolveFn: (() => void) | undefined;
     const work = new Promise<void>((res) => {
       resolveFn = res;
     });
-    const promise = withAsyncFeedback(btn, () => work, { announce: ANNOUNCE, keepLabel: true });
+    const promise = withAsyncFeedback(btn, () => work, { ...FEEDBACK, keepLabel: true });
 
-    expect(btn.querySelector(".btn-async-spinner")).not.toBeNull();
-    expect(btn.textContent).toContain("Clone");
+    expect(btn.innerHTML).toBe('<i class="pending"></i> Clone');
 
     resolveFn!();
     await promise;
   });
 
-  it("when the button is removed from the DOM mid-flight, no error and no glyph", async () => {
+  it("when the button is removed from the DOM mid-flight, no error and no outcome", async () => {
     const btn = makeButton();
     const work = Promise.resolve();
     btn.remove();
     await expect(withAsyncFeedback(btn, () => work, FEEDBACK)).resolves.toBeUndefined();
     expect(btn.dataset["asyncStatus"]).toBeUndefined();
     expect(btn.getAttribute("aria-busy")).toBeNull();
-    expect(btn.querySelector(".btn-async-glyph")).toBeNull();
-  });
-});
-
-describe("withAsyncFeedback — injectable glyphs", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("uses a custom renderSuccess when provided (default glyph not used)", async () => {
-    const btn = makeButton();
-    await withAsyncFeedback(btn, () => Promise.resolve(), {
-      announce: ANNOUNCE,
-      renderSuccess: () => {
-        const s = document.createElement("span");
-        s.className = "icon icon-check";
-        return s;
-      },
-    });
-    expect(btn.dataset["asyncStatus"]).toBe("success");
-    expect(btn.querySelector(".icon-check")).not.toBeNull();
-    expect(btn.querySelector(".btn-async-glyph")).toBeNull();
-    vi.advanceTimersByTime(1200);
-  });
-
-  it("uses a custom renderError on rejection (default glyph not used)", async () => {
-    const btn = makeButton();
-    await withAsyncFeedback(btn, () => Promise.reject(new Error("x")), {
-      announce: ANNOUNCE,
-      renderError: () => {
-        const s = document.createElement("span");
-        s.className = "icon icon-close";
-        return s;
-      },
-    });
-    expect(btn.dataset["asyncStatus"]).toBe("error");
-    expect(btn.querySelector(".icon-close")).not.toBeNull();
-    expect(btn.querySelector(".btn-async-glyph")).toBeNull();
-    vi.advanceTimersByTime(1200);
-  });
-
-  it("uses a custom renderPending node for the pending state", async () => {
-    const btn = makeButton();
-    let resolveFn: (() => void) | undefined;
-    const work = new Promise<void>((res) => {
-      resolveFn = res;
-    });
-    const promise = withAsyncFeedback(btn, () => work, {
-      announce: ANNOUNCE,
-      renderPending: () => {
-        const s = document.createElement("span");
-        s.className = "custom-spinner";
-        return s;
-      },
-    });
-    expect(btn.querySelector(".custom-spinner")).not.toBeNull();
-    expect(btn.querySelector(".btn-async-spinner")).toBeNull();
-    resolveFn!();
-    await promise;
-    vi.advanceTimersByTime(1200);
+    expect(btn.querySelector(".done")).toBeNull();
   });
 });
 
@@ -328,7 +323,7 @@ describe("withAsyncFeedback — target slot + persist", () => {
       resolveFn = res;
     });
     const promise = withAsyncFeedback(btn, () => work, {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target: icon,
       renderPending: () => mk("pending-slot"),
       renderSuccess: () => mk("success-slot"),
@@ -361,10 +356,10 @@ describe("withAsyncFeedback — target slot + persist", () => {
     expect(btn.disabled).toBe(false);
   });
 
-  it("target + resetMs:0 persists the outcome glyph and re-enables the button", async () => {
+  it("target + resetMs:0 persists the outcome node and re-enables the button", async () => {
     const { btn, icon, label } = makeIconButton();
     await withAsyncFeedback(btn, () => Promise.resolve(), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target: icon,
       resetMs: 0,
       renderSuccess: () => mk("success-slot"),
@@ -384,7 +379,7 @@ describe("withAsyncFeedback — target slot + persist", () => {
   it("target mode error path swaps in the error node", async () => {
     const { btn, icon } = makeIconButton();
     await withAsyncFeedback(btn, () => Promise.reject(new Error("nope")), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target: icon,
       renderError: () => mk("error-slot"),
       renderSuccess: () => mk("success-slot"),
@@ -400,16 +395,16 @@ describe("withAsyncFeedback — target slot + persist", () => {
     expect(btn.dataset["asyncStatus"]).toBeUndefined();
   });
 
-  it("resetMs:0 on the whole-button path persists the glyph (no revert)", async () => {
+  it("resetMs:0 on the whole-button path persists the outcome (no revert)", async () => {
     const btn = makeButton("<span>Original</span>");
-    await withAsyncFeedback(btn, () => Promise.resolve(), { announce: ANNOUNCE, resetMs: 0 });
+    await withAsyncFeedback(btn, () => Promise.resolve(), { ...FEEDBACK, resetMs: 0 });
 
     expect(btn.dataset["asyncStatus"]).toBe("success");
-    expect(btn.querySelector(".btn-async-glyph")).not.toBeNull();
+    expect(btn.querySelector(".done")).not.toBeNull();
     expect(btn.disabled).toBe(false);
 
     vi.advanceTimersByTime(5000);
-    expect(btn.querySelector(".btn-async-glyph")).not.toBeNull();
+    expect(btn.querySelector(".done")).not.toBeNull();
     expect(btn.innerHTML).not.toContain("Original");
     expect(btn.dataset["asyncStatus"]).toBe("success");
   });
@@ -419,12 +414,12 @@ describe("withAsyncFeedback — target slot + persist", () => {
     const fn = vi.fn(() => new Promise<void>((res) => setTimeout(res, 100)));
 
     const first = withAsyncFeedback(btn, fn, {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target: icon,
       renderPending: () => mk("pending-slot"),
     });
     const second = withAsyncFeedback(btn, fn, {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target: icon,
       renderPending: () => mk("pending-slot"),
     });
@@ -437,10 +432,10 @@ describe("withAsyncFeedback — target slot + persist", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
-  it("regression: whole-button default path still replaceChildren + reverts", async () => {
+  it("regression: whole-button path still replaceChildren + reverts", async () => {
     const btn = makeButton("<span>Original</span>");
     await withAsyncFeedback(btn, () => Promise.resolve(), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       renderSuccess: () => mk("success-slot"),
     });
 
@@ -466,7 +461,7 @@ describe("withAsyncFeedback — target slot + persist", () => {
       async () => {
         runs += 1;
       },
-      { announce: ANNOUNCE, resetMs: 0 },
+      { ...FEEDBACK, resetMs: 0 },
     );
     expect(runs).toBe(1);
     expect(btn.disabled).toBe(false);
@@ -476,7 +471,7 @@ describe("withAsyncFeedback — target slot + persist", () => {
       async () => {
         runs += 1;
       },
-      { announce: ANNOUNCE, resetMs: 0 },
+      { ...FEEDBACK, resetMs: 0 },
     );
     expect(runs).toBe(2);
     btn.remove();
@@ -527,7 +522,7 @@ describe("withAsyncFeedback — focus restore", () => {
       resolveFn = res;
     });
     const blurred = blurredOff(btn);
-    const promise = withAsyncFeedback(btn, () => work, { announce: ANNOUNCE, resetMs: 0 });
+    const promise = withAsyncFeedback(btn, () => work, { ...FEEDBACK, resetMs: 0 });
 
     await blurred;
     expect(document.activeElement).not.toBe(btn);
@@ -619,7 +614,7 @@ describe("withAsyncFeedback — Trusted Types and throwing renderers", () => {
     }
   }
 
-  it("builds its default glyphs without innerHTML", async () => {
+  it("runs the cycle without innerHTML", async () => {
     const ok = makeButton("Original");
     const failed = document.createElement("button");
     failed.type = "button";
@@ -630,15 +625,13 @@ describe("withAsyncFeedback — Trusted Types and throwing renderers", () => {
       await withAsyncFeedback(failed, () => Promise.reject(new Error("fail")), FEEDBACK);
     });
 
-    expect(ok.querySelector("svg.btn-async-glyph polyline")?.getAttribute("points")).toBe(
-      "20 6 9 17 4 12",
-    );
-    expect(failed.querySelector("svg.btn-async-glyph path")?.getAttribute("d")).toBe(
-      "M18 6L6 18M6 6l12 12",
-    );
-    expect(ok.querySelector("svg")?.namespaceURI).toBe("http://www.w3.org/2000/svg");
-    vi.advanceTimersByTime(1200);
+    expect([ok.querySelector(".done"), failed.querySelector(".failed")]).not.toContain(null);
+    await withoutInnerHTML(() => {
+      vi.advanceTimersByTime(1200);
+      return Promise.resolve();
+    });
     expect([ok.disabled, failed.disabled]).toEqual([false, false]);
+    expect([ok.textContent, failed.textContent]).toEqual(["Original", "Original"]);
   });
 
   it.each(["renderSuccess", "renderError"] as const)(
@@ -651,7 +644,7 @@ describe("withAsyncFeedback — Trusted Types and throwing renderers", () => {
 
       await expect(
         withAsyncFeedback(btn, fn, {
-          announce: ANNOUNCE,
+          ...FEEDBACK,
           [which]: () => {
             throw new Error("broken renderer");
           },
@@ -679,7 +672,7 @@ describe("withAsyncFeedback — Trusted Types and throwing renderers", () => {
     const fn = vi.fn(() => Promise.resolve());
 
     await withAsyncFeedback(btn, fn, {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       renderPending: () => {
         throw new Error("broken renderer");
       },
@@ -693,7 +686,7 @@ describe("withAsyncFeedback — Trusted Types and throwing renderers", () => {
   });
 });
 
-describe("withAsyncFeedback — a cycle that starts while a glyph is up", () => {
+describe("withAsyncFeedback — a cycle that starts while an outcome is up", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -702,7 +695,7 @@ describe("withAsyncFeedback — a cycle that starts while a glyph is up", () => 
     vi.useRealTimers();
   });
 
-  it("takes the glyph down first, so the button comes back enabled with its content", async () => {
+  it("takes the outcome down first, so the button comes back enabled with its content", async () => {
     const btn = makeButton("<span>Original</span>");
     await withAsyncFeedback(btn, () => Promise.resolve(), FEEDBACK);
     expect(btn.dataset["asyncStatus"]).toBe("success");
@@ -717,30 +710,30 @@ describe("withAsyncFeedback — a cycle that starts while a glyph is up", () => 
     expect(btn.dataset["asyncStatus"]).toBeUndefined();
   });
 
-  it("with target and a persisted glyph, a second call that fails shows the cross", async () => {
+  it("with target and a persisted outcome, a second call that fails shows the error node", async () => {
     const btn = makeButton('<span class="icon">i</span> Label');
     const target = btn.querySelector<HTMLElement>(".icon")!;
 
     await withAsyncFeedback(btn, () => Promise.resolve(), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target,
       resetMs: 0,
     });
-    expect(btn.querySelector("polyline")).not.toBeNull();
+    expect(btn.querySelector(".done")).not.toBeNull();
 
     let fail!: (e: Error) => void;
     const gate = new Promise<void>((_, reject) => {
       fail = reject;
     });
-    const second = withAsyncFeedback(btn, () => gate, { announce: ANNOUNCE, target, resetMs: 0 });
-    expect(btn.querySelector(".btn-async-spinner")).not.toBeNull();
-    expect(btn.querySelector("polyline")).toBeNull();
+    const second = withAsyncFeedback(btn, () => gate, { ...FEEDBACK, target, resetMs: 0 });
+    expect(btn.querySelector(".pending")).not.toBeNull();
+    expect(btn.querySelector(".done")).toBeNull();
     fail(new Error("x"));
     await second;
 
     expect(btn.dataset["asyncStatus"]).toBe("error");
-    expect(btn.querySelector("path")?.getAttribute("d")).toBe("M18 6L6 18M6 6l12 12");
-    expect(btn.querySelector("polyline")).toBeNull();
+    expect(btn.querySelector(".failed")).not.toBeNull();
+    expect(btn.querySelector(".done")).toBeNull();
   });
 });
 
@@ -765,7 +758,7 @@ describe("withAsyncFeedback — target renderers and throwing branches", () => {
 
     await expect(
       withAsyncFeedback(btn, () => Promise.resolve(), {
-        announce: ANNOUNCE,
+        ...FEEDBACK,
         target,
         renderSuccess: fragment,
       }),
@@ -787,7 +780,7 @@ describe("withAsyncFeedback — target renderers and throwing branches", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await withAsyncFeedback(btn, () => Promise.reject(new Error("x")), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target,
       renderError: () => {
         throw new Error("broken renderer");
@@ -809,7 +802,7 @@ describe("withAsyncFeedback — target renderers and throwing branches", () => {
     const blurred = blurredOff(btn);
 
     const cycle = withAsyncFeedback(btn, () => work, {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       renderSuccess: () => {
         throw new Error("broken renderer");
       },
@@ -828,7 +821,7 @@ describe("withAsyncFeedback — target renderers and throwing branches", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await withAsyncFeedback(btn, () => Promise.resolve(), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       resetMs: 0,
       renderSuccess: () => {
         throw new Error("broken renderer");
@@ -849,39 +842,13 @@ describe("withAsyncFeedback — target renderers and throwing branches", () => {
     };
 
     await withAsyncFeedback(btn, () => Promise.resolve(), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       renderPending: broken,
       renderSuccess: broken,
     });
 
     expect(btn.firstElementChild).toBe(label);
     expect(btn.disabled).toBe(false);
-  });
-});
-
-describe("withAsyncFeedback — a live region that left the document", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("is rebuilt, so the next announcement is heard", async () => {
-    const first = makeButton();
-    await withAsyncFeedback(first, () => Promise.resolve(), FEEDBACK);
-    vi.advanceTimersByTime(1200);
-
-    const second = makeButton(); // replaces <body>'s children, live region included
-    await withAsyncFeedback(second, () => Promise.reject(new Error("x")), FEEDBACK);
-    vi.advanceTimersByTime(50);
-
-    const regions = document.querySelectorAll('[aria-live="polite"]');
-    expect(regions.length).toBe(1);
-    expect(regions[0]?.isConnected).toBe(true);
-    expect(regions[0]?.textContent).toBe("Not saved");
-    vi.advanceTimersByTime(1200);
   });
 });
 
@@ -912,9 +879,9 @@ describe("withAsyncFeedback — the button's own nodes and the app's content", (
     expect(btn.textContent).toBe("Saved");
   });
 
-  it("with resetMs 0, content the app wrote over the glyph is the next call's original", async () => {
+  it("with resetMs 0, content the app wrote over the outcome is the next call's original", async () => {
     const btn = makeButton("Before");
-    await withAsyncFeedback(btn, () => Promise.resolve(), { announce: ANNOUNCE, resetMs: 0 });
+    await withAsyncFeedback(btn, () => Promise.resolve(), { ...FEEDBACK, resetMs: 0 });
 
     const after = document.createElement("span");
     after.textContent = "After";
@@ -960,7 +927,7 @@ describe("withAsyncFeedback — the button's own nodes and the app's content", (
         return Promise.resolve();
       },
       {
-        announce: ANNOUNCE,
+        ...FEEDBACK,
         renderPending: () => {
           throw new Error("broken renderer");
         },
@@ -981,7 +948,7 @@ describe("withAsyncFeedback — the button's own nodes and the app's content", (
     });
 
     const cycle = withAsyncFeedback(btn, () => work, {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       target,
       renderPending: () => document.createDocumentFragment(),
     });
@@ -989,7 +956,7 @@ describe("withAsyncFeedback — the button's own nodes and the app's content", (
     release();
     await cycle;
 
-    expect(btn.querySelector("polyline")).not.toBeNull();
+    expect(btn.querySelector(".done")).not.toBeNull();
     vi.advanceTimersByTime(1200);
     expect(btn.firstElementChild).toBe(target);
   });
@@ -1005,7 +972,7 @@ describe("withAsyncFeedback — the button's own nodes and the app's content", (
     const first = withAsyncFeedback(btn, () => work, FEEDBACK);
     await blurred;
     release();
-    await first; // the glyph is up and the button is still disabled
+    await first; // the outcome is up and the button is still disabled
 
     const second = withAsyncFeedback(btn, () => Promise.resolve(), FEEDBACK);
     await second;
@@ -1036,7 +1003,7 @@ describe("withAsyncFeedback — fragment renderers and a moved child", () => {
     const label = btn.firstElementChild;
 
     await withAsyncFeedback(btn, () => Promise.resolve(), {
-      announce: ANNOUNCE,
+      ...FEEDBACK,
       renderSuccess: fragmentOf("i"),
     });
     expect(btn.querySelector("i")).not.toBeNull();
@@ -1053,7 +1020,7 @@ describe("withAsyncFeedback — fragment renderers and a moved child", () => {
       vi.spyOn(console, "error").mockImplementation(() => undefined);
 
       await withAsyncFeedback(btn, () => Promise.resolve(), {
-        announce: ANNOUNCE,
+        ...FEEDBACK,
         keepLabel,
         renderPending: fragmentOf("b"),
         renderSuccess: () => {
@@ -1086,7 +1053,7 @@ describe("withAsyncFeedback — fragment renderers and a moved child", () => {
       const host = btn.firstElementChild as HTMLElement;
       const shadow = host.attachShadow({ mode: "open" });
 
-      await withAsyncFeedback(btn, () => Promise.resolve(), { announce: ANNOUNCE, resetMs });
+      await withAsyncFeedback(btn, () => Promise.resolve(), { ...FEEDBACK, resetMs });
       shadow.append(btn);
       document.body.append(host);
       expect(() => vi.advanceTimersByTime(1200)).not.toThrow();
@@ -1103,7 +1070,7 @@ describe("withAsyncFeedback — fragment renderers and a moved child", () => {
     const btn = makeButton("<span>Save</span>");
     const label = btn.firstElementChild as HTMLElement;
 
-    await withAsyncFeedback(btn, () => Promise.resolve(), { announce: ANNOUNCE, resetMs: 0 });
+    await withAsyncFeedback(btn, () => Promise.resolve(), { ...FEEDBACK, resetMs: 0 });
     label.append(btn);
     document.body.append(label);
 

@@ -1,12 +1,7 @@
-// Separate file from async-feedback.test.ts: the live-region singleton is
-// module state, so pinning "created once" needs a module instance no other
-// test has already announced through.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { withAsyncFeedback } from "./async-feedback.js";
-
-const ANNOUNCE = { success: "Saved", error: "Not saved" } as const;
-const FEEDBACK = { announce: ANNOUNCE } as const;
+import { FEEDBACK } from "./test-helpers/feedback.js";
 
 function appendButton(label = "Save"): HTMLButtonElement {
   const btn = document.createElement("button");
@@ -22,19 +17,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-});
-
-describe("withAsyncFeedback — live region reuse", () => {
-  it("announces two cycles through a single live region", async () => {
-    const btn = appendButton();
-
-    await withAsyncFeedback(btn, () => Promise.resolve(), { announce: ANNOUNCE, resetMs: 0 });
-    vi.advanceTimersByTime(50);
-    await withAsyncFeedback(btn, () => Promise.resolve(), { announce: ANNOUNCE, resetMs: 0 });
-    vi.advanceTimersByTime(50);
-
-    expect(document.querySelectorAll('[aria-live="polite"]')).toHaveLength(1);
-  });
 });
 
 describe("withAsyncFeedback — stale reset from a previous cycle", () => {
@@ -74,7 +56,7 @@ describe("withAsyncFeedback — aria-busy restore", () => {
   });
 });
 
-describe("withAsyncFeedback — default (replace) pending content", () => {
+describe("withAsyncFeedback — replace pending content", () => {
   it("hides the button's label while pending", async () => {
     const btn = appendButton("Save");
     let release!: () => void;
@@ -84,8 +66,7 @@ describe("withAsyncFeedback — default (replace) pending content", () => {
 
     const cycle = withAsyncFeedback(btn, () => gate, FEEDBACK);
 
-    expect(btn.textContent).toBe("");
-    expect(btn.querySelector(".btn-async-spinner")).not.toBeNull();
+    expect(btn.innerHTML).toBe('<i class="pending"></i>');
 
     release();
     await cycle;
@@ -140,6 +121,6 @@ describe("withAsyncFeedback — button removed from the DOM", () => {
 
     expect(btn.disabled).toBe(false);
     expect(btn.textContent).toBe("Save");
-    expect(btn.querySelector(".btn-async-spinner")).toBeNull();
+    expect(btn.querySelector(".pending")).toBeNull();
   });
 });
