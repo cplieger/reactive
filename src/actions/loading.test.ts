@@ -8,6 +8,7 @@ vi.mock("./notifier.js", () => ({
 }));
 import { defineAction } from "./define.js";
 import { bindLoadingState } from "./loading.js";
+import { attributeWrites } from "../test-helpers/writes.js";
 
 beforeEach(() => {
   resetActionFramework();
@@ -159,6 +160,42 @@ describe("bindLoadingState — multi-name", () => {
     expect(btn.getAttribute("aria-busy")).toBeNull();
     resolveRun();
     await p;
+    unbind();
+  });
+});
+
+describe("bindLoadingState writes only what changed", () => {
+  it("queues no aria-busy record when one of two pending actions settles", async () => {
+    let resolve1!: () => void;
+    let resolve2!: () => void;
+    const a1 = defineAction({
+      name: "test.same1",
+      run: () =>
+        new Promise<void>((r) => {
+          resolve1 = r;
+        }),
+    });
+    const a2 = defineAction({
+      name: "test.same2",
+      run: () =>
+        new Promise<void>((r) => {
+          resolve2 = r;
+        }),
+    });
+    const btn = document.createElement("button");
+    const unbind = bindLoadingState(["test.same1", "test.same2"], btn);
+    const p1 = a1.dispatch({});
+    const p2 = a2.dispatch({});
+
+    const writes = await attributeWrites(btn, async () => {
+      resolve1();
+      await p1;
+    });
+
+    expect(writes).toEqual([]);
+    expect(btn.getAttribute("aria-busy")).toBe("true");
+    resolve2();
+    await p2;
     unbind();
   });
 });

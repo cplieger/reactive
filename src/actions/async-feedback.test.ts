@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { withAsyncFeedback } from "./async-feedback.js";
 import { FEEDBACK } from "./test-helpers/feedback.js";
 import { blurredOff } from "./test-helpers/focus.js";
+import { attributeWrites } from "../test-helpers/writes.js";
 
 function makeButton(html = "Click me"): HTMLButtonElement {
   const btn = document.createElement("button");
@@ -247,6 +248,19 @@ describe("withAsyncFeedback — the cycle", () => {
     await withAsyncFeedback(btn, () => Promise.resolve(), FEEDBACK);
     expect(btn.getAttribute("aria-busy")).toBe("true");
     vi.advanceTimersByTime(1200);
+    expect(btn.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("queues no aria-busy record for a button the page already marks busy", async () => {
+    const btn = makeButton();
+    btn.setAttribute("aria-busy", "true");
+
+    const writes = await attributeWrites(btn, async () => {
+      await withAsyncFeedback(btn, () => Promise.resolve(), FEEDBACK);
+      vi.advanceTimersByTime(1200);
+    });
+
+    expect(writes).toEqual([]);
     expect(btn.getAttribute("aria-busy")).toBe("true");
   });
 

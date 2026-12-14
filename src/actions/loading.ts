@@ -86,7 +86,7 @@ export function bindLoadingState(
     }
     if (pending) {
       el.disabled = true;
-      if (manageAriaBusy) {
+      if (manageAriaBusy && el.getAttribute("aria-busy") !== "true") {
         el.setAttribute("aria-busy", "true");
       }
       if (pendingClass) {

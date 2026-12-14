@@ -138,7 +138,7 @@ export async function withAsyncFeedback(
   const restoreAriaBusy = (): void => {
     if (origAriaBusy === null) {
       btn.removeAttribute("aria-busy");
-    } else {
+    } else if (btn.getAttribute("aria-busy") !== origAriaBusy) {
       btn.setAttribute("aria-busy", origAriaBusy);
     }
   };
@@ -178,7 +178,9 @@ export async function withAsyncFeedback(
 
   btn.dataset["asyncStatus"] = "pending";
   btn.disabled = true;
-  btn.setAttribute("aria-busy", "true");
+  if (btn.getAttribute("aria-busy") !== "true") {
+    btn.setAttribute("aria-busy", "true");
+  }
   try {
     const pending = useTarget ? renderPending() : asOneNode(renderPending());
     if (useTarget) {

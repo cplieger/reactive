@@ -2,6 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { el } from "../index.js";
 import { patch, reconcileChildren, trackHandler } from "./reconcile-tree.js";
+import { attributeWrites } from "../test-helpers/writes.js";
 
 describe("patch", () => {
   it("patches text content", () => {
@@ -1179,5 +1180,23 @@ describe("patch: a form whose fields are named after DOM members", () => {
 
     expect(parent.children[0]).toBe(b);
     expect(parent.children[1]).toBe(a);
+  });
+});
+
+describe("patch writes only what changed", () => {
+  const row = (selected: string) =>
+    el("li", { role: "option", tabindex: "-1", "aria-selected": selected }, "a");
+
+  it("queues no attribute record for a morph that changes nothing", async () => {
+    expect.assertions(2);
+    const parent = document.createElement("ul");
+    patch(parent, row("false"), row("true"));
+
+    expect(await attributeWrites(parent, () => patch(parent, row("false"), row("true")))).toEqual(
+      [],
+    );
+    expect(await attributeWrites(parent, () => patch(parent, row("true"), row("true")))).toEqual([
+      'li aria-selected: "false"',
+    ]);
   });
 });
