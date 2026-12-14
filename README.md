@@ -87,7 +87,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 | --- | --- |
 | `@cplieger/reactive` | everything in `/signal` and `/dom` |
 | `@cplieger/reactive/signal` | signals, computed values, effects, owners, resources, stores, collections and the event bus |
-| `@cplieger/reactive/dom` | `el`, `reconcile`, `bindList`, `patch` and `trackHandler` |
+| `@cplieger/reactive/dom` | `el`, `reconcile`, `bindList`, `patch`, `trackHandler`, `steady` and `focusedChild` |
 | `@cplieger/reactive/fetch` | typed JSON requests, and the client transport for an API built on httpwire |
 | `@cplieger/reactive/actions` | server actions |
 | `@cplieger/reactive/actions/testing` | `resetActionFramework` for tests |
@@ -99,7 +99,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 
 - Signals, from `/signal` or the root: `signal`, `computed`, `effect`, `batch`, `untracked`, `touch`, `on`, `subscribe`, `isSignal`, `isComputed`, `setEffectErrorHandler`, `createRoot`, `runWithOwner` and `resource`.
 - State, from `/signal` or the root: `createStore`, `SignalMap`, `createCollection` and `createBus`.
-- DOM, from `/dom` or the root: `el`, `reconcile`, `KEY_ATTR`, `bindList`, `patch` and `trackHandler`.
+- DOM, from `/dom` or the root: `el`, `reconcile`, `KEY_ATTR`, `bindList`, `patch`, `trackHandler`, and the keyed reorder's `steady` and `focusedChild`.
 - Requests, from `/fetch`: `createFetch` with its `apiGet`, `apiPost`, `apiPut`, `apiPatch` and `apiDelete` helpers, `withTimeout`, `API_TIMEOUT_MS`, the `RedirectMode` type of the `redirect` setting, and `parseRetryAfter` with `RETRY_AFTER_CAP_MS`, which read a `Retry-After` header's wait, capped only on request. A refused redirect fails with the code `redirect` and status 0. `HttpMethod` includes `HEAD` and `OPTIONS`. An instance given `wireVersion` checks each answer's `Wire-Version`, and fails an answer from elsewhere with the code `unexpected`. The `keepalive` request option sends a request that outlives the page, its body at most 64 KiB.
 - The client transport, from `/fetch`: `configureClient`, `clientRequest`, `accountHintOf`, `accountChanged`, `onAccountChanged`, `keyedAction` and `newIdempotencyKey`. They are new in 2.5.0-dev and can still change before 2.5.0.
 - Actions, from `/actions`: `configure`, `configureApi`, `configureTransport`, `defineAction`, `apiAction`, `transportAction`, the errors and retry policy `ActionError`, `hasErrorString`, `classifyFetchError`, `retryNetwork` and `RETRY_STANDARD`, the idempotency names `IDEMPOTENCY_HEADER` and `IDEMPOTENCY_COMMAND_FIELD`, the helpers `debouncedDispatch`, `pollAction`, `pollUntil`, `bindLoadingState`, `withAsyncFeedback` and `registerCleanup`, and the state reads `isPending`, `pendingCount`, `subscribeToActions`, `subscribeByName` and `getActionLog`.

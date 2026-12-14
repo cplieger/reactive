@@ -15,16 +15,29 @@ export function focusedChild(parent: Node): Node | undefined {
 }
 
 /** The children a reorder can leave where they are, given each child's new
- *  index in its current order: a longest increasing subsequence of `seq`,
- *  through `must` when `must` is in it. */
-export function steady(seq: readonly number[], must: number | undefined): Set<number> {
-  if (must === undefined || !seq.includes(must)) {
-    return new Set(rising(seq));
+ *  index in its current order: a longest strictly increasing subsequence of
+ *  `seq` through each member of `must` that is greater than every member of
+ *  `must` before it in `seq`. A member not in `seq` is ignored. */
+export function steady(seq: readonly number[], must: ReadonlySet<number>): Set<number> {
+  const out = new Set<number>();
+  let low = -Infinity;
+  let run: number[] = [];
+  for (const v of seq) {
+    if (must.has(v) && v > low) {
+      for (const r of rising(run.filter((x) => x > low && x < v))) {
+        out.add(r);
+      }
+      out.add(v);
+      low = v;
+      run = [];
+    } else {
+      run.push(v);
+    }
   }
-  const at = seq.indexOf(must);
-  const left = seq.slice(0, at).filter((v) => v < must);
-  const right = seq.slice(at + 1).filter((v) => v > must);
-  return new Set([...rising(left), must, ...rising(right)]);
+  for (const r of rising(run.filter((x) => x > low))) {
+    out.add(r);
+  }
+  return out;
 }
 
 /** A longest strictly increasing subsequence of `seq`. */

@@ -1,10 +1,10 @@
 # Building and updating the DOM
 
-This page describes `@cplieger/reactive/dom`: `el`, `reconcile`, `bindList`, `patch` and `trackHandler`. It is for a developer rendering with them who needs to know which elements are kept, which are copied and which are replaced.
+This page describes `@cplieger/reactive/dom`: `el`, `reconcile`, `bindList`, `patch`, `trackHandler`, and the keyed reorder's `steady` and `focusedChild`. It is for a developer rendering with them who needs to know which elements are kept, which are copied and which are replaced.
 
 ## What needs a DOM
 
-Only `el`, `bindList`, `reconcile`, `patch` and `trackHandler` need a DOM. The engine and the state functions do not: `signal`, `effect`, `computed`, `batch`, `untracked`, `createRoot`, `runWithOwner`, `resource`, `createStore`, `SignalMap`, `createCollection` and `createBus`. Nothing touches the DOM when `@cplieger/reactive/signal`, `@cplieger/reactive/dom` or the package root is imported. So importing it under Node, Deno, Bun or Workers succeeds, and only the DOM functions throw when called there.
+Only `el`, `bindList`, `reconcile`, `patch`, `trackHandler` and `focusedChild` need a DOM. `steady`, the engine and the state functions do not: `signal`, `effect`, `computed`, `batch`, `untracked`, `createRoot`, `runWithOwner`, `resource`, `createStore`, `SignalMap`, `createCollection` and `createBus`. Nothing touches the DOM when `@cplieger/reactive/signal`, `@cplieger/reactive/dom` or the package root is imported. So importing it under Node, Deno, Bun or Workers succeeds, and only the DOM functions throw when called there.
 
 ## Building elements with el
 
@@ -33,6 +33,15 @@ Text goes in the children, never in the attributes. A key such as `textContent` 
 Elements that leave are removed before the others are placed. `onRemove` therefore receives its element intact, while the positions of its siblings are not final yet.
 
 A reorder moves the fewest elements it can: it keeps a longest run of elements that are already in order and moves the rest around them. The element that holds focus, or holds the focused element, is never moved, so a reorder keeps that focus. An element that is not moved also keeps its text selection, animations and hover state. Children without a key keep their place, and an element added after the last keyed element goes right after it, before any child without a key that followed it. When every keyed element leaves, the new ones go where the last ones were, and an emptied list refilled later goes where it ended. A parent that never held a keyed element gets its first ones after all its children.
+
+## Reordering children yourself with steady and focusedChild
+
+`reconcile` and `patch` decide what stays with two exported functions, for code that reorders children itself.
+
+- `focusedChild(parent)` returns the child of `parent` that is or holds the focused element, or `undefined`. It reads the focus of the document or shadow root that holds `parent`, so it finds a row inside a shadow root, and a row whose own content sits in a nested shadow root.
+- `steady(seq, must)` takes each child's new index in its current order and returns the indexes that can stay where they are: a longest strictly increasing run of `seq`. The run passes through each member of the set `must` that is greater than every member of `must` before it in `seq`. A member that is not in `seq` is ignored. With an empty `must` it is a longest increasing subsequence of `seq`.
+
+`reconcile` and `patch` pass a set holding the focused child's new index, or an empty set, and move every child outside the result.
 
 ## Binding a list source with bindList
 

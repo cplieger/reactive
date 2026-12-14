@@ -101,13 +101,15 @@ export function reconcile<T>(
   // `present` is the survivors' new indices in their current order.
   const focused = focusedChild(parent);
   const present: number[] = [];
-  let held: number | undefined;
+  const held = new Set<number>();
   for (let n = firstChild(parent); n !== null; n = nextSibling(n)) {
     const k = nodeType(n) === 1 ? getAttribute(n as Element, KEY_ATTR) : null;
     const i = k === null ? undefined : at.get(k);
     if (k !== null && i !== undefined && existing.get(k) === n) {
       present.push(i);
-      held = n === focused ? i : held;
+      if (n === focused) {
+        held.add(i);
+      }
       end = nextSibling(n);
     }
   }
