@@ -4,8 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { withAsyncFeedback } from "./async-feedback.js";
-
-const ANNOUNCE = { success: "Saved", error: "Not saved" } as const;
+import { FEEDBACK } from "./test-helpers/feedback.js";
 
 function makeButton(): HTMLButtonElement {
   const btn = document.createElement("button");
@@ -36,7 +35,7 @@ describe("withAsyncFeedback — focus restore when nothing holds focus", () => {
     const work = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    const cycle = withAsyncFeedback(btn, () => work, { announce: ANNOUNCE, resetMs: 0 });
+    const cycle = withAsyncFeedback(btn, () => work, { ...FEEDBACK, resetMs: 0 });
 
     Object.defineProperty(document, "activeElement", { value: null, configurable: true });
     focusSpy.mockClear();
@@ -59,7 +58,7 @@ describe("withAsyncFeedback — focus restore when nothing holds focus", () => {
     const work = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    const cycle = withAsyncFeedback(btn, () => work, { announce: ANNOUNCE, resetMs: 0 });
+    const cycle = withAsyncFeedback(btn, () => work, { ...FEEDBACK, resetMs: 0 });
 
     other.focus();
     focusSpy.mockClear();

@@ -16,7 +16,7 @@
 The exported names are the same, and so is their behaviour, with two exceptions:
 
 - The errors the package throws, and the message it logs when an `onError` callback throws, begin with `@cplieger/reactive:` instead of `@cplieger/ui:`.
-- `withAsyncFeedback` builds its default glyphs without `innerHTML`, so it works on a page that enforces Trusted Types. It always resolves and gives the button back when a renderer throws, and a button that `fn` removes from the page, or that leaves it during the hold, comes back enabled. It puts the button's own child nodes back rather than copies, so their listeners and bindings survive, and it leaves content the app wrote over the glyph alone. A call made while the previous glyph is still up starts from the button's own content. Its live region hides itself with inline styles, and is rebuilt when it leaves the document.
+- `withAsyncFeedback` always resolves and gives the button back when a renderer throws, and a button that `fn` removes from the page, or that leaves it during the hold, comes back enabled. It puts the button's own child nodes back rather than copies, so their listeners and bindings survive, and it leaves content the app wrote over the outcome alone. A call made while the previous outcome is still up starts from the button's own content. It draws nothing of its own, as [From @cplieger/reactive 3.0.0-dev.7](#from-cpliegerreactive-300-dev7) says.
 
 The widgets, icons and stylesheets stay in `@cplieger/ui`.
 
@@ -121,3 +121,7 @@ The library writes no words a person reads: an error notice carries the failure 
 ## From @cplieger/reactive 3.0.0-dev.3
 
 1. **`@cplieger/httpwire` is a peer dependency**, `^1.0.0-dev.20`, so an app holds one copy of it. Before, reactive pinned its own copy, and an app that pinned another version installed two. An app that does not list httpwire gets it installed as a peer by npm 7 and later; an app that pins one below 1.0.0-dev.20 gets a peer conflict, which npm 7 and later reports as `ERESOLVE` and refuses to install. Edit for such an app: move its pin to 1.0.0-dev.20 or later.
+
+## From @cplieger/reactive 3.0.0-dev.7
+
+1. **`withAsyncFeedback` draws nothing of its own.** Before, it drew a default pending `<span class="spinner-sm btn-async-spinner">`, a check mark and a cross (`svg.btn-async-glyph`), and said the outcome through its own live region in the `announce` words. Now `renderPending`, `renderSuccess` and `renderError` are required, a call where one is missing rejects with a `TypeError` before the button changes, and `announce` is gone. The states, their timings, the focus rule, `aria-busy` and `data-async-status` are unchanged. Edit: pass `renderSuccess` and `renderError` beside `renderPending`, and drop `announce`. A caller that relied on the default spinner, glyphs or live region now draws them: its renderers return its own nodes, and it says the outcome through its own live region, for example from `renderSuccess` and `renderError`.

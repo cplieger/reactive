@@ -54,18 +54,18 @@ Without a DOM, the pause and the focus refresh are skipped and the loop polls on
 
 ## Button feedback
 
-`withAsyncFeedback(button, fn, options)` runs `fn` and shows its progress on the button: a pending node while it runs, then a check mark or a cross, then the original content. The button's own child nodes go back, the same nodes with their listeners and bindings, not copies. Content the app writes over the glyph stays: the original nodes go back only while the glyph is still in the button.
+`withAsyncFeedback(button, fn, options)` runs `fn` through the button's busy, outcome and rest cycle. It draws nothing of its own: `renderPending`, `renderSuccess` and `renderError` are required, and each returns a fresh node, for the pending state, a success and a failure. The button's own child nodes go back at rest, the same nodes with their listeners and bindings, not copies. Content the app writes over the outcome node stays: the original nodes go back only while that node is still in the button.
 
-- The button is disabled and marked `aria-busy` while `fn` runs. A second click during that time is ignored. A call made while the previous outcome glyph is still up takes that glyph down first.
-- A rejection from `fn` shows the cross. `withAsyncFeedback` itself resolves, even when a renderer throws: the error is logged, and the button goes back to its content and is enabled again. A missing or malformed `announce` rejects with a `TypeError` before the button changes.
-- `announce` is required: `{ success, error }`, the two strings a screen reader hears, in your app's words, or `false` for no announcement. There is no default announcement.
-- `resetMs` is how long the outcome glyph stays, 1200 milliseconds by default. A value of 0 or less keeps the glyph, re-enables the button and leaves `data-async-status` on it.
+- While `fn` runs, the button is disabled, `aria-busy="true"` and `data-async-status="pending"`. A second click during that time is ignored. A call made while the previous outcome is still up takes it down first.
+- When `fn` settles, `aria-busy` goes back to the button's own value, and `data-async-status` is `success` or `error` while the outcome node shows. At rest, the button's own `disabled` comes back and `data-async-status` is removed.
+- A button that had focus gets it back when it is enabled again, unless focus has moved to another element meanwhile.
+- A rejection from `fn` shows the `renderError` node. `withAsyncFeedback` itself resolves, even when a renderer throws: the error is logged, and the button goes back to its content and is enabled again. A call where any renderer is missing or not a function rejects with a `TypeError` before the button changes.
+- `resetMs` is how long the outcome node stays, 1200 milliseconds by default. A value of 0 or less keeps it, re-enables the button and leaves `data-async-status` on it.
 - `keepLabel: true` puts the pending node before the label instead of replacing it.
 - `target` runs the whole cycle on one child element, and leaves the label and other children alone. With `target`, each renderer returns one element or text node; a fragment is refused like a renderer that throws.
-- A button that `fn` removes from the page shows no outcome, and gets its content back and is enabled again. A button that leaves the page while its glyph is up gets the same at the end of the hold. Either way it works if the app puts it back.
-- `renderPending`, `renderSuccess` and `renderError` return your own nodes in place of the defaults. Without `target`, a renderer may return a fragment, and its nodes go into one `<span>` styled `display: contents`.
-- The package ships no stylesheet, so style the defaults or replace them. The default pending node is an empty `<span class="spinner-sm btn-async-spinner">`, which shows nothing until your CSS draws it. The check mark and the cross are 14-pixel SVGs with the class `btn-async-glyph`, drawn in `currentColor`. They are built with the DOM API, so a page that enforces Trusted Types accepts them.
-- The announcements go to one shared live region, a `<span class="sr-only">` appended to `<body>`, which hides itself with inline styles. If it leaves the document, for example when the app replaces `<body>`'s children, the next announcement appends a new one.
+- Without `target`, a renderer may return a fragment, and its nodes go into one `<span>` styled `display: contents`.
+- A button that `fn` removes from the page shows no outcome, and gets its content back and is enabled again. A button that leaves the page while its outcome is up gets the same at the end of the hold. Either way it works if the app puts it back.
+- The package ships no stylesheet and announces nothing. An app that wants the outcome heard says it through its own live region, for example from `renderSuccess` and `renderError`.
 
 ## Watching actions
 
