@@ -56,6 +56,7 @@ describe("steady", () => {
     expect(steady([0, 1, 2, 3], new Set())).toEqual(new Set([0, 1, 2, 3]));
     expect(steady([3, 2, 1, 0], new Set()).size).toBe(1);
     expect(steady([4, 0, 1, 5, 2, 3], new Set())).toEqual(new Set([0, 1, 2, 3]));
+    expect(steady([-5, -3], new Set())).toEqual(new Set([-5, -3]));
   });
 
   it("ignores a member that is not in the sequence", () => {
@@ -67,6 +68,7 @@ describe("steady", () => {
     expect(steady([4, 0, 1, 5, 2, 3], new Set([4]))).toEqual(new Set([4, 5]));
     expect(steady([3, 0, 1, 2], new Set([3]))).toEqual(new Set([3]));
     expect(steady([1, 2, 3, 0], new Set([0]))).toEqual(new Set([0]));
+    expect(steady([-2, -5, -1], new Set([-5]))).toEqual(new Set([-5, -1]));
   });
 
   it("keeps several members that rise in the sequence", () => {

@@ -20,7 +20,7 @@ export function focusedChild(parent: Node): Node | undefined {
  *  `must` before it in `seq`. A member not in `seq` is ignored. */
 export function steady(seq: readonly number[], must: ReadonlySet<number>): Set<number> {
   const out = new Set<number>();
-  let low = -1;
+  let low = -Infinity;
   let run: number[] = [];
   for (const v of seq) {
     if (must.has(v) && v > low) {
