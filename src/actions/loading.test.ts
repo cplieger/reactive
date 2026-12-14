@@ -198,4 +198,62 @@ describe("bindLoadingState writes only what changed", () => {
     await p2;
     unbind();
   });
+
+  it("queues no disabled record when one of two pending actions settles", async () => {
+    let resolve1!: () => void;
+    let resolve2!: () => void;
+    const a1 = defineAction({
+      name: "test.sameDisabled1",
+      run: () =>
+        new Promise<void>((r) => {
+          resolve1 = r;
+        }),
+    });
+    const a2 = defineAction({
+      name: "test.sameDisabled2",
+      run: () =>
+        new Promise<void>((r) => {
+          resolve2 = r;
+        }),
+    });
+    const btn = document.createElement("button");
+    const unbind = bindLoadingState(["test.sameDisabled1", "test.sameDisabled2"], btn);
+    const p1 = a1.dispatch({});
+    const p2 = a2.dispatch({});
+
+    const writes = await attributeWrites(btn, async () => {
+      resolve1();
+      await p1;
+    }, ["disabled"]);
+
+    expect(writes).toEqual([]);
+    expect(btn.disabled).toBe(true);
+    resolve2();
+    await p2;
+    unbind();
+  });
+
+  it("queues no disabled record for a button disabled before, through a whole cycle", async () => {
+    let resolveRun!: () => void;
+    const action = defineAction({
+      name: "test.sameDisabledBase",
+      run: () =>
+        new Promise<void>((r) => {
+          resolveRun = r;
+        }),
+    });
+    const btn = document.createElement("button");
+    btn.disabled = true;
+    const unbind = bindLoadingState("test.sameDisabledBase", btn, { preserveDisabled: true });
+
+    const writes = await attributeWrites(btn, async () => {
+      const p = action.dispatch({});
+      resolveRun();
+      await p;
+    }, ["disabled"]);
+
+    expect(writes).toEqual([]);
+    expect(btn.disabled).toBe(true);
+    unbind();
+  });
 });

@@ -13,13 +13,17 @@ const WATCHED = [
   "aria-selected",
 ];
 
-/** Each record of an attribute `WATCHED` names that a `MutationObserver`
- *  on `root` queues while `run` runs, as
+/** Each record of an attribute `names` lists (`WATCHED` when omitted) that a
+ *  `MutationObserver` on `root` queues while `run` runs, as
  *  `<tag> <name>: <old value>`, in order. */
-export async function attributeWrites(root: Node, run: () => unknown): Promise<string[]> {
+export async function attributeWrites(
+  root: Node,
+  run: () => unknown,
+  names: readonly string[] = WATCHED,
+): Promise<string[]> {
   const records: MutationRecord[] = [];
   const watch = new MutationObserver((taken) => records.push(...taken));
-  watch.observe(root, { subtree: true, attributeFilter: WATCHED, attributeOldValue: true });
+  watch.observe(root, { subtree: true, attributeFilter: [...names], attributeOldValue: true });
   try {
     await run();
   } finally {

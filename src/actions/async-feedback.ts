@@ -135,6 +135,12 @@ export async function withAsyncFeedback(
   // Captured before disabling: `btn.disabled = true` below blurs the button.
   const hadFocus = document.activeElement === btn;
 
+  const restoreDisabled = (): void => {
+    if (btn.disabled !== origDisabled) {
+      btn.disabled = origDisabled;
+    }
+  };
+
   const restoreAriaBusy = (): void => {
     if (origAriaBusy === null) {
       btn.removeAttribute("aria-busy");
@@ -177,7 +183,9 @@ export async function withAsyncFeedback(
   };
 
   btn.dataset["asyncStatus"] = "pending";
-  btn.disabled = true;
+  if (!btn.disabled) {
+    btn.disabled = true;
+  }
   if (btn.getAttribute("aria-busy") !== "true") {
     btn.setAttribute("aria-busy", "true");
   }
@@ -209,7 +217,7 @@ export async function withAsyncFeedback(
   if (!btn.isConnected) {
     inFlight.delete(btn);
     restoreContent();
-    btn.disabled = origDisabled;
+    restoreDisabled();
     restoreAriaBusy();
     delete btn.dataset["asyncStatus"];
     return;
@@ -236,7 +244,7 @@ export async function withAsyncFeedback(
   // With no outcome to hold, the button goes back to its content at once.
   if (!shown) {
     restoreContent();
-    btn.disabled = origDisabled;
+    restoreDisabled();
     delete btn.dataset["asyncStatus"];
     restoreFocus();
     return;
@@ -246,7 +254,7 @@ export async function withAsyncFeedback(
   // later callback will.
   const reset = opts.resetMs ?? RESET_MS;
   if (reset <= 0) {
-    btn.disabled = origDisabled;
+    restoreDisabled();
     held.set(btn, restoreContent);
     restoreFocus();
     return;
@@ -254,7 +262,7 @@ export async function withAsyncFeedback(
 
   const finish = (): void => {
     restoreContent();
-    btn.disabled = origDisabled;
+    restoreDisabled();
     delete btn.dataset["asyncStatus"];
   };
   // A button the app removed during the hold is restored too, in case it is

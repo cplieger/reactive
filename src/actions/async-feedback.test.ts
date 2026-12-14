@@ -264,6 +264,19 @@ describe("withAsyncFeedback — the cycle", () => {
     expect(btn.getAttribute("aria-busy")).toBe("true");
   });
 
+  it("queues no disabled record for a button the page already disabled", async () => {
+    const btn = makeButton();
+    btn.disabled = true;
+
+    const writes = await attributeWrites(btn, async () => {
+      await withAsyncFeedback(btn, () => Promise.resolve(), FEEDBACK);
+      vi.advanceTimersByTime(1200);
+    }, ["disabled"]);
+
+    expect(writes).toEqual([]);
+    expect(btn.disabled).toBe(true);
+  });
+
   it("respects a custom resetMs", async () => {
     const btn = makeButton();
     await withAsyncFeedback(btn, () => Promise.resolve(), { ...FEEDBACK, resetMs: 50 });
