@@ -1,6 +1,6 @@
 # The client transport
 
-This page covers `clientRequest`, `configureClient`, `accountChanged`, `onAccountChanged` and `keyedAction` from `@cplieger/reactive/fetch`, for a developer whose front end calls a Go API built on [httpwire](https://github.com/cplieger/go/tree/dev/httpwire). A typed client that [wiregen](https://github.com/cplieger/go/blob/dev/wiregen/docs/http-client.md) generates calls `clientRequest` for every operation, and you can also write a request's spec by hand. `createFetch` stays the way to call any other JSON API.
+This page covers `clientRequest`, `configureClient`, `accountChanged`, `onAccountChanged`, `keyedAction` and `parseRetryAfter` from `@cplieger/reactive/fetch`, for a developer whose front end calls a Go API built on [httpwire](https://github.com/cplieger/go/tree/dev/httpwire). A typed client that [wiregen](https://github.com/cplieger/go/blob/dev/wiregen/docs/http-client.md) generates calls `clientRequest` for every operation, and you can also write a request's spec by hand. `createFetch` stays the way to call any other JSON API.
 
 This part of the library is new in 2.5.0-dev and follows a contract that is still settling. [What may still change](#what-may-still-change) lists the parts that can move before 2.5.0.
 
@@ -106,7 +106,9 @@ On a write, a result with `sent: true`, `unexpected`, `decode`, `truncated` and 
 
 ## Retry-After
 
-`retryAfterMs` is the envelope's `retry_after_ms`, else the `Retry-After` header's seconds or its HTTP date, a past date giving 0. It is absent when neither is there. The library never retries on its own.
+`retryAfterMs` is the envelope's `retry_after_ms`, else the `Retry-After` header as `parseRetryAfter` reads it, uncapped. It is absent when neither is there. The library never retries on its own.
+
+`parseRetryAfter(value, { capMs, now })` reads a `Retry-After` value you hold yourself, such as a `Response`'s or a failure's `headers.get("Retry-After")`. It gives the delay-seconds in milliseconds, or the time from `now` (`Date.now()` by default) to an HTTP date in any of [RFC 9110 section 5.6.7](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.7)'s three forms, a past date giving 0. `null`, an empty string and any other text give `undefined`, including an ISO date or another string `Date.parse` accepts. The wait is capped only when you pass `capMs`: a screen that shows the wait shows the server's, and a retry loop passes `RETRY_AFTER_CAP_MS` (60,000 ms) so a far-off date cannot stall it.
 
 A code whose catalog entry has a delay (`store_unavailable`, `accounts_unavailable`, `idempotency_store_full`, `sealing_key_unavailable`) carries it as `retryAfterMs`, and so does `idempotency_in_flight`. A read may be sent again after it. A write is shown to the person, who resends it, a keyed one under the same key.
 
