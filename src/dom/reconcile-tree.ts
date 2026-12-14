@@ -217,7 +217,8 @@ function place(parent: Node, seats: readonly Node[]): void {
     }
   }
   const focused = focusedChild(parent);
-  const keep = steady(present, focused === undefined ? undefined : order.get(focused));
+  const held = focused === undefined ? undefined : order.get(focused);
+  const keep = steady(present, new Set(held === undefined ? [] : [held]));
   let next: Node | null = null;
   for (const [i, n] of [...want.entries()].reverse()) {
     // A child in `keep` stays put; `order.ts` owns why.
