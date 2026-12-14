@@ -1,7 +1,7 @@
 // Whether a failed write may have run, decided before any app hook sees the failure.
 
 import { MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
-import { retryAfter } from "../fetch/client.js";
+import { retryOf } from "../fetch/client.js";
 
 import { ActionError, toActionError } from "./error.js";
 import type { ActionErrorLike, ActionWaiting, ErrorDecision } from "./types.js";
@@ -80,7 +80,7 @@ export function waitingOf(err: Failure): ActionWaiting | undefined {
   return {
     code: UNRESOLVED,
     detail,
-    ...retryAfter(
+    ...retryOf(
       err.headers ?? new Headers(),
       Number.isSafeInteger(ms) && (ms as number) >= 0 ? (ms as number) : undefined,
     ),
