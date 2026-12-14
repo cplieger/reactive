@@ -80,14 +80,13 @@ function validRenderers(v: unknown): Renderers {
   return { renderPending, renderSuccess, renderError } as Renderers;
 }
 
-/** Run `fn` through the button's busy, outcome and rest cycle, drawn by the
- *  renderers. While `fn` runs the button is disabled, `aria-busy="true"` and
- *  `data-async-status="pending"`; the outcome shows with `success` or `error`;
- *  at rest the attribute is gone. A missing renderer rejects with a `TypeError`
- *  before the button changes; a rejection from `fn` and a renderer that throws
- *  resolve. A call made while `fn` runs is ignored; one made while the outcome
- *  is up takes it down first. The button's own nodes go back, the same nodes,
- *  unless the app wrote its own content over the outcome. */
+/** Run `fn` through the button's busy, outcome and rest cycle, drawn by the renderers. While `fn`
+ *  runs the button is disabled, `aria-busy="true"` and `data-async-status="pending"`; the outcome
+ *  shows with `success` or `error` and the button's own `aria-busy`; at rest `data-async-status` is
+ *  removed (kept when `resetMs <= 0`). A missing renderer rejects with a `TypeError` before the
+ *  button changes; a rejection from `fn` and a renderer that throws resolve. A call made while `fn`
+ *  runs is ignored; one made while the outcome is up takes it down first. The button's own nodes go
+ *  back, the same nodes, unless the app wrote its own content over the outcome. */
 export async function withAsyncFeedback(
   btn: HTMLButtonElement,
   fn: () => Promise<unknown>,

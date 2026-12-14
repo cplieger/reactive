@@ -45,16 +45,20 @@ describe("withAsyncFeedback — the renderers are required", () => {
 
   it("rejects a missing renderer at compile time", () => {
     const btn = document.createElement("button");
-    const pendingOnly = (): Promise<void> =>
-      // @ts-expect-error renderSuccess and renderError are required
-      withAsyncFeedback(btn, () => Promise.resolve(), { renderPending: noop });
+    const noPending = (): Promise<void> =>
+      // @ts-expect-error renderPending is required
+      withAsyncFeedback(btn, () => Promise.resolve(), { renderSuccess: noop, renderError: noop });
+    const noSuccess = (): Promise<void> =>
+      // @ts-expect-error renderSuccess is required
+      withAsyncFeedback(btn, () => Promise.resolve(), { renderPending: noop, renderError: noop });
     const noError = (): Promise<void> =>
       // @ts-expect-error renderError is required
       withAsyncFeedback(btn, () => Promise.resolve(), { renderPending: noop, renderSuccess: noop });
     const bare = (): Promise<void> =>
       // @ts-expect-error the options are required
       withAsyncFeedback(btn, () => Promise.resolve());
-    expect([typeof pendingOnly, typeof noError, typeof bare]).toEqual([
+    expect([typeof noPending, typeof noSuccess, typeof noError, typeof bare]).toEqual([
+      "function",
       "function",
       "function",
       "function",
@@ -84,7 +88,7 @@ describe("withAsyncFeedback — draws nothing of its own", () => {
       drawn.push(node);
       return node;
     };
-    // A caller that still passes the earlier `announce` words.
+    // A leftover `announce` draws nothing either.
     const opts = {
       announce: { success: "Saved", error: "Not saved" },
       renderPending: draw("p"),
