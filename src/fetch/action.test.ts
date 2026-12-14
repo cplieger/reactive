@@ -49,8 +49,6 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
     ["a kept no-effect refusal", http("stale_version", true, false), "notRun"],
     ["a first copy's pre-lookup refusal", http("cross_origin_refused", true, true), "notRun"],
     ["a first copy's account_mismatch", http("account_mismatch", true, true), "notRun"],
-    ["idempotency_record_expired", http("idempotency_record_expired", true, false), "mayHaveRun"],
-    ["idempotency_record_stale", http("idempotency_record_stale", true, false), "mayHaveRun"],
     ["a first copy's store_unavailable", http("store_unavailable", true, true), "notRun"],
     ["internal_error", http("internal_error", false, false), "mayHaveRun"],
     ["the handler's timeout code", http("timeout", false, false), "mayHaveRun"],
@@ -123,12 +121,9 @@ describe("keyedAction settles", () => {
     expect(action.outcome).toBeUndefined();
     await expect(action.send(() => Promise.resolve(result))).resolves.toBe(result);
     expect(action.outcome).toBe(want);
-    const ended = [
-      "account_mismatch",
-      "idempotency_credential_changed",
-      "idempotency_record_expired",
-      "idempotency_record_stale",
-    ].some((c) => name.includes(c));
+    const ended = ["account_mismatch", "idempotency_credential_changed"].some((c) =>
+      name.includes(c),
+    );
     expect(action.canSend()).toBe(want === "mayHaveRun" && !ended);
   });
 
@@ -154,13 +149,8 @@ describe("keyedAction settles", () => {
     ["a pre-lookup refusal", http("cross_origin_refused", true, true), true],
     ["account_mismatch, ending the key", http("account_mismatch", true, true), false],
     [
-      "idempotency_record_expired, ending the key",
-      http("idempotency_record_expired", true, false),
-      false,
-    ],
-    [
-      "idempotency_record_stale, ending the key",
-      http("idempotency_record_stale", true, false),
+      "idempotency_credential_changed, ending the key",
+      http("idempotency_credential_changed", true, false),
       false,
     ],
     ["a library code without noEffect", http("not_found", false, false), true],

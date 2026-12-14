@@ -171,7 +171,7 @@ describe("the documented keyed draft", () => {
         Promise.resolve(
           new Response(
             JSON.stringify({
-              code: "idempotency_record_expired",
+              code: "idempotency_credential_changed",
               message: "m",
               remediation: "r",
               request_id: "q",

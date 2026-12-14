@@ -33,7 +33,11 @@ const ROWS: [string, Row, boolean][] = [
   ["a 400 coded unexpected with a body", { status: 400, code: "unexpected", body: {} }, false],
   ["a 500 with no code", { status: 500, body: { error: "boom" } }, false],
   ["a 502 outcome_unknown", { status: 502, code: "outcome_unknown", body: {} }, false],
-  ["a 409 that ends the key", { status: 409, code: "idempotency_record_expired", body: {} }, false],
+  [
+    "a 409 that ends the key",
+    { status: 409, code: "idempotency_credential_changed", body: {} },
+    false,
+  ],
   [
     "an action_unresolved with its facts in the body",
     {

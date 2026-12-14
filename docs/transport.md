@@ -141,7 +141,7 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
 - `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
-- `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed`, `account_mismatch`, `idempotency_record_expired` or `idempotency_record_stale`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window a resend would run the write again, so `canSend()` is false: read what the write did before the person acts again. After any of these codes a resend under the key only gets the same refusal back; the outcome stays as that answer settled it.
+- `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window a resend would run the write again, so `canSend()` is false: read what the write did before the person acts again. After any of these codes a resend under the key only gets the same refusal back; the outcome stays as that answer settled it.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
@@ -204,7 +204,7 @@ These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
 - an `http` result whose code is in `preLookup`, on any copy after the first. On the first copy it is `notRun`
-- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused`, `idempotency_credential_changed`, `idempotency_record_expired` or `idempotency_record_stale`
+- an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 
 An `http` or `refused` result with status 409 and the code `action_unresolved` is `notRun` whether or not `noEffect` lists it, so `canSend()` is false. Another `http` result is `notRun` when `noEffect` lists its code, and `done` otherwise.
