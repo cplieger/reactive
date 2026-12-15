@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { startRouter } from "./index.js";
 import type { Router } from "./index.js";
 import { grelot } from "./test-helpers/fixtures.js";
+import { attributeWrites } from "../test-helpers/writes.js";
 
 type GrelotRoute = Parameters<typeof grelot.href>[0];
 
@@ -97,6 +98,33 @@ describe("shown", () => {
     router.shown({ root, title: "Two" });
     expect(own.hasAttribute("aria-current")).toBe(false);
     expect(other.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("rewrites no link's aria-current when the page shows again", async () => {
+    const router = start("/messages/1");
+    const own = link("/messages/1");
+    const spelled = link("/messages/1?show=all");
+    const other = link("/messages/2");
+    const root = screen("<h1>One</h1>");
+    router.shown({ root, title: "One" });
+
+    expect(
+      await attributeWrites(document.body, () => router.shown({ root, title: "One" })),
+    ).toEqual([]);
+    const moved = await attributeWrites(document.body, async () => {
+      await router.go(messages(2));
+      router.shown({ root, title: "Two" });
+    });
+    expect(moved.filter((w) => w.startsWith("a "))).toEqual([
+      'a aria-current: "page"',
+      'a aria-current: "page"',
+      "a aria-current: null",
+    ]);
+    expect([own, spelled, other].map((a) => a.getAttribute("aria-current"))).toEqual([
+      null,
+      null,
+      "page",
+    ]);
   });
 
   it("marks an image map's area to this page too", async () => {

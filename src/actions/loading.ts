@@ -49,7 +49,10 @@ export function bindLoadingState(
   };
 
   const setIdle = (): void => {
-    el.disabled = resolveBase();
+    const base = resolveBase();
+    if (el.disabled !== base) {
+      el.disabled = base;
+    }
     if (manageAriaBusy) {
       el.removeAttribute("aria-busy");
     }
@@ -85,11 +88,15 @@ export function bindLoadingState(
       hadFocus = document.activeElement === el;
     }
     if (pending) {
-      el.disabled = true;
-      if (manageAriaBusy) {
+      if (!el.disabled) {
+        el.disabled = true;
+      }
+      if (manageAriaBusy && el.getAttribute("aria-busy") !== "true") {
         el.setAttribute("aria-busy", "true");
       }
-      if (pendingClass) {
+      // add() rewrites class even when the token is there, queuing a mutation
+      // record: https://dom.spec.whatwg.org/#dom-domtokenlist-add
+      if (pendingClass && !el.classList.contains(pendingClass)) {
         el.classList.add(pendingClass);
       }
     } else if (wasPending) {

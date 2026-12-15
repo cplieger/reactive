@@ -773,7 +773,9 @@ export function startRouter<R extends { readonly name: string }>(
     for (const a of document.querySelectorAll(LINK)) {
       const url = hrefOf(a);
       if (url !== null && url.origin === location.origin && pageOf(url) === here) {
-        a.setAttribute("aria-current", "page");
+        if (a.getAttribute("aria-current") !== "page") {
+          a.setAttribute("aria-current", "page");
+        }
       } else if (a.getAttribute("aria-current") === "page") {
         a.removeAttribute("aria-current");
       }

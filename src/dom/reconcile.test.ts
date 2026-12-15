@@ -2,6 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { signal, effect, reconcile, KEY_ATTR } from "../index.js";
 import type { ReconcileSpec } from "../index.js";
+import { attributeWrites } from "../test-helpers/writes.js";
 
 describe("reconcile", () => {
   it("mounts items into empty parent", () => {
@@ -1327,5 +1328,27 @@ describe("reconcile: forms whose fields are named after DOM members", () => {
       img.remove();
       parent.remove();
     }
+  });
+});
+
+describe("reconcile writes only what changed", () => {
+  it("queues no attribute record for an update with the same keys", async () => {
+    expect.assertions(1);
+    const parent = document.createElement("ul");
+    const spec: ReconcileSpec<string> = {
+      key: (k) => k,
+      mount: (k) => {
+        const li = document.createElement("li");
+        li.setAttribute("role", "option");
+        li.setAttribute("tabindex", "-1");
+        li.textContent = k;
+        return li;
+      },
+    };
+    reconcile(parent, ["a", "b", "c"], spec);
+
+    expect(await attributeWrites(parent, () => reconcile(parent, ["a", "b", "c"], spec))).toEqual(
+      [],
+    );
   });
 });
