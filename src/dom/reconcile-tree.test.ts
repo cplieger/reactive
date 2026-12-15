@@ -1199,4 +1199,19 @@ describe("patch writes only what changed", () => {
       'li aria-selected: "false"',
     ]);
   });
+
+  it("queues no open record when the template opens a details the person opened", async () => {
+    expect.assertions(3);
+    const parent = document.createElement("div");
+    const render = (open: boolean): void => {
+      patch(parent, el("details", { "data-col": "more", open }, el("summary", null, "More")));
+    };
+    render(false);
+    const details = parent.children[0] as HTMLDetailsElement;
+    details.open = true;
+
+    expect(await attributeWrites(parent, () => render(true), ["open"])).toEqual([]);
+    expect(parent.children[0]).toBe(details);
+    expect(details.open).toBe(true);
+  });
 });

@@ -55,7 +55,10 @@ function patchOpen(el: HTMLElement, open: boolean): void {
     return;
   }
   if (nodeName(el) === "DETAILS") {
-    (el as HTMLDetailsElement).open = open;
+    const details = el as HTMLDetailsElement;
+    if (details.open !== open) {
+      details.open = open;
+    }
     return;
   }
   const dialog = el as HTMLDialogElement;
