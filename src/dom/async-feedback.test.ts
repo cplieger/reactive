@@ -267,6 +267,29 @@ describe("withAsyncFeedback", () => {
     expect(second).toEqual(["pending", "busy"]);
   });
 
+  it("ignores a takeover press when the ended call's rest draw pressed first", async () => {
+    const { btn } = setup();
+    const inner = deferred();
+    const first: AsyncStatus[] = [];
+    const draw = (status: AsyncStatus): void => {
+      first.push(status);
+      if (status === "rest") {
+        void withAsyncFeedback(btn, inner.work);
+      }
+    };
+    await withAsyncFeedback(btn, () => Promise.resolve(), { draw });
+    const outer = vi.fn(() => Promise.resolve());
+    await expect(withAsyncFeedback(btn, outer)).resolves.toBe(false);
+    expect(outer).not.toHaveBeenCalled();
+    expect(inner.work).toHaveBeenCalledOnce();
+    expect(first).toEqual(["pending", "success", "rest"]);
+    expect(statusOf(btn)).toBe("pending");
+    await vi.advanceTimersByTimeAsync(busyDelay);
+    expect(statusOf(btn)).toBe("busy");
+    await vi.advanceTimersByTimeAsync(successHold);
+    expect(statusOf(btn)).toBe("busy");
+  });
+
   it("goes back to rest at once on failure and rejects with the same reason", async () => {
     const { btn, draw, drawn } = setup();
     const reason = new Error("refused");
