@@ -94,7 +94,9 @@ export function bindLoadingState(
       if (manageAriaBusy && el.getAttribute("aria-busy") !== "true") {
         el.setAttribute("aria-busy", "true");
       }
-      if (pendingClass) {
+      // add() rewrites class even when the token is there, queuing a mutation
+      // record: https://dom.spec.whatwg.org/#dom-domtokenlist-add
+      if (pendingClass && !el.classList.contains(pendingClass)) {
         el.classList.add(pendingClass);
       }
     } else if (wasPending) {
