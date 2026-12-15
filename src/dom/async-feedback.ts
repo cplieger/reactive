@@ -12,7 +12,8 @@ export type AsyncStatus = "pending" | "busy" | "success" | "rest";
 
 /** Options for {@link withAsyncFeedback}. */
 export interface AsyncFeedbackOptions {
-  /** Called on each state change, after `data-async-status` and `aria-busy` are written. */
+  /** Called on each state change, after `data-async-status` and `aria-busy` are written. A throw
+   *  is logged with `console.error` and the cycle goes on. */
   readonly draw?: (status: AsyncStatus) => void;
   /** How long `success` shows, in ms; 0 goes from busy straight to rest. Default 1600. */
   readonly successHold?: number;
@@ -52,7 +53,6 @@ function show(btn: HTMLButtonElement, run: Run, status: AsyncStatus): void {
   }
 }
 
-/** Ends `run`'s hold on the button, drawing `rest` only when `drawRest`. */
 function end(btn: HTMLButtonElement, run: Run, drawRest: boolean): void {
   clearTimeout(run.timer);
   run.release?.();
