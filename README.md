@@ -81,7 +81,7 @@ else console.error(res.status, res.code, res.error);
 
 ## Subpaths
 
-Import each part from its own subpath. Code that imports these from `@cplieger/ui` 1.x moves by the table in [Moving to reactive 2.4](docs/migrating.md).
+Import each part from its own subpath. Code that imports these from `@cplieger/ui` 1.x moves by the table in [The app foundation moves out of `@cplieger/ui` 1.x](docs/migrating.md#the-app-foundation-moves-out-of-cpliegerui-1x).
 
 | Import from | What it holds |
 | --- | --- |
@@ -135,7 +135,7 @@ When `count.value = 1` returns, every effect that depends on `count` has already
 - [Results and errors](docs/results.md), [Requests, timeouts and runtimes](docs/requests.md) and [Base URLs and untrusted responses](docs/security-model.md) cover `/fetch`. [The client transport](docs/transport.md) covers `clientRequest` and keyed writes.
 - [Dispatch lifecycle](docs/lifecycle.md), [HTTP and streaming actions](docs/http.md) and [UI and polling helpers](docs/helpers.md) cover `/actions`.
 - [Routes and the router](docs/router.md) covers `/router`. In 2.5.0-dev, the codec set may still change.
-- [Moving to reactive 2.4](docs/migrating.md) maps each import from `@cplieger/ui` 1.x and lists what changed since reactive 2.3.
+- [Upgrading](docs/migrating.md) lists, newest first, what each change asks you to edit, and maps each import from `@cplieger/ui` 1.x.
 
 ## Credits
 
