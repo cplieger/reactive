@@ -1,10 +1,10 @@
 # Building and updating the DOM
 
-This page describes `@cplieger/reactive/dom`: `el`, `reconcile`, `bindList`, `patch`, `trackHandler`, and the keyed reorder's `steady` and `focusedChild`. It is for a developer rendering with them who needs to know which elements are kept, which are copied and which are replaced.
+This page describes `@cplieger/reactive/dom`: `el`, `reconcile`, `bindList`, `patch`, `trackHandler`, the keyed reorder's `steady` and `focusedChild`, and a button's async cycle `withAsyncFeedback` with its `ASYNC_TIMING`. It is for a developer rendering with them who needs to know which elements are kept, which are copied and which are replaced, and how a button shows work in progress.
 
 ## What needs a DOM
 
-Only `el`, `bindList`, `reconcile`, `patch`, `trackHandler` and `focusedChild` need a DOM. `steady`, the engine and the state functions do not: `signal`, `effect`, `computed`, `batch`, `untracked`, `createRoot`, `runWithOwner`, `resource`, `createStore`, `SignalMap`, `createCollection` and `createBus`. Nothing touches the DOM when `@cplieger/reactive/signal`, `@cplieger/reactive/dom` or the package root is imported. So importing it under Node, Deno, Bun or Workers succeeds, and only the DOM functions throw when called there.
+Only `el`, `bindList`, `reconcile`, `patch`, `trackHandler`, `focusedChild` and `withAsyncFeedback` need a DOM. `steady`, `ASYNC_TIMING`, the engine and the state functions do not: `signal`, `effect`, `computed`, `batch`, `untracked`, `createRoot`, `runWithOwner`, `resource`, `createStore`, `SignalMap`, `createCollection` and `createBus`. Nothing touches the DOM when `@cplieger/reactive/signal`, `@cplieger/reactive/dom` or the package root is imported. So importing it under Node, Deno, Bun or Workers succeeds, and only the DOM functions throw when called there.
 
 ## Building elements with el
 
@@ -88,3 +88,19 @@ Two fixes work. Look the node up through the live parent when the handler runs. 
 ## Tracking handlers
 
 `trackHandler(el, key)` registers an `on*` property of an element. `patch` then copies it from a template, and clears it when a later template no longer sets it. `el` calls it for every `on*` key, so only an element you build another way needs it.
+
+## Button feedback with withAsyncFeedback
+
+`withAsyncFeedback(button, work, options?)` runs `work` through the button's pending, busy, success and rest cycle, and writes the state to the button's `data-async-status`. It returns a promise of a boolean.
+
+- The button stays enabled and keeps focus. The cycle never sets `disabled` or `aria-disabled`, never moves focus and never changes the button's content.
+- `pending` is set from the press. `busy` follows once `work` has run 150 milliseconds, and once shown it stays at least 400 milliseconds, so work that ends within 150 milliseconds shows no busy state and a busy state never flashes.
+- `aria-busy="true"` is set exactly while the state is `busy`.
+- When `work` succeeds, the call resolves `true` after any busy hold, and `success` shows for `successHold` milliseconds, 1600 by default. `successHold` is a finite number of milliseconds up to 2147483647, and 0 or less goes straight to rest. A host that wants its done look to stay up passes 0 and keeps that look itself. At rest, `data-async-status` is removed.
+- When `work` rejects or throws, the button goes back to rest at once, with no error state, and the call rejects with the same reason. Show the error in text where the app shows its other errors, such as a notice, a toast or a status line.
+- A press while the state is `pending` or `busy` does nothing: the call resolves `false` and `work` does not run. A press during `success` ends it and starts the next run.
+- Aborting `signal` puts the button back at rest, and ends a busy hold at once. `work` is not cancelled, and the call still resolves or rejects as `work` does. A call whose `signal` has already aborted resolves `false` without running `work`.
+- `draw(status)` is called on each state change, `rest` included, after `data-async-status` and `aria-busy` are written. Each call's `draw` ends on `rest`: a press during `success` draws `rest` to the ended call's `draw` before the next call's `draw` receives `pending`. A host that styles the states from CSS keys its stylesheet on `data-async-status` and uses `draw` only for what CSS cannot do, such as swapping in a spinner node. A `draw` that throws is logged, and the cycle goes on.
+- The cycle announces nothing. An app that wants the outcome heard says it through its own live region.
+
+`ASYNC_TIMING` is the frozen object of the cycle's numbers in milliseconds: `busyDelay` 150, `busyMin` 400 and `successHold` 1600. A control that times its own moments reads them, so every control keeps one set of timings.

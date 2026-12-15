@@ -29,9 +29,6 @@ export {
 
 export { bindLoadingState } from "./loading.js";
 
-export { withAsyncFeedback } from "./async-feedback.js";
-export type { AsyncFeedbackOptions } from "./async-feedback.js";
-
 export { registerCleanup } from "./cleanup.js";
 
 export { debouncedDispatch } from "./debounce.js";
