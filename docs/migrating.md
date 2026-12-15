@@ -1,39 +1,82 @@
-# Moving to reactive 2.4
+# Upgrading
 
-`@cplieger/reactive` 2.4 holds the app foundation that `@cplieger/ui` 1.x carried beside its widgets: signals, the DOM helpers, typed requests and server actions. This page is for code that imports them from `@cplieger/ui`, or from an earlier release of `@cplieger/reactive`.
+This page lists, newest first, what each change to `@cplieger/reactive` asks you to edit, one section per change. To see the steps between your pin and the new one, diff this page between the two tags, for example `git diff v3.0.0-dev.9..v3.0.0-dev.11 -- docs/migrating.md`.
 
-## From @cplieger/ui 1.x
+## `withAsyncFeedback` moves to `/dom` under one rule for every control
 
-| Earlier import | Import from |
-| --- | --- |
-| `@cplieger/ui` | `@cplieger/reactive` |
-| `@cplieger/ui/signal` | `@cplieger/reactive/signal` |
-| `@cplieger/ui/dom` | `@cplieger/reactive/dom` |
-| `@cplieger/ui/fetch` | `@cplieger/reactive/fetch` |
-| `@cplieger/ui/actions` | `@cplieger/reactive/actions` |
-| `@cplieger/ui/actions/testing` | `@cplieger/reactive/actions/testing` |
+`withAsyncFeedback` moves to `/dom` and follows one rule for every control: the button stays enabled and keeps focus, `busy` shows only past 150 milliseconds, a failure passes through to the caller, and the host draws each state from `data-async-status` or `draw`. [Button feedback with withAsyncFeedback](dom.md#button-feedback-with-withasyncfeedback) has the rule. Each change below names what was before, what is now, and the edit.
 
-The exported names are the same, and so is their behaviour, with two exceptions:
+1. **`withAsyncFeedback` moves to `@cplieger/reactive/dom`.** Before, it and `AsyncFeedbackOptions` were exported from `@cplieger/reactive/actions`. Now they are exported from `@cplieger/reactive/dom` and the package root, beside the new `AsyncStatus` type and `ASYNC_TIMING`, and `/actions` no longer exports them. Edit: import them from `@cplieger/reactive/dom`. An app that imported `/actions` only for the cycle, and imports neither `/fetch` nor `/actions/testing`, can drop `@cplieger/httpwire` from its dependencies.
+2. **`renderPending` is removed.** Before, its node replaced the button's content from the press until `fn` settled. Now the cycle changes no content: the state is `pending` from the press and `busy` once the work has run 150 milliseconds, held at least 400 milliseconds once shown. Edit: style `[data-async-status="busy"]` in CSS, or pass `draw` and put the node in when it receives `"busy"` and take it out on any other status.
+3. **`renderSuccess` is removed.** Before, its node replaced the content after a success. Edit: style `[data-async-status="success"]`, or put the node in from `draw` on `"success"` and take it out on any other status.
+4. **`renderError` is removed, and a failure rejects.** Before, a rejection from `fn` showed the error node, `data-async-status` was `error`, and the call resolved. Now the button goes back to rest at once, `error` is never written, and the call rejects with the same reason. Edit: catch the rejection at every call, since a `void withAsyncFeedback(...)` now leaves it unhandled, and show the error in text where the app shows its other errors. Delete any style or test for `[data-async-status="error"]`.
+5. **`keepLabel` is removed.** Before, `keepLabel: true` put the pending node before the label. Edit: put the node beside the label from `draw`.
+6. **`target` is removed.** Before, `target` ran the cycle on one child element. Edit: change that child from `draw`.
+7. **`resetMs` is removed.** Before, the outcome node stayed `resetMs` milliseconds, 1200 by default, and a value of 0 or less kept it with `data-async-status` left on the button. Now `success` shows for `successHold` milliseconds, 1600 by default, and a value of 0 or less goes straight to rest. Edit: rename `resetMs` to `successHold`. A caller that kept the outcome up with 0 or less keeps its done look itself once the call resolves `true`.
+8. **The button stays enabled and keeps focus.** Before, it was disabled while `fn` ran, and focus went back to it at the end only when nothing else had taken it. Now the cycle never sets `disabled` or `aria-disabled` and never moves focus, and a press while `pending` or `busy` still does nothing. Edit: a style or test that read `disabled` or `:disabled` reads `data-async-status` instead.
+9. **`aria-busy` is set only while `busy`.** Before, `aria-busy="true"` was set from the press until `fn` settled. Now it is set from 150 milliseconds, while the state is `busy`. Edit: code that reads `aria-busy="true"` to tell a button mid-run reads `data-async-status`, which is set from the press.
+10. **The call resolves a boolean.** Before, it resolved `undefined` once the outcome showed. Now it resolves `true` once the work succeeded, after any busy hold, and `false` when the press was ignored. Edit: none, unless the caller needs to know whether the work ran.
 
-- The errors the package throws, and the message it logs when an `onError` callback throws, begin with `@cplieger/reactive:` instead of `@cplieger/ui:`.
-- `withAsyncFeedback` always resolves and gives the button back when a renderer throws, and a button that `fn` removes from the page, or that leaves it during the hold, comes back enabled. It puts the button's own child nodes back rather than copies, so their listeners and bindings survive, and it leaves content the app wrote over the outcome alone. A call made while the previous outcome is still up starts from the button's own content. It draws nothing of its own, as [From @cplieger/reactive 3.0.0-dev.7](#from-cpliegerreactive-300-dev7) says.
+## `@cplieger/httpwire` is an optional peer
 
-The widgets, icons and stylesheets stay in `@cplieger/ui`.
+1. **`@cplieger/httpwire` is an optional peer.** Before, it was a required peer, so npm 7 and later installed it for every app, whatever subpaths it imported. Now only `@cplieger/reactive/fetch`, `/actions` and `/actions/testing` read it, and npm installs it only when the app lists it. Edit for an app that imports one of those subpaths and does not list httpwire: add `@cplieger/httpwire` to its `dependencies` at the version `npm ls @cplieger/httpwire` shows before the upgrade, 1.0.0-dev.20 or later. An app that imports only the root, `/signal`, `/dom` or `/router` stops installing httpwire and edits nothing.
 
-`@cplieger/ui` 1.x carries its own copy of the signal engine, and its widgets bind to that copy, not to this one. In an app that runs both:
+## `withAsyncFeedback` draws nothing of its own
 
-- Move every `/signal`, `/dom` and `/actions` import to `@cplieger/reactive` in one change, so the app's own code shares one graph.
-- A ui 1.x widget created under a `@cplieger/reactive` owner, such as a `createRoot` or a `bindList` row, does not end when that owner is disposed. Create it under ui 1.x's `createRoot`, or dispose it yourself.
-- ui 1.x's `untracked` does not shield reads of `@cplieger/reactive` signals, and its `isSignal` returns false for them.
+1. **`withAsyncFeedback` draws nothing of its own.** Before, it drew a default pending `<span class="spinner-sm btn-async-spinner">`, a check mark and a cross (`svg.btn-async-glyph`), and said the outcome through its own live region in the `announce` words. Now `renderPending`, `renderSuccess` and `renderError` are required, a call where one is missing rejects with a `TypeError` before the button changes, and `announce` is gone. The states, their timings, the focus rule, `aria-busy` and `data-async-status` are unchanged. Edit: pass `renderSuccess` and `renderError` beside `renderPending`, and drop `announce`. A caller that relied on the default spinner, glyphs or live region now draws them: its renderers return its own nodes, and it says the outcome through its own live region, for example from `renderSuccess` and `renderError`.
 
-## From @cplieger/reactive 2.3
+## `@cplieger/httpwire` is a peer dependency
 
-The package root exports the same names, and they behave the same. Two things changed:
+1. **`@cplieger/httpwire` is a peer dependency**, `^1.0.0-dev.20`, so an app holds one copy of it. Before, reactive pinned its own copy, and an app that pinned another version installed two. An app that does not list httpwire gets it installed as a peer by npm 7 and later; an app that pins one below 1.0.0-dev.20 gets a peer conflict, which npm 7 and later reports as `ERESOLVE` and refuses to install. Edit for such an app: move its pin to 1.0.0-dev.20 or later.
 
-- The signal and DOM functions are also importable from `@cplieger/reactive/signal` and `@cplieger/reactive/dom`, and the package adds `/fetch`, `/actions` and `/actions/testing`.
-- The errors the package throws begin with `@cplieger/reactive:` instead of `reactive:`.
+## `transportAction` lists name the codes that ran nothing
 
-## From @cplieger/reactive 2.5.0-dev.6
+1. **`transportAction` lists.** Before, a definition with `noEffect` or `preLookup` was read as an httpwire server's: an unlisted 4xx may have run, and only the retry button resent a failure. Now lists name the codes that ran nothing, and every other failure follows the plain rule. Edit: none unless a transport talks to an httpwire server. Move such a command to `apiAction` with `wireVersion`.
+2. **`keepalive` on `createFetch`.** New. Nothing changes unless you set it.
+
+## The library writes no words a person reads, and `transportAction` gains a typed result
+
+The library writes no words a person reads: an error notice carries the failure and the definition's own words, and the app words the rest from its table. `transportAction` gains a typed result. Each change below names what was before, what is now, and the edit, if any.
+
+1. **Error notices.** `configure({ error })` now receives one `ErrorNotice` (`action`, `error`, `words`, `retry`) instead of `(message, retry)`. Edit: `error: (msg, retry) => show(msg, retry)` becomes `error: (n) => show(n.words ?? wordsFor(n.action, n.error), n.retry)`, where `wordsFor` reads your words table by `n.error.code` and `n.error.mayHaveRun`.
+2. **A string `error` is shown as given.** Before, it became `"<string>: <message>"`. Edit: none for a string that says enough; word the code in a function where the person needs the reason.
+3. **No default words.** A definition with no `error` gives a notice without `words`. Edit: your notifier words it (step 1).
+4. **No may-have-run sentence in `message`.** Before, a write that may have run ended its message with "it may already be saved; check before sending it again". Edit: delete any string matching on it, and word the doubt from `error.mayHaveRun`.
+5. **`replay_window_ended`.** A keyed resend at or past its replay window fails with this code, `mayHaveRun` and `final`. Edit: add a row to your words table.
+6. **An enveloped refusal's message is the envelope's `message`.** Before, it was "The server refused the request". Edit: never show `error.message`; word `error.code`.
+7. **A definition `timeout` ends with code `timeout` and status 0 on every definition.** Before, it was `cancelled` whenever the run worded its own abort (both builders, `classifyFetchError`, a run rejecting with an `AbortError`). Such a failure now passes `retryNetwork`, which refuses `cancelled` and accepts `timeout`, so with `retryable: retryNetwork` its notice now carries a Retry button where `shouldRetry` allows one: a failure that ran nothing, or a keyed write that may have run and is not `final`. Nothing retries automatically after a timeout, as before. Edit: a check for `cancelled` after a definition timeout reads `timeout`; an app that words its own timeout from `signal.reason` can drop that code.
+8. **`transportAction<TArgs, TResult, TOp>`.** The type parameters gain `TResult` in second place. Edit: `transportAction<A, Op>` becomes `transportAction<A, void, Op>`; a result comes from `decode`, with the result type given beside the args (`transportAction<A, Result>`) or no type argument at all, since `transportAction<A>` with a value-returning `decode` is a compile error; a wrapper types its definition with the exported `TransportActionDefinition` and passes `{ ...def, command }`.
+9. **`TransportSendResult.body`.** Edit: a send function that parses the answer returns its body as `body` for `decode`, `decodeError` and `action_unresolved`.
+10. **`ErrorDecision`.** `ApiErrorDecision` is renamed. Edit: rename the import.
+11. **`withAsyncFeedback` needs `announce`.** A call without it, or with a malformed one, now rejects with a `TypeError` before the button changes; a rejection from `fn` and a renderer that throws still resolve. Edit: pass `{ success, error }` in your words, or `false`.
+12. **A throwing notifier.** It no longer rejects the dispatch. Edit: none.
+
+## An enveloped refusal's notification
+
+1. **An enveloped refusal's notification.** Before, an `apiAction` refusal whose body was an error envelope (a string `code` and `message`, with no `error` field) had the error message `HTTP <status>`, so the default notification read `Delete failed: HTTP 409`. Now its message is `The server refused the request`, and an envelope that also carries an `error` field gets the same sentence. The envelope's `message` is kept on the fetch layer's new `ApiErr.serverMessage` for developers and never shown. Edit: word each code the person can meet through an `error` function that reads `err.code`, or through `decodeError`. A write's code that ends its key, such as `account_mismatch`, never reaches `decodeError`, so word it in the `error` function.
+
+## The transport owns the account change
+
+The transport owns the account change, through the new `accountChanged()` and `onAccountChanged()` in `/fetch` ([An account change](transport.md#an-account-change)). One existing behaviour changes:
+
+1. **`onAuthLost`.** Before, each `clientRequest` answer whose code `authLostCodes` lists called `onAuthLost`, so several requests refused together called it several times. Now, once the session was seen signed in since the last account change, in this tab or another, the first such refusal calls `accountChanged()` and then `onAuthLost`. That is one account change per loss. The answers to the requests in flight at the loss are `cancelled` with `sent: true` and call neither, except a write's refusal, which keeps only its status, code and flags. The hook is called again for each later refusal on the signed-out page, such as a listener's reload, and on a page that was never seen signed in each such refusal calls only `onAuthLost`, as before. Edit: none for a hook that sends the person to sign in; a hook that shows a notice shows it once, however often it is called.
+
+## A keyed write that may have run is replayed inside its window
+
+A keyed `apiAction` or `transportAction` write that may have run, and whose request declares `replay: { windowMs }`, is now resent automatically under its key, as a read is. That holds on a plain API, an httpwire API and a transport, with lists or without. Before, it was delivered at once with its retry button. Edit: none. A server that declares `replay` must answer every resend under the key from its record for the whole window, after a 5xx and across its own restart. A server that keeps only some answers must not declare `replay`.
+
+- A replay is sent only while `retryable` allows it, the dispatch has attempts left under `retry`, and less than half the window has passed since the first send, on `performance.now()`.
+- The dispatch stays pending and keeps its optimistic state, and nothing is shown or called until it settles. A replay that succeeds is a success.
+- When the attempts run out or half the window passes, nothing more is sent. The error shows with its retry button while the window lasts, and is `final` after it.
+- A refusal is never replayed, and a first send's refusal of such a write is no longer retried automatically. A refusal is any answer of 400 or more, except a 5xx that is not the API's own and the codes `internal_error`, `timeout`, `outcome_unknown` and `idempotency_in_flight`.
+- An unkeyed write, a keyed write without `replay`, a `defineAction` `run()` and a sensitive action are still never resent automatically once it may have run.
+- httpwire's 409 `action_unresolved`, listed in `noEffect` or not, now settles the outcome `{ status: "waiting", code, detail, retryAfterMs }`, as [A write waiting on an earlier one](lifecycle.md#a-write-waiting-on-an-earlier-one) says. It is rolled back with no notification, retry button, automatic retry or `onError`. Edit: show the waiting outcome as the act in progress.
+- `keyedAction` answers an `http` or `refused` 409 `action_unresolved` `notRun`, so `canSend()` is false.
+- `pollAction` stops on a `waiting` outcome.
+- A failed answer whose error body cannot be read, or runs over `maxResponseBytes`, keeps its status with no code, or `unexpected` with `wireVersion` set. It was status 0 `network`, so a write refused that way is no longer retried as a lost reply.
+- `ActionOutcome` gains the `waiting` arm, and `ActionWaiting` is exported. Edit: a `switch` over `outcome.status` that must be exhaustive handles `waiting`.
+
+## A failed write is resent or rolled back only when it ran nothing
 
 A failed write is now resent automatically or rolled back only when its failure proves it ran nothing. A retry button is offered for such a failure, and for a keyed write that may have run while the server still replays its key. Each change below names what was before, what is now, and the edit, if any.
 
@@ -71,76 +114,35 @@ A failed write is now resent automatically or rolled back only when its failure 
 22. **A custom `run()`** must reject on a failed or abandoned write: one that returns early on abort, or returns a failed `apiPost()`'s `null`, reports the write as done.
 23. **`keyedAction`** answers `store_unavailable` on a first copy `notRun`, as httpwire's catalog flags the code as answered before the key lookup.
 
-## From @cplieger/reactive 2.5.0-dev.7
+## Subpath imports and the `@cplieger/reactive:` error prefix
 
-A keyed `apiAction` or `transportAction` write that may have run, and whose request declares `replay: { windowMs }`, is now resent automatically under its key, as a read is. That holds on a plain API, an httpwire API and a transport, with lists or without. Before, it was delivered at once with its retry button. Edit: none. A server that declares `replay` must answer every resend under the key from its record for the whole window, after a 5xx and across its own restart. A server that keeps only some answers must not declare `replay`.
+The package root exports the same names, and they behave the same. Two things changed:
 
-- A replay is sent only while `retryable` allows it, the dispatch has attempts left under `retry`, and less than half the window has passed since the first send, on `performance.now()`.
-- The dispatch stays pending and keeps its optimistic state, and nothing is shown or called until it settles. A replay that succeeds is a success.
-- When the attempts run out or half the window passes, nothing more is sent. The error shows with its retry button while the window lasts, and is `final` after it.
-- A refusal is never replayed, and a first send's refusal of such a write is no longer retried automatically. A refusal is any answer of 400 or more, except a 5xx that is not the API's own and the codes `internal_error`, `timeout`, `outcome_unknown` and `idempotency_in_flight`.
-- An unkeyed write, a keyed write without `replay`, a `defineAction` `run()` and a sensitive action are still never resent automatically once it may have run.
-- httpwire's 409 `action_unresolved`, listed in `noEffect` or not, now settles the outcome `{ status: "waiting", code, detail, retryAfterMs }`, as [A write waiting on an earlier one](lifecycle.md#a-write-waiting-on-an-earlier-one) says. It is rolled back with no notification, retry button, automatic retry or `onError`. Edit: show the waiting outcome as the act in progress.
-- `keyedAction` answers an `http` or `refused` 409 `action_unresolved` `notRun`, so `canSend()` is false.
-- `pollAction` stops on a `waiting` outcome.
-- A failed answer whose error body cannot be read, or runs over `maxResponseBytes`, keeps its status with no code, or `unexpected` with `wireVersion` set. It was status 0 `network`, so a write refused that way is no longer retried as a lost reply.
-- `ActionOutcome` gains the `waiting` arm, and `ActionWaiting` is exported. Edit: a `switch` over `outcome.status` that must be exhaustive handles `waiting`.
+- The signal and DOM functions are also importable from `@cplieger/reactive/signal` and `@cplieger/reactive/dom`, and the package adds `/fetch`, `/actions` and `/actions/testing`.
+- The errors the package throws begin with `@cplieger/reactive:` instead of `reactive:`.
 
-## From @cplieger/reactive 2.5.0-dev.9
+## The app foundation moves out of `@cplieger/ui` 1.x
 
-The transport owns the account change, through the new `accountChanged()` and `onAccountChanged()` in `/fetch` ([An account change](transport.md#an-account-change)). One existing behaviour changes:
+`@cplieger/reactive` 2.4 holds the app foundation that `@cplieger/ui` 1.x carried beside its widgets: signals, the DOM helpers, typed requests and server actions. This section is for code that imports them from `@cplieger/ui`.
 
-1. **`onAuthLost`.** Before, each `clientRequest` answer whose code `authLostCodes` lists called `onAuthLost`, so several requests refused together called it several times. Now, once the session was seen signed in since the last account change, in this tab or another, the first such refusal calls `accountChanged()` and then `onAuthLost`. That is one account change per loss. The answers to the requests in flight at the loss are `cancelled` with `sent: true` and call neither, except a write's refusal, which keeps only its status, code and flags. The hook is called again for each later refusal on the signed-out page, such as a listener's reload, and on a page that was never seen signed in each such refusal calls only `onAuthLost`, as before. Edit: none for a hook that sends the person to sign in; a hook that shows a notice shows it once, however often it is called.
+| Earlier import | Import from |
+| --- | --- |
+| `@cplieger/ui` | `@cplieger/reactive` |
+| `@cplieger/ui/signal` | `@cplieger/reactive/signal` |
+| `@cplieger/ui/dom` | `@cplieger/reactive/dom` |
+| `@cplieger/ui/fetch` | `@cplieger/reactive/fetch` |
+| `@cplieger/ui/actions` | `@cplieger/reactive/actions` |
+| `@cplieger/ui/actions/testing` | `@cplieger/reactive/actions/testing` |
 
-## From @cplieger/reactive 2.5.0-dev.10
+The exported names are the same, and so is their behaviour, with two exceptions:
 
-1. **An enveloped refusal's notification.** Before, an `apiAction` refusal whose body was an error envelope (a string `code` and `message`, with no `error` field) had the error message `HTTP <status>`, so the default notification read `Delete failed: HTTP 409`. Now its message is `The server refused the request`, and an envelope that also carries an `error` field gets the same sentence. The envelope's `message` is kept on the fetch layer's new `ApiErr.serverMessage` for developers and never shown. Edit: word each code the person can meet through an `error` function that reads `err.code`, or through `decodeError`. A write's code that ends its key, such as `account_mismatch`, never reaches `decodeError`, so word it in the `error` function.
+- The errors the package throws, and the message it logs when an `onError` callback throws, begin with `@cplieger/reactive:` instead of `@cplieger/ui:`.
+- `withAsyncFeedback` always resolves and gives the button back when a renderer throws, and a button that `fn` removes from the page, or that leaves it during the hold, comes back enabled. It puts the button's own child nodes back rather than copies, so their listeners and bindings survive, and it leaves content the app wrote over the outcome alone. A call made while the previous outcome is still up starts from the button's own content. It draws nothing of its own, as [`withAsyncFeedback` draws nothing of its own](#withasyncfeedback-draws-nothing-of-its-own) says.
 
-## From @cplieger/reactive 2.5.0-dev.12
+The widgets, icons and stylesheets stay in `@cplieger/ui`.
 
-The library writes no words a person reads: an error notice carries the failure and the definition's own words, and the app words the rest from its table. `transportAction` gains a typed result. Each change below names what was before, what is now, and the edit, if any.
+`@cplieger/ui` 1.x carries its own copy of the signal engine, and its widgets bind to that copy, not to this one. In an app that runs both:
 
-1. **Error notices.** `configure({ error })` now receives one `ErrorNotice` (`action`, `error`, `words`, `retry`) instead of `(message, retry)`. Edit: `error: (msg, retry) => show(msg, retry)` becomes `error: (n) => show(n.words ?? wordsFor(n.action, n.error), n.retry)`, where `wordsFor` reads your words table by `n.error.code` and `n.error.mayHaveRun`.
-2. **A string `error` is shown as given.** Before, it became `"<string>: <message>"`. Edit: none for a string that says enough; word the code in a function where the person needs the reason.
-3. **No default words.** A definition with no `error` gives a notice without `words`. Edit: your notifier words it (step 1).
-4. **No may-have-run sentence in `message`.** Before, a write that may have run ended its message with "it may already be saved; check before sending it again". Edit: delete any string matching on it, and word the doubt from `error.mayHaveRun`.
-5. **`replay_window_ended`.** A keyed resend at or past its replay window fails with this code, `mayHaveRun` and `final`. Edit: add a row to your words table.
-6. **An enveloped refusal's message is the envelope's `message`.** Before, it was "The server refused the request". Edit: never show `error.message`; word `error.code`.
-7. **A definition `timeout` ends with code `timeout` and status 0 on every definition.** Before, it was `cancelled` whenever the run worded its own abort (both builders, `classifyFetchError`, a run rejecting with an `AbortError`). Such a failure now passes `retryNetwork`, which refuses `cancelled` and accepts `timeout`, so with `retryable: retryNetwork` its notice now carries a Retry button where `shouldRetry` allows one: a failure that ran nothing, or a keyed write that may have run and is not `final`. Nothing retries automatically after a timeout, as before. Edit: a check for `cancelled` after a definition timeout reads `timeout`; an app that words its own timeout from `signal.reason` can drop that code.
-8. **`transportAction<TArgs, TResult, TOp>`.** The type parameters gain `TResult` in second place. Edit: `transportAction<A, Op>` becomes `transportAction<A, void, Op>`; a result comes from `decode`, with the result type given beside the args (`transportAction<A, Result>`) or no type argument at all, since `transportAction<A>` with a value-returning `decode` is a compile error; a wrapper types its definition with the exported `TransportActionDefinition` and passes `{ ...def, command }`.
-9. **`TransportSendResult.body`.** Edit: a send function that parses the answer returns its body as `body` for `decode`, `decodeError` and `action_unresolved`.
-10. **`ErrorDecision`.** `ApiErrorDecision` is renamed. Edit: rename the import.
-11. **`withAsyncFeedback` needs `announce`.** A call without it, or with a malformed one, now rejects with a `TypeError` before the button changes; a rejection from `fn` and a renderer that throws still resolve. Edit: pass `{ success, error }` in your words, or `false`.
-12. **A throwing notifier.** It no longer rejects the dispatch. Edit: none.
-
-## From @cplieger/reactive 3.0.0-dev.2
-
-1. **`transportAction` lists.** Before, a definition with `noEffect` or `preLookup` was read as an httpwire server's: an unlisted 4xx may have run, and only the retry button resent a failure. Now lists name the codes that ran nothing, and every other failure follows the plain rule. Edit: none unless a transport talks to an httpwire server. Move such a command to `apiAction` with `wireVersion`.
-2. **`keepalive` on `createFetch`.** New. Nothing changes unless you set it.
-
-## From @cplieger/reactive 3.0.0-dev.3
-
-1. **`@cplieger/httpwire` is a peer dependency**, `^1.0.0-dev.20`, so an app holds one copy of it. Before, reactive pinned its own copy, and an app that pinned another version installed two. An app that does not list httpwire gets it installed as a peer by npm 7 and later; an app that pins one below 1.0.0-dev.20 gets a peer conflict, which npm 7 and later reports as `ERESOLVE` and refuses to install. Edit for such an app: move its pin to 1.0.0-dev.20 or later.
-
-## From @cplieger/reactive 3.0.0-dev.7
-
-1. **`withAsyncFeedback` draws nothing of its own.** Before, it drew a default pending `<span class="spinner-sm btn-async-spinner">`, a check mark and a cross (`svg.btn-async-glyph`), and said the outcome through its own live region in the `announce` words. Now `renderPending`, `renderSuccess` and `renderError` are required, a call where one is missing rejects with a `TypeError` before the button changes, and `announce` is gone. The states, their timings, the focus rule, `aria-busy` and `data-async-status` are unchanged. Edit: pass `renderSuccess` and `renderError` beside `renderPending`, and drop `announce`. A caller that relied on the default spinner, glyphs or live region now draws them: its renderers return its own nodes, and it says the outcome through its own live region, for example from `renderSuccess` and `renderError`.
-
-## From @cplieger/reactive 3.0.0-dev.8
-
-1. **`@cplieger/httpwire` is an optional peer.** Before, it was a required peer, so npm 7 and later installed it for every app, whatever subpaths it imported. Now only `@cplieger/reactive/fetch`, `/actions` and `/actions/testing` read it, and npm installs it only when the app lists it. Edit for an app that imports one of those subpaths and does not list httpwire: add `@cplieger/httpwire` to its `dependencies` at the version `npm ls @cplieger/httpwire` shows before the upgrade, 1.0.0-dev.20 or later. An app that imports only the root, `/signal`, `/dom` or `/router` stops installing httpwire and edits nothing.
-
-## From @cplieger/reactive 3.0.0-dev.9
-
-`withAsyncFeedback` moves to `/dom` and follows one rule for every control: the button stays enabled and keeps focus, `busy` shows only past 150 milliseconds, a failure passes through to the caller, and the host draws each state from `data-async-status` or `draw`. [Button feedback with withAsyncFeedback](dom.md#button-feedback-with-withasyncfeedback) has the rule. Each change below names what was before, what is now, and the edit.
-
-1. **`withAsyncFeedback` moves to `@cplieger/reactive/dom`.** Before, it and `AsyncFeedbackOptions` were exported from `@cplieger/reactive/actions`. Now they are exported from `@cplieger/reactive/dom` and the package root, beside the new `AsyncStatus` type and `ASYNC_TIMING`, and `/actions` no longer exports them. Edit: import them from `@cplieger/reactive/dom`. An app that imported `/actions` only for the cycle, and imports neither `/fetch` nor `/actions/testing`, can drop `@cplieger/httpwire` from its dependencies.
-2. **`renderPending` is removed.** Before, its node replaced the button's content from the press until `fn` settled. Now the cycle changes no content: the state is `pending` from the press and `busy` once the work has run 150 milliseconds, held at least 400 milliseconds once shown. Edit: style `[data-async-status="busy"]` in CSS, or pass `draw` and put the node in when it receives `"busy"` and take it out on any other status.
-3. **`renderSuccess` is removed.** Before, its node replaced the content after a success. Edit: style `[data-async-status="success"]`, or put the node in from `draw` on `"success"` and take it out on any other status.
-4. **`renderError` is removed, and a failure rejects.** Before, a rejection from `fn` showed the error node, `data-async-status` was `error`, and the call resolved. Now the button goes back to rest at once, `error` is never written, and the call rejects with the same reason. Edit: catch the rejection at every call, since a `void withAsyncFeedback(...)` now leaves it unhandled, and show the error in text where the app shows its other errors. Delete any style or test for `[data-async-status="error"]`.
-5. **`keepLabel` is removed.** Before, `keepLabel: true` put the pending node before the label. Edit: put the node beside the label from `draw`.
-6. **`target` is removed.** Before, `target` ran the cycle on one child element. Edit: change that child from `draw`.
-7. **`resetMs` is removed.** Before, the outcome node stayed `resetMs` milliseconds, 1200 by default, and a value of 0 or less kept it with `data-async-status` left on the button. Now `success` shows for `successHold` milliseconds, 1600 by default, and a value of 0 or less goes straight to rest. Edit: rename `resetMs` to `successHold`. A caller that kept the outcome up with 0 or less keeps its done look itself once the call resolves `true`.
-8. **The button stays enabled and keeps focus.** Before, it was disabled while `fn` ran, and focus went back to it at the end only when nothing else had taken it. Now the cycle never sets `disabled` or `aria-disabled` and never moves focus, and a press while `pending` or `busy` still does nothing. Edit: a style or test that read `disabled` or `:disabled` reads `data-async-status` instead.
-9. **`aria-busy` is set only while `busy`.** Before, `aria-busy="true"` was set from the press until `fn` settled. Now it is set from 150 milliseconds, while the state is `busy`. Edit: code that reads `aria-busy="true"` to tell a button mid-run reads `data-async-status`, which is set from the press.
-10. **The call resolves a boolean.** Before, it resolved `undefined` once the outcome showed. Now it resolves `true` once the work succeeded, after any busy hold, and `false` when the press was ignored. Edit: none, unless the caller needs to know whether the work ran.
+- Move every `/signal`, `/dom` and `/actions` import to `@cplieger/reactive` in one change, so the app's own code shares one graph.
+- A ui 1.x widget created under a `@cplieger/reactive` owner, such as a `createRoot` or a `bindList` row, does not end when that owner is disposed. Create it under ui 1.x's `createRoot`, or dispose it yourself.
+- ui 1.x's `untracked` does not shield reads of `@cplieger/reactive` signals, and its `isSignal` returns false for them.
