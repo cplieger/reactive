@@ -5,6 +5,7 @@ import * as reactive from "./index.js";
 it("exports exactly the documented runtime surface, with no getOwner", () => {
   expect(Object.keys(reactive).sort()).toEqual(
     [
+      "ASYNC_TIMING",
       "KEY_ATTR",
       "SignalMap",
       "batch",
@@ -31,6 +32,7 @@ it("exports exactly the documented runtime surface, with no getOwner", () => {
       "touch",
       "trackHandler",
       "untracked",
+      "withAsyncFeedback",
     ].sort(),
   );
 });
