@@ -52,21 +52,6 @@ Without a DOM, the pause and the focus refresh are skipped and the loop polls on
 - The binding removes itself when a later change of pending state finds the element detached from the DOM. An element that is detached and attached again between two such changes, for example by a list that reuses nodes, keeps its binding.
 - A binding made under an [owner](signals.md#owners), such as `createRoot`, a `bindList` row or an effect created under one, ends with that owner and restores the element, as the returned function does.
 
-## Button feedback
-
-`withAsyncFeedback(button, fn, options)` runs `fn` through the button's busy, outcome and rest cycle. It draws nothing of its own: `renderPending`, `renderSuccess` and `renderError` are required, and each returns a fresh node, for the pending state, a success and a failure. The button's own child nodes go back at rest, the same nodes with their listeners and bindings, not copies. Content the app writes over the outcome node stays: the original nodes go back only while that node is still in the button.
-
-- While `fn` runs, the button is disabled, `aria-busy="true"` and `data-async-status="pending"`. A second click during that time is ignored. A call made while the previous outcome is still up takes it down first.
-- When `fn` settles, `aria-busy` goes back to the button's own value, and `data-async-status` is `success` or `error` while the outcome node shows. At rest, the button's own `disabled` comes back and `data-async-status` is removed.
-- A button that had focus gets it back when it is enabled again, unless focus has moved to another element meanwhile.
-- A rejection from `fn` shows the `renderError` node. `withAsyncFeedback` itself resolves, even when a renderer throws: the error is logged, and the button goes back to its content and is enabled again. A call where any renderer is missing or not a function rejects with a `TypeError` before the button changes.
-- `resetMs` is how long the outcome node stays, 1200 milliseconds by default. A value of 0 or less keeps it, re-enables the button and leaves `data-async-status` on it.
-- `keepLabel: true` puts the pending node before the label instead of replacing it.
-- `target` runs the whole cycle on one child element, and leaves the label and other children alone. With `target`, each renderer returns one element or text node; a fragment is refused like a renderer that throws.
-- Without `target`, a renderer may return a fragment, and its nodes go into one `<span>` styled `display: contents`.
-- A button that `fn` removes from the page shows no outcome, and gets its content back and is enabled again. A button that leaves the page while its outcome is up gets the same at the end of the hold. Either way it works if the app puts it back.
-- The package ships no stylesheet and announces nothing. An app that wants the outcome heard says it through its own live region, for example from `renderSuccess` and `renderError`.
-
 ## Watching actions
 
 - `subscribeToActions(listener)` receives every state change of every action, and `subscribeByName(name, listener)` those of one action. Each returns an unsubscribe function.
@@ -78,7 +63,7 @@ The log keeps each dispatch's arguments and result in memory, and every listener
 
 ## Running without a DOM
 
-`bindLoadingState` and `withAsyncFeedback` read `document` and throw without a DOM. Everything else checks for `window` and `document` first, so in Node an action still defines, dispatches, retries and polls. Node skips three browser behaviors. A retry does not wait for the browser to come back online, `pollAction` neither pauses nor refreshes on focus, and nothing is cancelled on page unload.
+`bindLoadingState` reads `document` and throws without a DOM. Everything else checks for `window` and `document` first, so in Node an action still defines, dispatches, retries and polls. Node skips three browser behaviors. A retry does not wait for the browser to come back online, `pollAction` neither pauses nor refreshes on focus, and nothing is cancelled on page unload.
 
 ## Testing
 

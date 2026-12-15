@@ -87,7 +87,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 | --- | --- |
 | `@cplieger/reactive` | everything in `/signal` and `/dom` |
 | `@cplieger/reactive/signal` | signals, computed values, effects, owners, resources, stores, collections and the event bus |
-| `@cplieger/reactive/dom` | `el`, `reconcile`, `bindList`, `patch`, `trackHandler`, `steady` and `focusedChild` |
+| `@cplieger/reactive/dom` | `el`, `reconcile`, `bindList`, `patch`, `trackHandler`, `steady`, `focusedChild`, `withAsyncFeedback` and `ASYNC_TIMING` |
 | `@cplieger/reactive/fetch` | typed JSON requests, and the client transport for an API built on httpwire |
 | `@cplieger/reactive/actions` | server actions |
 | `@cplieger/reactive/actions/testing` | `resetActionFramework` for tests |
@@ -99,10 +99,10 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 
 - Signals, from `/signal` or the root: `signal`, `computed`, `effect`, `batch`, `untracked`, `touch`, `on`, `subscribe`, `isSignal`, `isComputed`, `setEffectErrorHandler`, `createRoot`, `runWithOwner` and `resource`.
 - State, from `/signal` or the root: `createStore`, `SignalMap`, `createCollection` and `createBus`.
-- DOM, from `/dom` or the root: `el`, `reconcile`, `KEY_ATTR`, `bindList`, `patch`, `trackHandler`, and the keyed reorder's `steady` and `focusedChild`.
+- DOM, from `/dom` or the root: `el`, `reconcile`, `KEY_ATTR`, `bindList`, `patch`, `trackHandler`, the keyed reorder's `steady` and `focusedChild`, and `withAsyncFeedback` (a button's pending, busy, success and rest cycle, which keeps the button enabled and focused) with its timings `ASYNC_TIMING`.
 - Requests, from `/fetch`: `createFetch` with its `apiGet`, `apiPost`, `apiPut`, `apiPatch` and `apiDelete` helpers, `withTimeout`, `API_TIMEOUT_MS`, the `RedirectMode` type of the `redirect` setting, and `parseRetryAfter` with `RETRY_AFTER_CAP_MS`, which read a `Retry-After` header's wait, capped only on request. A refused redirect fails with the code `redirect` and status 0. `HttpMethod` includes `HEAD` and `OPTIONS`. An instance given `wireVersion` checks each answer's `Wire-Version`, and fails an answer from elsewhere with the code `unexpected`. The `keepalive` request option sends a request that outlives the page, its body at most 64 KiB.
 - The client transport, from `/fetch`: `configureClient`, `clientRequest`, `accountHintOf`, `accountChanged`, `onAccountChanged`, `keyedAction` and `newIdempotencyKey`. They are new in 2.5.0-dev and can still change before 2.5.0.
-- Actions, from `/actions`: `configure`, `configureApi`, `configureTransport`, `defineAction`, `apiAction`, `transportAction`, the errors and retry policy `ActionError`, `hasErrorString`, `classifyFetchError`, `retryNetwork` and `RETRY_STANDARD`, the idempotency names `IDEMPOTENCY_HEADER` and `IDEMPOTENCY_COMMAND_FIELD`, the helpers `debouncedDispatch`, `pollAction`, `pollUntil`, `bindLoadingState`, `withAsyncFeedback` (a button's busy, outcome and rest cycle, drawn by its required `renderPending`, `renderSuccess` and `renderError`) and `registerCleanup`, and the state reads `isPending`, `pendingCount`, `subscribeToActions`, `subscribeByName` and `getActionLog`.
+- Actions, from `/actions`: `configure`, `configureApi`, `configureTransport`, `defineAction`, `apiAction`, `transportAction`, the errors and retry policy `ActionError`, `hasErrorString`, `classifyFetchError`, `retryNetwork` and `RETRY_STANDARD`, the idempotency names `IDEMPOTENCY_HEADER` and `IDEMPOTENCY_COMMAND_FIELD`, the helpers `debouncedDispatch`, `pollAction`, `pollUntil`, `bindLoadingState` and `registerCleanup`, and the state reads `isPending`, `pendingCount`, `subscribeToActions`, `subscribeByName` and `getActionLog`.
 - Routing, from `/router`: `defineRoutes`, `query`, `queryAll`, `codec` with `oneOf`, `text`, `int`, `flag` and `localPath`, and `startRouter`, whose router has `current`, `go`, `guard`, `shown` and `bindDialog`.
 
 The full reference, generated from the doc comments, is on [JSR](https://jsr.io/@cplieger/reactive/doc).
