@@ -12,10 +12,12 @@ export type AsyncStatus = "pending" | "busy" | "success" | "rest";
 
 /** Options for {@link withAsyncFeedback}. */
 export interface AsyncFeedbackOptions {
-  /** Called on each state change, after `data-async-status` and `aria-busy` are written. A throw
-   *  is logged with `console.error` and the cycle goes on. */
+  /** Called on each state change, after `data-async-status` and `aria-busy` are written. Each
+   *  call's `draw` ends on `rest`, a press during `success` included. A throw is logged with
+   *  `console.error` and the cycle goes on. */
   readonly draw?: (status: AsyncStatus) => void;
-  /** How long `success` shows, in ms; 0 goes from busy straight to rest. Default 1600. */
+  /** How long `success` shows, in finite ms up to 2147483647; 0 or less goes straight to rest.
+   *  Default 1600. A host that keeps its own done look up passes 0. */
   readonly successHold?: number;
   /** Aborting puts the button back at rest. */
   readonly signal?: AbortSignal;
@@ -27,7 +29,7 @@ interface Run {
   readonly signal: AbortSignal | undefined;
   readonly onAbort: () => void;
   timer: ReturnType<typeof setTimeout> | undefined;
-  /** Ends the busy hold early; set while the work has settled and the hold has not. */
+  /** Resolves the wait on the busy hold; set while the work has settled and the hold has not. */
   release: (() => void) | undefined;
   holdOver: boolean;
 }
@@ -53,14 +55,12 @@ function show(btn: HTMLButtonElement, run: Run, status: AsyncStatus): void {
   }
 }
 
-function end(btn: HTMLButtonElement, run: Run, drawRest: boolean): void {
+function end(btn: HTMLButtonElement, run: Run): void {
   clearTimeout(run.timer);
   run.release?.();
   run.signal?.removeEventListener("abort", run.onAbort);
   runs.delete(btn);
-  if (drawRest) {
-    show(btn, run, "rest");
-  }
+  show(btn, run, "rest");
 }
 
 /** Run `work` through the button's pending, busy, success and rest cycle (`ASYNC_TIMING`). The
@@ -76,12 +76,16 @@ export async function withAsyncFeedback(
   opts: AsyncFeedbackOptions = {},
 ): Promise<boolean> {
   const signal = opts.signal;
-  const current = runs.get(btn);
-  if (signal?.aborted === true || (current !== undefined && current.status !== "success")) {
+  if (signal?.aborted === true) {
     return false;
   }
-  if (current !== undefined) {
-    end(btn, current, false);
+  const current = runs.get(btn);
+  if (current?.status === "success") {
+    end(btn, current);
+  }
+  // A rest draw can press the button again, so check ownership after ending success.
+  if (runs.has(btn)) {
+    return false;
   }
 
   const run: Run = {
@@ -89,9 +93,7 @@ export async function withAsyncFeedback(
     draw: opts.draw,
     signal,
     onAbort: () => {
-      if (runs.get(btn) === run) {
-        end(btn, run, true);
-      }
+      end(btn, run);
     },
     timer: undefined,
     release: undefined,
@@ -99,22 +101,22 @@ export async function withAsyncFeedback(
   };
   const live = (): boolean => runs.get(btn) === run;
   runs.set(btn, run);
-  signal?.addEventListener("abort", run.onAbort, { once: true });
-  show(btn, run, "pending");
+  signal?.addEventListener("abort", run.onAbort);
+  // Each timer is set before the show() that draws, so a draw that ends the run clears it.
   run.timer = setTimeout(() => {
-    show(btn, run, "busy");
     run.timer = setTimeout(() => {
-      run.timer = undefined;
       run.holdOver = true;
       run.release?.();
     }, ASYNC_TIMING.busyMin);
+    show(btn, run, "busy");
   }, ASYNC_TIMING.busyDelay);
+  show(btn, run, "pending");
 
   try {
     await work();
   } catch (e) {
     if (live()) {
-      end(btn, run, true);
+      end(btn, run);
     }
     throw e;
   }
@@ -131,12 +133,12 @@ export async function withAsyncFeedback(
   clearTimeout(run.timer);
   const hold = opts.successHold ?? ASYNC_TIMING.successHold;
   if (hold > 0) {
-    show(btn, run, "success");
     run.timer = setTimeout(() => {
-      end(btn, run, true);
+      end(btn, run);
     }, hold);
+    show(btn, run, "success");
   } else {
-    end(btn, run, true);
+    end(btn, run);
   }
   return true;
 }

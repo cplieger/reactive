@@ -170,6 +170,15 @@ describe("withAsyncFeedback", () => {
     expect(drawn.map((d) => d.status)).toEqual(["pending", "busy", "rest"]);
   });
 
+  it("skips success with a negative successHold", async () => {
+    const { btn, draw, drawn } = setup();
+    await expect(
+      withAsyncFeedback(btn, () => Promise.resolve(), { draw, successHold: -1 }),
+    ).resolves.toBe(true);
+    expect(statusOf(btn)).toBeNull();
+    expect(drawn.map((d) => d.status)).toEqual(["pending", "rest"]);
+  });
+
   it("writes data-async-status and aria-busy before each draw, aria-busy only while busy", async () => {
     const { btn, draw, drawn } = setup();
     const w = deferred();
@@ -232,7 +241,7 @@ describe("withAsyncFeedback", () => {
     expect(second).not.toHaveBeenCalled();
   });
 
-  it("ends success on a press there and starts the next run without a rest", async () => {
+  it("ends success on a press there, drawing rest, and starts the next run", async () => {
     const { btn, draw, drawn } = setup();
     await withAsyncFeedback(btn, () => Promise.resolve(), { draw });
     await vi.advanceTimersByTimeAsync(successHold - 100);
@@ -244,7 +253,18 @@ describe("withAsyncFeedback", () => {
     expect(statusOf(btn)).toBe("pending");
     await vi.advanceTimersByTimeAsync(busyDelay - 100);
     expect(statusOf(btn)).toBe("busy");
-    expect(drawn.map((d) => d.status)).toEqual(["pending", "success", "pending", "busy"]);
+    expect(drawn.map((d) => d.status)).toEqual(["pending", "success", "rest", "pending", "busy"]);
+  });
+
+  it("ends each call's draw on rest when a press takes over its success", async () => {
+    const { btn } = setup();
+    const first: AsyncStatus[] = [];
+    const second: AsyncStatus[] = [];
+    await withAsyncFeedback(btn, () => Promise.resolve(), { draw: (s) => first.push(s) });
+    void withAsyncFeedback(btn, deferred().work, { draw: (s) => second.push(s) });
+    await vi.advanceTimersByTimeAsync(busyDelay);
+    expect(first).toEqual(["pending", "success", "rest"]);
+    expect(second).toEqual(["pending", "busy"]);
   });
 
   it("goes back to rest at once on failure and rejects with the same reason", async () => {
@@ -323,6 +343,26 @@ describe("withAsyncFeedback", () => {
     error.mockRestore();
   });
 
+  it("keeps a run started from a success draw busy, with its own presses ignored", async () => {
+    const { btn } = setup();
+    const next = deferred();
+    let pressed = false;
+    const draw = (status: AsyncStatus): void => {
+      if (status === "success" && !pressed) {
+        pressed = true;
+        void withAsyncFeedback(btn, next.work);
+      }
+    };
+    await expect(withAsyncFeedback(btn, () => Promise.resolve(), { draw })).resolves.toBe(true);
+    expect(next.work).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(successHold);
+    expect(statusOf(btn)).toBe("busy");
+    expect(btn.getAttribute("aria-busy")).toBe("true");
+    const third = vi.fn(() => Promise.resolve());
+    await expect(withAsyncFeedback(btn, third)).resolves.toBe(false);
+    expect(third).not.toHaveBeenCalled();
+  });
+
   it("runs each button's cycle on its own", async () => {
     const a = setup();
     const b = setup();
@@ -359,6 +399,26 @@ describe("withAsyncFeedback", () => {
       await vi.advanceTimersByTimeAsync(busyMin + successHold);
       expect(statusOf(btn)).toBeNull();
       expect(drawn.map((d) => d.status)).toEqual(["pending", "rest"]);
+    });
+
+    it("rests for good when draw aborts the signal on pending", async () => {
+      const { btn } = setup();
+      const ctl = new AbortController();
+      const w = deferred();
+      const draw = (status: AsyncStatus): void => {
+        if (status === "pending") {
+          ctl.abort();
+        }
+      };
+      const run = withAsyncFeedback(btn, w.work, { draw, signal: ctl.signal });
+      await vi.advanceTimersByTimeAsync(busyDelay);
+      expect(statusOf(btn)).toBeNull();
+      expect(btn.hasAttribute("aria-busy")).toBe(false);
+      w.resolve();
+      await expect(run).resolves.toBe(true);
+      await vi.advanceTimersByTimeAsync(busyMin + successHold);
+      expect(statusOf(btn)).toBeNull();
+      expect(btn.hasAttribute("aria-busy")).toBe(false);
     });
 
     it("lets a press after the abort start the next run while the first work runs", async () => {
@@ -427,6 +487,7 @@ describe("withAsyncFeedback", () => {
       expect(drawn.map((d) => d.status)).toEqual([
         "pending",
         "success",
+        "rest",
         "pending",
         "success",
         "rest",
