@@ -241,6 +241,8 @@ describe("withAsyncFeedback", () => {
     expect(w.work).toHaveBeenCalledOnce();
     expect(statusOf(btn)).toBe("pending");
     await vi.advanceTimersByTimeAsync(100);
+    expect(statusOf(btn)).toBe("pending");
+    await vi.advanceTimersByTimeAsync(busyDelay - 100);
     expect(statusOf(btn)).toBe("busy");
     expect(drawn.map((d) => d.status)).toEqual(["pending", "success", "pending", "busy"]);
   });
