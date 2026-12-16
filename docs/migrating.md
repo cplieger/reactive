@@ -4,12 +4,10 @@ This page lists, newest first, what each change to `@cplieger/reactive` asks you
 
 ## Route codecs read values as httpwire's server binds them
 
-`codec.text` bounds its length in UTF-8 bytes, `codec.bool()` reads a boolean, and `queryAll` can keep every occurrence in order, so a route takes the values the Go handler behind it takes, in the same order. Where the server refuses a request for one bad occurrence, the router drops that occurrence and lists it in `dropped`. [Codecs](router.md#codecs) has the table.
+`codec.text` bounds a value in UTF-8 bytes, as httpwire's binder does, and a route refuses to write a value with a lone surrogate. [Codecs](router.md#codecs) lists every codec, the new `codec.bool()` and `queryAll(codec, { ordered: true })` included.
 
-1. **`codec.text({ max })` is removed.** Before, `max` counted UTF-16 code units, so `é` counted 1 and an emoji 2. Now `minBytes` and `maxBytes` count UTF-8 bytes, inclusive, as httpwire's binder does, so `é` counts 2 and an emoji 4, and a string with a lone surrogate, which has no UTF-8 form, is refused. Edit: replace `max: n` with `maxBytes: n` where the server's limit is in bytes, and recheck `n` for text outside ASCII. TypeScript reports a `max` written in the call.
-2. **`codec.text` and `codec.int` refuse bad bounds.** Before, they took any number as a bound. Now they throw `RangeError` when the table is declared, for a bound that is not a safe integer, a byte bound below 0, or a lower bound above the upper one. Edit: none for a table whose bounds are safe integers in order.
-3. **`codec.bool()` is new.** It reads `"true"` or `"false"` exactly. Edit: none. `codec.flag()` still reads `"1"` for a key that is set or absent.
-4. **`queryAll(codec, { ordered: true })` is new.** It reads every occurrence in the order sent, repeats included, and `href` writes the list in its order. Edit: none. `queryAll(codec)` still reads a set in formatted order.
+1. `codec.text({ max })` is removed. Before, `max` counted UTF-16 code units, so `é` counted 1 and an emoji 2. Now `minBytes` and `maxBytes` count UTF-8 bytes, inclusive, so `é` counts 2 and an emoji 4. Edit: replace `max: n` with `maxBytes: n` where the server's limit is in bytes, and recheck `n` for text outside ASCII. TypeScript reports `max` only in an object literal written in the call, so also search options objects built elsewhere.
+2. A value with a lone surrogate is refused. Before, `codec.text`, `codec.oneOf` and `codec.localPath` took one, and `href` threw `URIError` for one in a path or wrote it in the query as U+FFFD. Now those codecs refuse it, and `href` and `defineRoutes` throw `TypeError` for one in any value, path or query key. Edit: an app that cuts user text into a route value cuts it at code points, for example with `Array.from(text).slice(0, n).join("")`.
 
 ## `withAsyncFeedback` moves to `/dom` under one rule for every control
 

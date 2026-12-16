@@ -4,34 +4,23 @@ export interface Codec<T> {
   format(v: T): string;
 }
 
-/** Takes exactly the listed values. */
+/** Takes exactly the listed values, a listed one with a lone surrogate excepted. */
 function oneOf<const T extends string>(values: readonly T[]): Codec<T> {
   const set: ReadonlySet<string> = new Set(values);
   return {
-    parse: (v) => (set.has(v) ? (v as T) : undefined),
+    parse: (v) => (set.has(v) && v.isWellFormed() ? (v as T) : undefined),
     format: (v) => v,
   };
 }
 
-/** Throws for bounds a codec cannot hold: a value outside `[floor, MAX_SAFE_INTEGER]` or `lo` above `hi`. */
-function bounded(name: string, lo: number, hi: number, floor: number): void {
-  if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo < floor || lo > hi) {
-    throw new RangeError(
-      `codec.${name}: the bounds must be safe integers from ${String(floor)}, low to high`,
-    );
-  }
-}
-
 const utf8 = new TextEncoder();
-// A lone surrogate has no UTF-8 form, so httpwire's binder never takes it.
-const lone = /\p{Cs}/u;
 
 /** Takes a well-formed string of `minBytes` to `maxBytes` UTF-8 bytes, inclusive, as httpwire's binder counts them, that `pattern` matches. */
 function text(
   opts: { readonly minBytes?: number; readonly maxBytes?: number; readonly pattern?: RegExp } = {},
 ): Codec<string> {
-  const { minBytes: min = 0, maxBytes: max = Number.MAX_SAFE_INTEGER } = opts;
-  bounded("text", min, max, 0);
+  const min = opts.minBytes ?? 0;
+  const max = opts.maxBytes ?? Infinity;
   // A g or y flag makes test() resume from lastIndex, so equal values would alternate.
   const pattern =
     opts.pattern === undefined
@@ -40,9 +29,8 @@ function text(
   return {
     parse: (v) => {
       const bytes = utf8.encode(v).length;
-      return !lone.test(v) && bytes >= min && bytes <= max && (pattern === null || pattern.test(v))
-        ? v
-        : undefined;
+      const fits = v.isWellFormed() && bytes >= min && bytes <= max;
+      return fits && (pattern === null || pattern.test(v)) ? v : undefined;
     },
     format: (v) => v,
   };
@@ -52,8 +40,8 @@ const decimal = /^(?:0|-?[1-9][0-9]*)$/;
 
 /** Takes a safe integer within `min` and `max`, inclusive, written as canonical decimal only. */
 function int(opts: { readonly min?: number; readonly max?: number } = {}): Codec<number> {
-  const { min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER } = opts;
-  bounded("int", min, max, Number.MIN_SAFE_INTEGER);
+  const min = opts.min ?? Number.MIN_SAFE_INTEGER;
+  const max = opts.max ?? Number.MAX_SAFE_INTEGER;
   return {
     parse: (v) => {
       if (!decimal.test(v)) {
@@ -85,10 +73,13 @@ function flag(): Codec<true> {
 /** A control character or backslash, which the URL parser strips, escapes or reads as "/" (WHATWG URL). */
 const unsafe = /[\p{Cc}\\]/u;
 
-/** A root-relative path, such as a sign-in's `next=`; a leading "//" would name a host. */
+/** A well-formed root-relative path, such as a sign-in's `next=`; a leading "//" would name a host. */
 function localPath(): Codec<string> {
   return {
-    parse: (v) => (v.startsWith("/") && !v.startsWith("//") && !unsafe.test(v) ? v : undefined),
+    parse: (v) =>
+      v.startsWith("/") && !v.startsWith("//") && !unsafe.test(v) && v.isWellFormed()
+        ? v
+        : undefined,
     format: (v) => v,
   };
 }

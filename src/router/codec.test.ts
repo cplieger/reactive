@@ -16,10 +16,13 @@ describe("codec.oneOf", () => {
   it("refuses an inherited name", () => {
     expect(codec.oneOf(["a"]).parse("toString")).toBeUndefined();
   });
+  it("refuses a listed value with a lone surrogate, which has no UTF-8 form", () => {
+    expect(codec.oneOf(["\uD800", "a"]).parse("\uD800")).toBeUndefined();
+  });
 });
 
 describe("codec.text", () => {
-  it("takes any string by default, the empty one included", () => {
+  it("takes every well-formed string by default, the empty one included", () => {
     const c = codec.text();
     expect(c.parse("")).toBe("");
     expect(c.parse("a b/é")).toBe("a b/é");
@@ -51,16 +54,6 @@ describe("codec.text", () => {
       undefined,
     ]);
   });
-  it.each([
-    ["a negative minBytes", { minBytes: -1 }],
-    ["a fractional maxBytes", { maxBytes: 1.5 }],
-    ["a NaN maxBytes", { maxBytes: Number.NaN }],
-    ["an infinite maxBytes", { maxBytes: Infinity }],
-    ["minBytes above maxBytes", { minBytes: 4, maxBytes: 3 }],
-    ["a null maxBytes from JavaScript", { maxBytes: null as unknown as number }],
-  ])("throws RangeError for %s", (_name, opts) => {
-    expect(() => codec.text(opts)).toThrow(RangeError);
-  });
   it("refuses a value the pattern does not match", () => {
     const c = codec.text({ pattern: /^[a-z]+$/ });
     expect(c.parse("abc")).toBe("abc");
@@ -71,22 +64,6 @@ describe("codec.text", () => {
       const c = codec.text({ pattern: new RegExp("^a$", flags) });
       expect([c.parse("a"), c.parse("a"), c.parse("a")]).toEqual(["a", "a", "a"]);
     }
-  });
-});
-
-describe("codec.int bounds", () => {
-  it.each([
-    ["a fractional min", { min: 0.5 }],
-    ["a NaN max", { max: Number.NaN }],
-    ["an unsafe max", { max: 2 ** 53 }],
-    ["min above max", { min: 2, max: 1 }],
-    ["a null max from JavaScript", { max: null as unknown as number }],
-  ])("throws RangeError for %s", (_name, opts) => {
-    expect(() => codec.int(opts)).toThrow(RangeError);
-  });
-  it("takes one value when min equals max", () => {
-    const c = codec.int({ min: 3, max: 3 });
-    expect(["2", "3", "4"].map((v) => c.parse(v))).toEqual([undefined, 3, undefined]);
   });
 });
 
@@ -160,6 +137,9 @@ describe("codec.localPath", () => {
       expect(c.parse(v)).toBeUndefined();
     },
   );
+  it("refuses a path with a lone surrogate, which has no UTF-8 form", () => {
+    expect(c.parse("/a\uD800")).toBeUndefined();
+  });
 });
 
 describe("query", () => {
