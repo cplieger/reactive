@@ -223,6 +223,69 @@ describe("queryAll: a repeatable key", () => {
   });
 });
 
+describe("queryAll ordered: every occurrence in order", () => {
+  const lists = defineRoutes({
+    list: {
+      path: "/list",
+      query: { tag: queryAll(codec.text({ minBytes: 1 }), { ordered: true }) },
+    },
+  });
+  const list = (tag: readonly string[]) => ({ name: "list" as const, params: {}, query: { tag } });
+
+  it("reads every occurrence in the order sent, repeats included", () => {
+    expect(lists.parse("/list", "?tag=b&tag=a&tag=b")).toEqual({
+      route: list(["b", "a", "b"]),
+      dropped: [],
+    });
+  });
+
+  it("drops a refused occurrence, keeping the rest in order", () => {
+    expect(lists.parse("/list", "?tag=b&tag=&tag=a")).toEqual({
+      route: list(["b", "a"]),
+      dropped: ["tag="],
+    });
+  });
+
+  it("writes the list in its own order, repeats included, and nothing for an empty list", () => {
+    expect(lists.href(list(["b", "a", "b"]))).toBe("/list?tag=b&tag=a&tag=b");
+    expect(lists.href(list([]))).toBe("/list");
+  });
+
+  it("round-trips a list with repeats", () => {
+    const route = list(["z", "a", "z", "m"]);
+    const url = new URL(lists.href(route), "https://app.example");
+    expect(lists.parse(url.pathname, url.search)).toEqual({ route, dropped: [] });
+  });
+
+  it("keeps each ordered key's list apart, and round-trips a false", () => {
+    const flags = defineRoutes({
+      list: {
+        path: "/list",
+        query: {
+          tag: queryAll(codec.text(), { ordered: true }),
+          active: queryAll(codec.bool(), { ordered: true }),
+          enabled: query(codec.bool()),
+        },
+      },
+    });
+    const { route, dropped } = flags.parse(
+      "/list",
+      "?tag=b&active=false&tag=a&active=true&tag=b&enabled=false",
+    );
+    expect({ route, dropped }).toEqual({
+      route: {
+        name: "list",
+        params: {},
+        query: { tag: ["b", "a", "b"], active: [false, true], enabled: false },
+      },
+      dropped: [],
+    });
+    const url = new URL(flags.href(route), "https://app.example");
+    expect(url.search).toBe("?tag=b&tag=a&tag=b&active=false&active=true&enabled=false");
+    expect(flags.parse(url.pathname, url.search)).toEqual({ route, dropped: [] });
+  });
+});
+
 describe("an app's comma-list codec", () => {
   it("reads S7's kind=pass,grab as a set in declaration order, and writes it canonically", () => {
     const { route } = seadex.parse("/activity", "?kind=grab,pass&entry=5");

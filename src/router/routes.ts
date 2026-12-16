@@ -34,15 +34,22 @@ export interface QueryAllField<T> {
   readonly codec: Codec<T>;
   /** Marks the key as repeatable. */
   readonly all: true;
+  /** Keeps every occurrence in the order sent, repeats included, rather than a set. */
+  readonly ordered?: boolean;
 }
 
 /**
  * Declares a repeatable query key (`?status=a&status=b`): it reads every value
  * the codec takes, without repeats and ordered by formatted value, an absent
- * key as [], and `href` writes one key=value per member.
+ * key as [], and `href` writes one key=value per member. With `ordered`, it
+ * reads every occurrence in the order sent, repeats included, and `href`
+ * writes them in that order.
  */
-export function queryAll<T>(c: Codec<T>): QueryAllField<T> {
-  return { codec: c, all: true };
+export function queryAll<T>(
+  c: Codec<T>,
+  opts: { readonly ordered?: boolean } = {},
+): QueryAllField<T> {
+  return { codec: c, all: true, ordered: opts.ordered === true };
 }
 
 type Field = QueryField<unknown> | QueryAllField<unknown>;
@@ -254,13 +261,13 @@ function segmentsOf(pathname: string): string[] | null {
 const isAll = (f: Field): f is QueryAllField<unknown> => "all" in f;
 
 /** A set's values in the one order href writes and parse reads. */
-const ordered = (members: Map<string, unknown>): unknown[] =>
+const canonical = (members: Map<string, unknown>): unknown[] =>
   [...members.keys()].sort().map((s) => members.get(s));
 
 /**
  * Reads the query keys a route knows; every other key, a repeated key (or
- * repeated member of a queryAll key) and a value its codec refuses land in
- * dropped, as "key=value" or "key".
+ * repeated member of a set queryAll key) and a value its codec refuses land
+ * in dropped, as "key=value" or "key".
  */
 function readQuery(
   search: string,
@@ -270,6 +277,7 @@ function readQuery(
   const known = new Map(fields);
   const read = new Map<string, unknown>();
   const sets = new Map<string, Map<string, unknown>>();
+  const lists = new Map<string, unknown[]>();
   for (const [key, value] of new URLSearchParams(search)) {
     const field = known.get(key);
     if (field === undefined) {
@@ -278,13 +286,20 @@ function readQuery(
     }
     if (isAll(field)) {
       const v = safely((x) => field.codec.parse(x), value);
-      const members = sets.get(key) ?? new Map<string, unknown>();
       const s = v === undefined ? undefined : safely((x) => field.codec.format(x), v);
-      if (s === undefined || members.has(s)) {
+      const members = sets.get(key) ?? new Map<string, unknown>();
+      const ordered = field.ordered === true;
+      if (s === undefined || (!ordered && members.has(s))) {
         dropped.push(`${key}=${value}`);
         continue;
       }
-      sets.set(key, members.set(s, v));
+      if (ordered) {
+        const list = lists.get(key) ?? [];
+        lists.set(key, list);
+        list.push(v);
+      } else {
+        sets.set(key, members.set(s, v));
+      }
       continue;
     }
     const v = read.has(key) ? undefined : safely((x) => field.codec.parse(x), value);
@@ -299,7 +314,9 @@ function readQuery(
     fields.map(([key, field]) => [
       key,
       isAll(field)
-        ? ordered(sets.get(key) ?? new Map<string, unknown>())
+        ? field.ordered === true
+          ? (lists.get(key) ?? [])
+          : canonical(sets.get(key) ?? new Map<string, unknown>())
         : read.has(key)
           ? read.get(key)
           : field.fallback,
@@ -456,8 +473,8 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
         continue;
       }
       if (isAll(field)) {
-        const members = new Set((v as readonly unknown[]).map((m) => field.codec.format(m)));
-        for (const s of [...members].sort()) {
+        const written = (v as readonly unknown[]).map((m) => field.codec.format(m));
+        for (const s of field.ordered === true ? written : [...new Set(written)].sort()) {
           q.append(key, s);
         }
         continue;

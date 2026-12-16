@@ -25,10 +25,41 @@ describe("codec.text", () => {
     expect(c.parse("a b/é")).toBe("a b/é");
     expect(c.format("x")).toBe("x");
   });
-  it("refuses a value longer than max", () => {
-    const c = codec.text({ max: 3 });
-    expect(c.parse("abc")).toBe("abc");
-    expect(c.parse("abcd")).toBeUndefined();
+  it.each([
+    ["abc", 3],
+    ["\u00e9", 2],
+    ["a\u00e9", 3],
+    ["\u20ac", 3],
+    ["a\u20ac", 4],
+    ["\u{1f600}", 4],
+  ])("counts %j as %i UTF-8 bytes", (v, bytes) => {
+    expect(codec.text({ minBytes: bytes, maxBytes: bytes }).parse(v)).toBe(v);
+    expect(codec.text({ maxBytes: bytes - 1 }).parse(v)).toBeUndefined();
+    expect(codec.text({ minBytes: bytes + 1 }).parse(v)).toBeUndefined();
+  });
+  it.each(["\uD800", "a\uDC00", "\uDC00\uD800"])("refuses %j, which has no UTF-8 form", (v) => {
+    expect(codec.text({ minBytes: 3, maxBytes: 6 }).parse(v)).toBeUndefined();
+  });
+  it("takes minBytes to maxBytes inclusive", () => {
+    const c = codec.text({ minBytes: 2, maxBytes: 3 });
+    expect(["", "a", "ab", "\u00e9", "abc", "abcd"].map((v) => c.parse(v))).toEqual([
+      undefined,
+      undefined,
+      "ab",
+      "\u00e9",
+      "abc",
+      undefined,
+    ]);
+  });
+  it.each([
+    ["a negative minBytes", { minBytes: -1 }],
+    ["a fractional maxBytes", { maxBytes: 1.5 }],
+    ["a NaN maxBytes", { maxBytes: Number.NaN }],
+    ["an infinite maxBytes", { maxBytes: Infinity }],
+    ["minBytes above maxBytes", { minBytes: 4, maxBytes: 3 }],
+    ["a null maxBytes from JavaScript", { maxBytes: null as unknown as number }],
+  ])("throws RangeError for %s", (_name, opts) => {
+    expect(() => codec.text(opts)).toThrow(RangeError);
   });
   it("refuses a value the pattern does not match", () => {
     const c = codec.text({ pattern: /^[a-z]+$/ });
@@ -40,6 +71,33 @@ describe("codec.text", () => {
       const c = codec.text({ pattern: new RegExp("^a$", flags) });
       expect([c.parse("a"), c.parse("a"), c.parse("a")]).toEqual(["a", "a", "a"]);
     }
+  });
+});
+
+describe("codec.int bounds", () => {
+  it.each([
+    ["a fractional min", { min: 0.5 }],
+    ["a NaN max", { max: Number.NaN }],
+    ["an unsafe max", { max: 2 ** 53 }],
+    ["min above max", { min: 2, max: 1 }],
+    ["a null max from JavaScript", { max: null as unknown as number }],
+  ])("throws RangeError for %s", (_name, opts) => {
+    expect(() => codec.int(opts)).toThrow(RangeError);
+  });
+  it("takes one value when min equals max", () => {
+    const c = codec.int({ min: 3, max: 3 });
+    expect(["2", "3", "4"].map((v) => c.parse(v))).toEqual([undefined, 3, undefined]);
+  });
+});
+
+describe("codec.bool", () => {
+  const c = codec.bool();
+  it("takes true and false exactly", () => {
+    expect([c.parse("true"), c.parse("false")]).toEqual([true, false]);
+    expect([c.format(true), c.format(false)]).toEqual(["true", "false"]);
+  });
+  it.each(["", "1", "0", "True", "FALSE", " true", "true ", "yes", "on"])("refuses %j", (v) => {
+    expect(c.parse(v)).toBeUndefined();
   });
 });
 
