@@ -5,7 +5,8 @@ export const RETRY_AFTER_CAP_MS = 60_000;
  * The wait in milliseconds a `Retry-After` value states: its delay-seconds, at most
  * `Number.MAX_SAFE_INTEGER` milliseconds, or the time from `now` (`Date.now()` by default) to its
  * HTTP-date in any of RFC 9110 section 5.6.7's three forms, a past date being 0. `capMs` lowers
- * either; `undefined` for `null` or any other string.
+ * either; `undefined` for `null` or any other string. The caller passes `capMs` at least 0 and a
+ * finite `now`.
  */
 export function parseRetryAfter(
   value: string | null,
@@ -33,8 +34,8 @@ function instant(imf: string): number | undefined {
   const leap = imf.endsWith(LEAP_SECOND);
   const checked = leap ? `${imf.slice(0, -LEAP_SECOND.length)} 23:59:59 GMT` : imf;
   const at = IMF_FIXDATE.test(checked) ? Date.parse(checked) : NaN;
-  // toUTCString writes IMF-fixdate (ECMA-262 Date.prototype.toUTCString), so only a real date
-  // round-trips; it writes a year past 9999 in five digits, which RFC 9110's 4DIGIT year refuses.
+  // Date.parse rolls an impossible date over and ignores the weekday; ECMA-262's toUTCString
+  // writes IMF-fixdate, so only a real date on its weekday writes back unchanged.
   return !Number.isNaN(at) && new Date(at).toUTCString() === checked
     ? at + (leap ? 1000 : 0)
     : undefined;
@@ -49,14 +50,14 @@ function later(a: readonly number[], b: readonly number[]): boolean {
   return i !== -1 && (a[i] ?? 0) > (b[i] ?? 0);
 }
 
-/** `v` rewritten as IMF-fixdate when it is an RFC 850 or asctime date, else `v`. */
+/** For an RFC 850 or asctime date, the IMF-fixdate text `instant` checks, which may name no real date; else `v`. */
 function imfFixdate(v: string, now: number): string {
   const rfc850 = RFC850_DATE.exec(v);
   if (rfc850 !== null) {
     const [, day = "", date = "", mon = "", yy = "", time = ""] = rfc850;
-    // RFC 9110 section 5.6.7's 50-year rule, on calendar fields so a 29 February stays itself: a
-    // timestamp more than 50 years past now is read in the latest past year with the same two
-    // digits that has its date. The weekday is checked in that year after.
+    // RFC 9110 section 5.6.7's 50-year rule: a timestamp more than 50 years past now is read in
+    // the latest earlier year with the same two digits that has its date, compared on calendar
+    // fields so a 29 February stays itself.
     const clock = new Date(Math.floor(now));
     const limit = [
       clock.getUTCFullYear() + 50,
@@ -75,9 +76,13 @@ function imfFixdate(v: string, now: number): string {
         d.getUTCMonth() === month && d.getUTCDate() === dd && !later([y, month, dd, h, m, s], limit)
       );
     };
-    const base = clock.getUTCFullYear() - (clock.getUTCFullYear() % 100) + Number(yy);
-    const year = [base + 100, base].find(fits) ?? base - 100;
-    return `${day.slice(0, 3)}, ${date} ${mon} ${String(year)} ${time} GMT`;
+    const top = clock.getUTCFullYear() - (clock.getUTCFullYear() % 100) + Number(yy) + 100;
+    // Up to three century years in a row lack a 29 February (2100, 2200, 2300), so five candidates
+    // always reach a year that has it.
+    const year = [0, 100, 200, 300, 400].map((back) => top - back).find(fits);
+    return year === undefined
+      ? v
+      : `${day.slice(0, 3)}, ${date} ${mon} ${String(year)} ${time} GMT`;
   }
   const asctime = ASCTIME_DATE.exec(v);
   if (asctime !== null) {

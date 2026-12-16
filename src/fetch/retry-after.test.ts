@@ -103,6 +103,8 @@ describe("parseRetryAfter", () => {
       Date.UTC(2076, 11, 13, 12) - NOW,
     ],
     ["76 as 1976 one second past 50 years on", "Monday, 13-Dec-76 12:00:01 GMT", NOW, 0],
+    ["76 as 1976 one minute past 50 years on", "Monday, 13-Dec-76 12:01:00 GMT", NOW, 0],
+    ["76 as 1976 one hour past 50 years on", "Monday, 13-Dec-76 13:00:00 GMT", NOW, 0],
     ["76 as 1976 later in the year 50 years on", "Friday, 31-Dec-76 00:00:00 GMT", NOW, 0],
     [
       "74 as 1974 from a 29 February, whose cutoff stays in February",
@@ -114,6 +116,12 @@ describe("parseRetryAfter", () => {
       "00 as 2000 for a 29 February that 2100 lacks",
       "Tuesday, 29-Feb-00 12:00:00 GMT",
       Date.UTC(2050, 2, 2, 12),
+      0,
+    ],
+    [
+      "00 as 2000 from 2250 for a 29 February that 2300, 2200 and 2100 lack",
+      "Tuesday, 29-Feb-00 12:00:00 GMT",
+      Date.UTC(2250, 2, 1, 12),
       0,
     ],
     ["20 as 1920 from a clock just before 1970", "Thursday, 01-Jan-20 00:00:00 GMT", -0.5, 0],
