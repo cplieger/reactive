@@ -1,8 +1,6 @@
 # Routes and the router
 
-This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere. `startRouter` needs a browser with the Navigation API and `URL.parse`, which Chrome 126, Safari 26.2, Firefox 147 and later have.
-
-In 2.5.0-dev, the codec set may still change.
+This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run in any ES2024 runtime, Node 20 and later included. `startRouter` needs a browser with the Navigation API and `URL.parse`, which Chrome 126, Safari 26.2, Firefox 147 and later have.
 
 ## Declaring routes
 
@@ -17,7 +15,7 @@ export const routes = defineRoutes({
   home: { path: "/" },
   messages: {
     path: "/messages/:conversation?",
-    params: { conversation: codec.text({ max: 64, pattern: /^[a-z0-9-]+$/ }) },
+    params: { conversation: codec.text({ maxBytes: 64, pattern: /^[a-z0-9-]+$/ }) },
     query: { show: query(codec.oneOf(shows), "all"), problems: query(codec.flag()) },
     invalid: "drop",
   },
@@ -27,9 +25,10 @@ export const routes = defineRoutes({
 export type Route = Parameters<typeof routes.href>[0];
 ```
 
-- A path is literal segments and `:name` parameters. Only the last parameter may be optional (`:name?`) or trailing (`:name*`). A trailing parameter takes one or more segments, and its codec reads them joined by `/`, so `/threads/:path*` reads `/threads/workspace/grelot/sub` as `workspace/grelot/sub`, and `href` escapes each segment alone. Each parameter needs exactly one codec in `params`, and a table it cannot read throws `TypeError`, as does a `.` or `..` literal.
+- A path is literal segments and `:name` parameters. Only the last parameter may be optional (`:name?`) or trailing (`:name*`). A trailing parameter takes one or more segments, and its codec reads them joined by `/`, so `/threads/:path*` reads `/threads/workspace/grelot/sub` as `workspace/grelot/sub`, and `href` escapes each segment alone. Each parameter needs exactly one codec in `params`. A table it cannot read throws `TypeError`, as does a `.` or `..` literal, or a lone surrogate in a path or a query key.
 - `query(codec)` reads a key as its value or `null`. `query(codec, fallback)` reads an absent or refused key as `fallback`, and `href` leaves a value equal to the fallback out of the address.
 - `queryAll(codec)` reads a repeatable key, such as `?status=new&status=grabbed`, as a list of every value the codec takes, without repeats and ordered by formatted value, and an absent key as `[]`. `href` writes one `key=value` per member and nothing for `[]`.
+- `queryAll(codec, { ordered: true })` reads every occurrence the codec takes in the order the address sends them, repeats included, as httpwire reads a repeated query parameter. An occurrence the codec refuses is dropped and listed in `dropped`, where httpwire refuses the request. `href` writes the list in its own order.
 - `document: true` marks a route the browser loads in full, such as a sign-in page served by the server. After the guards say yes, a link to it loads the link's own address in full, and `router.go` loads the route's `href`.
 - `invalid: "drop"` reads a refused optional parameter as `null`. By default a refused parameter makes the address not-found.
 
@@ -42,18 +41,32 @@ A codec's `parse` returns `undefined` for a value it refuses, and its `format` w
 | Codec | Takes |
 | --- | --- |
 | `codec.oneOf(values)` | exactly the listed strings |
-| `codec.text({ max, pattern })` | a string of at most `max` UTF-16 code units that `pattern` matches. A `g` or `y` flag is ignored |
+| `codec.text({ minBytes, maxBytes, pattern })` | a string of `minBytes` to `maxBytes` UTF-8 bytes inclusive, as httpwire's server counts them, that `pattern` matches. A `g` or `y` flag is ignored |
 | `codec.int({ min, max })` | a safe integer in canonical decimal (`7`, `-3`, never `07` or `+7`), within `min` and `max` inclusive |
+| `codec.bool()` | `"true"` or `"false"` exactly, as httpwire's server reads a boolean |
 | `codec.flag()` | `"1"` only, so the field reads `true` or `null` |
 | `codec.localPath()` | a root-relative path, such as a `next=` value, so it stays on the page's origin. `//host`, `\\host`, `/\t/host`, a backslash and a control character anywhere are refused |
 
+Every codec in the table refuses a string with a lone surrogate, which has no UTF-8 form, so no address carries it.
+
 An app's own codec is any object with `parse` and `format`, such as one that reads a comma list (`kind=pass,grab`) as a set and formats it in one order.
+
+`codec.text`'s byte bounds, `codec.int`, `codec.bool` and `codec.oneOf` read a value by the same rules as httpwire's binder. The router reads the rest of the query more leniently than the binder in four places:
+
+- A malformed escape such as `%zz`, cut UTF-8 such as `%FF`, or a `;` reaches the codec, where the server refuses the whole request.
+- A repeated `query` key keeps the first value its codec takes, where the server refuses the repeat.
+- A `queryAll` set orders its members by UTF-16 code units, where the server orders them by UTF-8 bytes. So U+10000 comes before U+E000 in the router and after it on the server.
+- A bound on how many values a list holds is the server's alone.
 
 ## Reading and writing an address
 
-`routes.parse(pathname, search)` returns `{ route, dropped }` and never throws. `dropped` lists what the table did not take: an unknown query key, a repeated key (or a repeated member of a `queryAll` key) and a refused value, as `key=value` or `key`, and a dropped parameter as `name value`. A path with a malformed escape (`%`, `%zz`, cut UTF-8) is not-found.
+`routes.parse(pathname, search)` returns `{ route, dropped }` and never throws. `dropped` lists what the table did not take: an unknown query key, a repeated key (or a repeated member of a `queryAll` key without `ordered`) and a refused value, as `key=value` or `key`, and a dropped parameter as `name value`. A path with a malformed escape (`%`, `%zz`, cut UTF-8) is not-found.
 
-`routes.href(route)` returns the canonical address, a root-relative path that never names another origin. For a canonical route value, `parse(href(r)).route` deep-equals `r`, unless a path parameter's value is the literal a more specific route has in its place (below). A `queryAll` list is canonical without repeats and in formatted order: `href` writes `status: ["unknown", "grabbed", "unknown"]` as `?status=grabbed&status=unknown`, which reads back as `["grabbed", "unknown"]`. A not-found route is written back as its path and query, with a leading `//` or `/\` folded to `/`. `href` throws `TypeError` for a name the table does not hold, or for a parameter that writes an empty, `.` or `..` segment, since the browser would drop or fold it; `parse` never reads a `.` or `..` segment as a parameter.
+`routes.href(route)` returns the canonical address, a root-relative path that never names another origin. For a canonical route value, `parse(href(r)).route` deep-equals `r`, unless a path parameter's value is the literal a more specific route has in its place (below). A not-found route is written back as its path and query, with a leading `//` or `/\` folded to `/`.
+
+A `queryAll` set is canonical without repeats and in formatted order: `href` writes `status: ["unknown", "grabbed", "unknown"]` as `?status=grabbed&status=unknown`, which reads back as `["grabbed", "unknown"]`. An `ordered` list is canonical as it stands.
+
+`href` throws `TypeError` for a name the table does not hold. It also throws for a parameter that writes an empty, `.` or `..` segment, since the browser would drop or fold it. `parse` never reads such a segment as a parameter. `href` also throws for a written value, or a not-found path or query, that holds a lone surrogate, since an address cannot carry one.
 
 When more than one route matches a path, a route that reads every parameter outranks one that drops one, and then, at the first segment where the two differ, a literal outranks a parameter, which outranks a trailing one, whatever order the table declares them in: `/messages/new` beats `/messages/:id`. `defineRoutes` throws `TypeError`, naming both, for two routes with the same literals in the same places and parameters elsewhere, such as `/agents/:name?` beside `/agents`, because neither outranks the other.
 

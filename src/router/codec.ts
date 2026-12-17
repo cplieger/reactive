@@ -4,25 +4,34 @@ export interface Codec<T> {
   format(v: T): string;
 }
 
-/** Takes exactly the listed values. */
+/** Takes exactly the listed values, a listed one with a lone surrogate excepted. */
 function oneOf<const T extends string>(values: readonly T[]): Codec<T> {
   const set: ReadonlySet<string> = new Set(values);
   return {
-    parse: (v) => (set.has(v) ? (v as T) : undefined),
+    parse: (v) => (set.has(v) && v.isWellFormed() ? (v as T) : undefined),
     format: (v) => v,
   };
 }
 
-/** Takes a string of at most `max` UTF-16 code units that `pattern` matches. */
-function text(opts: { readonly max?: number; readonly pattern?: RegExp } = {}): Codec<string> {
-  const max = opts.max ?? Infinity;
+const utf8 = new TextEncoder();
+
+/** Takes a well-formed string of `minBytes` to `maxBytes` UTF-8 bytes, inclusive, as httpwire's binder counts them, that `pattern` matches. */
+function text(
+  opts: { readonly minBytes?: number; readonly maxBytes?: number; readonly pattern?: RegExp } = {},
+): Codec<string> {
+  const min = opts.minBytes ?? 0;
+  const max = opts.maxBytes ?? Infinity;
   // A g or y flag makes test() resume from lastIndex, so equal values would alternate.
   const pattern =
     opts.pattern === undefined
       ? null
       : new RegExp(opts.pattern.source, opts.pattern.flags.replaceAll(/[gy]/g, ""));
   return {
-    parse: (v) => (v.length <= max && (pattern === null || pattern.test(v)) ? v : undefined),
+    parse: (v) => {
+      const bytes = utf8.encode(v).length;
+      const fits = v.isWellFormed() && bytes >= min && bytes <= max;
+      return fits && (pattern === null || pattern.test(v)) ? v : undefined;
+    },
     format: (v) => v,
   };
 }
@@ -45,6 +54,14 @@ function int(opts: { readonly min?: number; readonly max?: number } = {}): Codec
   };
 }
 
+/** Takes exactly "true" or "false", as httpwire's binder reads a bool. */
+function bool(): Codec<boolean> {
+  return {
+    parse: (v) => (v === "true" ? true : v === "false" ? false : undefined),
+    format: (v) => (v ? "true" : "false"),
+  };
+}
+
 /** A key that is set or absent: takes "1" only, so a query field of it reads true or null. */
 function flag(): Codec<true> {
   return {
@@ -56,13 +73,16 @@ function flag(): Codec<true> {
 /** A control character or backslash, which the URL parser strips, escapes or reads as "/" (WHATWG URL). */
 const unsafe = /[\p{Cc}\\]/u;
 
-/** A root-relative path, such as a sign-in's `next=`; a leading "//" would name a host. */
+/** A well-formed root-relative path, such as a sign-in's `next=`; a leading "//" would name a host. */
 function localPath(): Codec<string> {
   return {
-    parse: (v) => (v.startsWith("/") && !v.startsWith("//") && !unsafe.test(v) ? v : undefined),
+    parse: (v) =>
+      v.startsWith("/") && !v.startsWith("//") && !unsafe.test(v) && v.isWellFormed()
+        ? v
+        : undefined,
     format: (v) => v,
   };
 }
 
 /** The codecs a route table declares its path parameters and query fields with. */
-export const codec = { oneOf, text, int, flag, localPath } as const;
+export const codec = { oneOf, text, int, bool, flag, localPath } as const;

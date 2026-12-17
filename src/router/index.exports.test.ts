@@ -7,6 +7,6 @@ it("exports exactly the documented runtime surface", () => {
     ["codec", "defineRoutes", "query", "queryAll", "startRouter"].sort(),
   );
   expect(Object.keys(router.codec).sort()).toEqual(
-    ["flag", "int", "localPath", "oneOf", "text"].sort(),
+    ["bool", "flag", "int", "localPath", "oneOf", "text"].sort(),
   );
 });

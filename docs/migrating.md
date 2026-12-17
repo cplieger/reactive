@@ -2,6 +2,13 @@
 
 This page lists, newest first, what each change to `@cplieger/reactive` asks you to edit, one section per change. To see the steps between your pin and the new one, diff this page between the two tags, for example `git diff v3.0.0-dev.9..v3.0.0-dev.11 -- docs/migrating.md`.
 
+## Route codecs read values as httpwire's server binds them
+
+`codec.text` bounds a value in UTF-8 bytes, as httpwire's binder does, and a route refuses to write a value with a lone surrogate. [Codecs](router.md#codecs) lists every codec, the new `codec.bool()` and `queryAll(codec, { ordered: true })` included.
+
+1. `codec.text({ max })` is removed. Before, `max` counted UTF-16 code units, so `é` counted 1 and an emoji 2. Now `minBytes` and `maxBytes` count UTF-8 bytes, inclusive, so `é` counts 2 and an emoji 4. Edit: replace `max: n` with `maxBytes: n` where the server's limit is in bytes, and recheck `n` for text outside ASCII. TypeScript can miss `max` on an options object built elsewhere, so search those too.
+2. A value with a lone surrogate is refused. Before, `codec.text`, `codec.oneOf` and `codec.localPath` took one, and `href` threw `URIError` for one in a path or wrote it in the query as U+FFFD. Now those codecs refuse it, `defineRoutes` throws `TypeError` for one in a path or query key, and `href` throws `TypeError` for one in any value it writes. Edit: an app that cuts user text into a route value cuts it at code points, for example with `Array.from(text).slice(0, n).join("")`.
+
 ## `withAsyncFeedback` moves to `/dom` under one rule for every control
 
 `withAsyncFeedback` moves to `/dom` and follows one rule for every control: the button stays enabled and keeps focus, `busy` shows only past 150 milliseconds, a failure passes through to the caller, and the host draws each state from `data-async-status` or `draw`. [Button feedback with withAsyncFeedback](dom.md#button-feedback-with-withasyncfeedback) has the rule. Each change below names what was before, what is now, and the edit.

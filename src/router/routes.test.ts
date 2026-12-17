@@ -223,6 +223,77 @@ describe("queryAll: a repeatable key", () => {
   });
 });
 
+describe("queryAll ordered: every occurrence in order", () => {
+  const lists = defineRoutes({
+    list: {
+      path: "/list",
+      query: { tag: queryAll(codec.text({ minBytes: 1 }), { ordered: true }) },
+    },
+  });
+  const list = (tag: readonly string[]) => ({ name: "list" as const, params: {}, query: { tag } });
+
+  it("reads every occurrence in the order sent, repeats included", () => {
+    expect(lists.parse("/list", "?tag=b&tag=a&tag=b")).toEqual({
+      route: list(["b", "a", "b"]),
+      dropped: [],
+    });
+  });
+
+  it("drops a refused occurrence, keeping the rest in order", () => {
+    expect(lists.parse("/list", "?tag=b&tag=&tag=a")).toEqual({
+      route: list(["b", "a"]),
+      dropped: ["tag="],
+    });
+  });
+
+  it("reads an empty list for a key that is absent or whose every occurrence is refused", () => {
+    expect(lists.parse("/list", "")).toEqual({ route: list([]), dropped: [] });
+    expect(lists.parse("/list", "?tag=&tag=")).toEqual({
+      route: list([]),
+      dropped: ["tag=", "tag="],
+    });
+  });
+
+  it("writes the list in its own order, repeats included, and nothing for an empty list", () => {
+    expect(lists.href(list(["b", "a", "b"]))).toBe("/list?tag=b&tag=a&tag=b");
+    expect(lists.href(list([]))).toBe("/list");
+  });
+
+  it("round-trips a list with repeats", () => {
+    const route = list(["z", "a", "z", "m"]);
+    const url = new URL(lists.href(route), "https://app.example");
+    expect(lists.parse(url.pathname, url.search)).toEqual({ route, dropped: [] });
+  });
+
+  it("keeps each ordered key's list apart, and round-trips a false", () => {
+    const flags = defineRoutes({
+      list: {
+        path: "/list",
+        query: {
+          tag: queryAll(codec.text(), { ordered: true }),
+          active: queryAll(codec.bool(), { ordered: true }),
+          enabled: query(codec.bool()),
+        },
+      },
+    });
+    const { route, dropped } = flags.parse(
+      "/list",
+      "?tag=b&active=false&tag=a&active=true&tag=b&enabled=false",
+    );
+    expect({ route, dropped }).toEqual({
+      route: {
+        name: "list",
+        params: {},
+        query: { tag: ["b", "a", "b"], active: [false, true], enabled: false },
+      },
+      dropped: [],
+    });
+    const url = new URL(flags.href(route), "https://app.example");
+    expect(url.search).toBe("?tag=b&tag=a&tag=b&active=false&active=true&enabled=false");
+    expect(flags.parse(url.pathname, url.search)).toEqual({ route, dropped: [] });
+  });
+});
+
 describe("an app's comma-list codec", () => {
   it("reads S7's kind=pass,grab as a set in declaration order, and writes it canonically", () => {
     const { route } = seadex.parse("/activity", "?kind=grab,pass&entry=5");
@@ -465,6 +536,68 @@ describe("href stays on the page's origin", () => {
   });
 });
 
+describe("a lone surrogate, which no address carries", () => {
+  const lone = "a\uD800";
+  const routes = defineRoutes({
+    item: {
+      path: "/items/:id",
+      params: { id: codec.text() },
+      query: {
+        q: query(codec.text()),
+        tags: queryAll(codec.text()),
+        steps: queryAll(codec.text(), { ordered: true }),
+      },
+    },
+    file: { path: "/files/:path*", params: { path: codec.text() } },
+  });
+  const item = (id: string, q: string | null, tags: string[], steps: string[]) => ({
+    name: "item" as const,
+    params: { id },
+    query: { q, tags, steps },
+  });
+
+  it.each([
+    ["a path parameter", item(lone, null, [], []), "route item: parameter id has a lone surrogate"],
+    [
+      "a query value",
+      item("x", lone, [], []),
+      "route item: a value of query key q has a lone surrogate",
+    ],
+    [
+      "a set member",
+      item("x", null, ["b", lone], []),
+      "route item: a value of query key tags has a lone surrogate",
+    ],
+    [
+      "an ordered member",
+      item("x", null, [], ["b", lone]),
+      "route item: a value of query key steps has a lone surrogate",
+    ],
+  ])("makes href throw TypeError in %s, naming it", (_where, route, message) => {
+    expect(() => routes.href(route)).toThrow(new TypeError(message));
+  });
+
+  it("makes href throw TypeError in a trailing parameter", () => {
+    expect(() => routes.href({ name: "file", params: { path: `dir/${lone}` }, query: {} })).toThrow(
+      new TypeError("route file: parameter path has a lone surrogate"),
+    );
+  });
+
+  it.each([
+    ["path", { name: "not-found" as const, path: `/${lone}`, search: "" }],
+    ["search", { name: "not-found" as const, path: "/x", search: `?q=${lone}` }],
+  ])("makes href throw TypeError in a not-found %s", (_where, route) => {
+    expect(() => routes.href(route)).toThrow(TypeError);
+  });
+
+  it.each([
+    ["a literal", { a: { path: `/${lone}` } }],
+    ["a query key", { a: { path: "/a", query: { [lone]: query(codec.text()) } } }],
+  ])("makes defineRoutes throw TypeError in %s", (_where, defs) => {
+    expect(() => defineRoutes(defs as never)).toThrow(TypeError);
+  });
+});
+
 describe("a trailing parameter over several segments", () => {
   const table = () =>
     defineRoutes({
@@ -567,6 +700,22 @@ describe("a codec that throws", () => {
       dropped: ["q=boom", "tags=boom", "id boom"],
     });
     expect(routes.parse("/strict/boom", "").route.name).toBe("not-found");
+  });
+
+  it("keeps an ordered occurrence its codec takes, whatever its format does", () => {
+    const unformatted = {
+      parse: (v: string) => v,
+      format: (): string => {
+        throw new SyntaxError("not written here");
+      },
+    };
+    const lists = defineRoutes({
+      list: { path: "/list", query: { tag: queryAll(unformatted, { ordered: true }) } },
+    });
+    expect(lists.parse("/list", "?tag=b&tag=a")).toEqual({
+      route: { name: "list", params: {}, query: { tag: ["b", "a"] } },
+      dropped: [],
+    });
   });
 });
 

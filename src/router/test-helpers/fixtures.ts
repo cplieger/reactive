@@ -76,11 +76,11 @@ export const seadex = defineRoutes({
   library: {
     path: "/library",
     query: {
-      q: query(codec.text({ max: 200 }), ""),
+      q: query(codec.text({ maxBytes: 200 }), ""),
       need: query(commaList(needs)),
       arr: query(commaList(arrs)),
       sort: query(codec.oneOf(sorts), "title"),
-      cursor: query(codec.text({ max: 512 })),
+      cursor: query(codec.text({ maxBytes: 512 })),
     },
   },
   entry: {
@@ -95,13 +95,13 @@ export const seadex = defineRoutes({
   releases: {
     path: "/releases",
     query: {
-      q: query(codec.text({ max: 200 }), ""),
+      q: query(codec.text({ maxBytes: 200 }), ""),
       tracker: query(codec.oneOf(["nyaa", "ab"])),
       library: query(codec.oneOf(["in", "out", "unmonitored"])),
       status: queryAll(codec.oneOf(statuses)),
       arr: query(codec.oneOf(arrs)),
       seadex: query(codec.oneOf(["best", "alt"])),
-      cursor: query(codec.text({ max: 512 })),
+      cursor: query(codec.text({ maxBytes: 512 })),
     },
   },
 });

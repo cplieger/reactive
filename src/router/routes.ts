@@ -34,15 +34,22 @@ export interface QueryAllField<T> {
   readonly codec: Codec<T>;
   /** Marks the key as repeatable. */
   readonly all: true;
+  /** Keeps every occurrence in the order sent, repeats included, rather than a set. */
+  readonly ordered?: boolean;
 }
 
 /**
  * Declares a repeatable query key (`?status=a&status=b`): it reads every value
  * the codec takes, without repeats and ordered by formatted value, an absent
- * key as [], and `href` writes one key=value per member.
+ * key as [], and `href` writes one key=value per member. With `ordered`, it
+ * reads every occurrence in the order sent, repeats included, and `href`
+ * writes them in that order.
  */
-export function queryAll<T>(c: Codec<T>): QueryAllField<T> {
-  return { codec: c, all: true };
+export function queryAll<T>(
+  c: Codec<T>,
+  opts: { readonly ordered?: boolean } = {},
+): QueryAllField<T> {
+  return { codec: c, all: true, ordered: opts.ordered === true };
 }
 
 type Field = QueryField<unknown> | QueryAllField<unknown>;
@@ -140,8 +147,9 @@ export interface Routes<R> {
    * The canonical address, a root-relative path that never names another
    * origin: parse(href(r)).route deep-equals r for a canonical r, unless a path
    * parameter's value is the literal a more specific route has in its place.
-   * Throws TypeError for a name the table does not hold or a parameter that
-   * writes an empty, "." or ".." segment.
+   * Throws TypeError for a name the table does not hold, a parameter that
+   * writes an empty, "." or ".." segment, or a written value or not-found path
+   * or search with a lone surrogate, which no address carries.
    */
   href(route: R): string;
   /** Whether the table marks the route as a full document load. */
@@ -186,6 +194,9 @@ function compile(name: string, def: RouteDef): Compiled {
   }
   if (!def.path.startsWith("/")) {
     fail(`path ${def.path} does not start with /`);
+  }
+  if (!def.path.isWellFormed() || !Object.keys(def.query ?? {}).every((k) => k.isWellFormed())) {
+    fail("its path or a query key has a lone surrogate");
   }
   const codecs = new Map(Object.entries(def.params ?? {}));
   const parts = def.path.split("/").filter((s) => s !== "");
@@ -254,13 +265,13 @@ function segmentsOf(pathname: string): string[] | null {
 const isAll = (f: Field): f is QueryAllField<unknown> => "all" in f;
 
 /** A set's values in the one order href writes and parse reads. */
-const ordered = (members: Map<string, unknown>): unknown[] =>
+const canonical = (members: Map<string, unknown>): unknown[] =>
   [...members.keys()].sort().map((s) => members.get(s));
 
 /**
- * Reads the query keys a route knows; every other key, a repeated key (or
- * repeated member of a queryAll key) and a value its codec refuses land in
- * dropped, as "key=value" or "key".
+ * Reads the query keys a route knows; every other key, a repeated scalar key
+ * (or repeated member of a set queryAll key) and a value its codec refuses
+ * land in dropped, as "key=value" or "key".
  */
 function readQuery(
   search: string,
@@ -270,6 +281,7 @@ function readQuery(
   const known = new Map(fields);
   const read = new Map<string, unknown>();
   const sets = new Map<string, Map<string, unknown>>();
+  const lists = new Map<string, unknown[]>();
   for (const [key, value] of new URLSearchParams(search)) {
     const field = known.get(key);
     if (field === undefined) {
@@ -278,8 +290,19 @@ function readQuery(
     }
     if (isAll(field)) {
       const v = safely((x) => field.codec.parse(x), value);
-      const members = sets.get(key) ?? new Map<string, unknown>();
+      if (field.ordered === true) {
+        const list = lists.get(key);
+        if (v === undefined) {
+          dropped.push(`${key}=${value}`);
+        } else if (list === undefined) {
+          lists.set(key, [v]);
+        } else {
+          list.push(v);
+        }
+        continue;
+      }
       const s = v === undefined ? undefined : safely((x) => field.codec.format(x), v);
+      const members = sets.get(key) ?? new Map<string, unknown>();
       if (s === undefined || members.has(s)) {
         dropped.push(`${key}=${value}`);
         continue;
@@ -299,7 +322,9 @@ function readQuery(
     fields.map(([key, field]) => [
       key,
       isAll(field)
-        ? ordered(sets.get(key) ?? new Map<string, unknown>())
+        ? field.ordered === true
+          ? (lists.get(key) ?? [])
+          : canonical(sets.get(key) ?? new Map<string, unknown>())
         : read.has(key)
           ? read.get(key)
           : field.fallback,
@@ -376,9 +401,10 @@ const searchOf = (search: string): string => {
 };
 
 /**
- * Builds a route table; throws TypeError for a pattern it cannot read, a
- * parameter without exactly one codec, or two routes with literals in the same
- * places and parameters elsewhere, since neither would outrank the other.
+ * Builds a route table; throws TypeError for a pattern it cannot read, a path
+ * or query key with a lone surrogate, a parameter without exactly one codec,
+ * or two routes with literals in the same places and parameters elsewhere,
+ * since neither would outrank the other.
  */
 export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf<D>> {
   const table = Object.entries(defs).map(([name, def]) => compile(name, def));
@@ -423,6 +449,9 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
   const href = (loose: Loose): string => {
     if (loose.name === "not-found") {
       const n = loose as NotFound;
+      if (!n.path.isWellFormed() || !n.search.isWellFormed()) {
+        throw new TypeError("the not-found path or search has a lone surrogate");
+      }
       return pathData(n.path) + searchOf(n.search);
     }
     const r = byName.get(loose.name);
@@ -442,6 +471,9 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
       }
       const written = s.codec.format(v as never);
       const pieces = s.rest ? written.split("/") : [written];
+      if (!written.isWellFormed()) {
+        throw new TypeError(`route ${r.name}: parameter ${s.name} has a lone surrogate`);
+      }
       if (pieces.some(unwritable)) {
         throw new TypeError(
           `route ${r.name}: parameter ${s.name} writes an empty, "." or ".." segment`,
@@ -450,21 +482,28 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
       parts.push(...pieces.map(encodeURIComponent));
     }
     const q = new URLSearchParams();
+    // URLSearchParams writes a lone surrogate as U+FFFD, which reads back as another value.
+    const append = (key: string, s: string): void => {
+      if (!s.isWellFormed()) {
+        throw new TypeError(`route ${r.name}: a value of query key ${key} has a lone surrogate`);
+      }
+      q.append(key, s);
+    };
     for (const [key, field] of r.query) {
       const v = route.query[key];
       if (v === null || v === undefined) {
         continue;
       }
       if (isAll(field)) {
-        const members = new Set((v as readonly unknown[]).map((m) => field.codec.format(m)));
-        for (const s of [...members].sort()) {
-          q.append(key, s);
+        const written = (v as readonly unknown[]).map((m) => field.codec.format(m));
+        for (const s of field.ordered === true ? written : [...new Set(written)].sort()) {
+          append(key, s);
         }
         continue;
       }
       const s = field.codec.format(v);
       if (!field.hasFallback || s !== field.codec.format(field.fallback)) {
-        q.append(key, s);
+        append(key, s);
       }
     }
     const path = `/${parts.join("/")}`;
