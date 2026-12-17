@@ -246,6 +246,14 @@ describe("queryAll ordered: every occurrence in order", () => {
     });
   });
 
+  it("reads an empty list for a key that is absent or whose every occurrence is refused", () => {
+    expect(lists.parse("/list", "")).toEqual({ route: list([]), dropped: [] });
+    expect(lists.parse("/list", "?tag=&tag=")).toEqual({
+      route: list([]),
+      dropped: ["tag=", "tag="],
+    });
+  });
+
   it("writes the list in its own order, repeats included, and nothing for an empty list", () => {
     expect(lists.href(list(["b", "a", "b"]))).toBe("/list?tag=b&tag=a&tag=b");
     expect(lists.href(list([]))).toBe("/list");
@@ -549,17 +557,29 @@ describe("a lone surrogate, which no address carries", () => {
   });
 
   it.each([
-    ["a path parameter", item(lone, null, [], [])],
-    ["a query value", item("x", lone, [], [])],
-    ["a set member", item("x", null, ["b", lone], [])],
-    ["an ordered member", item("x", null, [], ["b", lone])],
-  ])("makes href throw TypeError in %s", (_where, route) => {
-    expect(() => routes.href(route)).toThrow(TypeError);
+    ["a path parameter", item(lone, null, [], []), "route item: parameter id has a lone surrogate"],
+    [
+      "a query value",
+      item("x", lone, [], []),
+      "route item: a value of query key q has a lone surrogate",
+    ],
+    [
+      "a set member",
+      item("x", null, ["b", lone], []),
+      "route item: a value of query key tags has a lone surrogate",
+    ],
+    [
+      "an ordered member",
+      item("x", null, [], ["b", lone]),
+      "route item: a value of query key steps has a lone surrogate",
+    ],
+  ])("makes href throw TypeError in %s, naming it", (_where, route, message) => {
+    expect(() => routes.href(route)).toThrow(new TypeError(message));
   });
 
   it("makes href throw TypeError in a trailing parameter", () => {
     expect(() => routes.href({ name: "file", params: { path: `dir/${lone}` }, query: {} })).toThrow(
-      TypeError,
+      new TypeError("route file: parameter path has a lone surrogate"),
     );
   });
 

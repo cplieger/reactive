@@ -1,6 +1,6 @@
 # Routes and the router
 
-This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run anywhere. `startRouter` needs a browser with the Navigation API and `URL.parse`, which Chrome 126, Safari 26.2, Firefox 147 and later have.
+This page covers `@cplieger/reactive/router`, for a developer wiring screens to the address bar. The route table and its codecs run in any ES2024 runtime, Node 20 and later included. `startRouter` needs a browser with the Navigation API and `URL.parse`, which Chrome 126, Safari 26.2, Firefox 147 and later have.
 
 ## Declaring routes
 

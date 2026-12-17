@@ -269,9 +269,9 @@ const canonical = (members: Map<string, unknown>): unknown[] =>
   [...members.keys()].sort().map((s) => members.get(s));
 
 /**
- * Reads the query keys a route knows; every other key, a repeated key (or
- * repeated member of a set queryAll key) and a value its codec refuses land
- * in dropped, as "key=value" or "key".
+ * Reads the query keys a route knows; every other key, a repeated scalar key
+ * (or repeated member of a set queryAll key) and a value its codec refuses
+ * land in dropped, as "key=value" or "key".
  */
 function readQuery(
   search: string,
@@ -291,10 +291,11 @@ function readQuery(
     if (isAll(field)) {
       const v = safely((x) => field.codec.parse(x), value);
       if (field.ordered === true) {
-        const list = lists.get(key) ?? [];
-        lists.set(key, list);
+        const list = lists.get(key);
         if (v === undefined) {
           dropped.push(`${key}=${value}`);
+        } else if (list === undefined) {
+          lists.set(key, [v]);
         } else {
           list.push(v);
         }
@@ -470,9 +471,12 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
       }
       const written = s.codec.format(v as never);
       const pieces = s.rest ? written.split("/") : [written];
-      if (!written.isWellFormed() || pieces.some(unwritable)) {
+      if (!written.isWellFormed()) {
+        throw new TypeError(`route ${r.name}: parameter ${s.name} has a lone surrogate`);
+      }
+      if (pieces.some(unwritable)) {
         throw new TypeError(
-          `route ${r.name}: parameter ${s.name} writes a lone surrogate or an empty, "." or ".." segment`,
+          `route ${r.name}: parameter ${s.name} writes an empty, "." or ".." segment`,
         );
       }
       parts.push(...pieces.map(encodeURIComponent));
@@ -481,7 +485,7 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
     // URLSearchParams writes a lone surrogate as U+FFFD, which reads back as another value.
     const append = (key: string, s: string): void => {
       if (!s.isWellFormed()) {
-        throw new TypeError(`route ${r.name}: query key ${key} writes a lone surrogate`);
+        throw new TypeError(`route ${r.name}: a value of query key ${key} has a lone surrogate`);
       }
       q.append(key, s);
     };
