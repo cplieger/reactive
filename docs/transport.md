@@ -204,7 +204,7 @@ const checkOnly = same && saved?.checkOnly === true;
 These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
-- on any copy after the first, an `http` result whose code is in `noEffect` or `preLookup`, since it does not show whether the server read the key's answer
+- on any copy after the first, an `http` result whose code is in `noEffect` or `preLookup`, or whose status is 5xx, since it does not show whether the server read the key's answer
 - an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 

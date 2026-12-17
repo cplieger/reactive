@@ -31,9 +31,8 @@ interface View {
 interface SavedIntent {
   readonly key: string;
   readonly firstSentAt: number;
-  readonly operation: string;
   readonly account: string;
-  readonly body: string;
+  readonly request: string;
   readonly checkOnly?: boolean;
 }
 
@@ -52,6 +51,7 @@ const specOf = (draft: Draft) =>
     path: "/api/notes",
     operation: "notes.create",
     route: "POST /api/notes",
+    headers: {},
     body: { kind: "json", value: draft.body },
     answers: { 200: { body: "json" }, 201: { body: "json" } },
     codes: ["account_mismatch"],
@@ -66,12 +66,12 @@ function restore(
 ): { intent?: KeyedAction; checkOnly: boolean; foreign: boolean } {
   const spec = specOf(draft);
   const entry = `intent:${draft.id}`;
+  const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, spec.body]);
   const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null") as SavedIntent | null;
   const foreign = saved !== null && saved.account !== view.expect;
-  const same =
-    !foreign && saved?.operation === spec.operation && saved.body === JSON.stringify(draft.body);
+  const same = !foreign && saved?.request === sent;
   const intent = same ? keyedAction(spec.replay.windowMs, saved) : undefined;
-  const checkOnly = !foreign && saved?.checkOnly === true;
+  const checkOnly = same && saved?.checkOnly === true;
   return { ...(intent !== undefined && { intent }), checkOnly, foreign };
 }
 
@@ -80,22 +80,17 @@ function press(intent: KeyedAction, draft: Draft, view: View) {
   const spec = specOf(draft);
   const entry = `intent:${draft.id}`;
   const expect = view.expect;
+  const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, spec.body]);
   const request = (key: string) => {
     sessionStorage.setItem(
       entry,
-      JSON.stringify({
-        key,
-        firstSentAt: intent.firstSentAt,
-        operation: spec.operation,
-        account: expect,
-        body: JSON.stringify(draft.body),
-      }),
+      JSON.stringify({ key, firstSentAt: intent.firstSentAt, account: expect, request: sent }),
     );
     return clientRequest(spec, decodeNote, { key, expect });
   };
   return async () => {
     const res = await intent.send(request);
-    if (intent.outcome === "done" || intent.outcome === "notRun") {
+    if (intent.outcome !== "mayHaveRun") {
       sessionStorage.removeItem(entry);
     } else if (!intent.canSend()) {
       markCheckOnly(entry);
