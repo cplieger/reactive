@@ -50,6 +50,12 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
     ["a first copy's pre-lookup refusal", http("cross_origin_refused", true, true), "notRun"],
     ["a first copy's account_mismatch", http("account_mismatch", true, true), "notRun"],
     ["a first copy's store_unavailable", http("store_unavailable", true, true), "notRun"],
+    ["a first copy's pre-lookup code without noEffect", http("job_busy", false, true), "done"],
+    [
+      "a first copy's pre-lookup library code without noEffect",
+      http("not_found", false, true),
+      "mayHaveRun",
+    ],
     ["internal_error", http("internal_error", false, false), "mayHaveRun"],
     ["the handler's timeout code", http("timeout", false, false), "mayHaveRun"],
     ["outcome_unknown", http("outcome_unknown", false, false), "mayHaveRun"],
@@ -154,6 +160,7 @@ describe("keyedAction settles", () => {
       false,
     ],
     ["a library code without noEffect", http("not_found", false, false), true],
+    ["a pre-lookup library code without noEffect", http("not_found", false, true), true],
     ["store_unavailable", http("store_unavailable", true, true), true],
   ])("%s on a copy after a lost reply as mayHaveRun", async (_name, result, sendable) => {
     const action = keyedAction(WINDOW);
@@ -161,6 +168,14 @@ describe("keyedAction settles", () => {
     await action.send(() => Promise.resolve(result));
     expect(action.outcome).toBe("mayHaveRun");
     expect(action.canSend()).toBe(sendable);
+  });
+
+  it("an app's pre-lookup code without noEffect after a lost reply as done", async () => {
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
+    await action.send(() => Promise.resolve(http("job_busy", false, true)));
+    expect(action.outcome).toBe("done");
+    expect(action.canSend()).toBe(false);
   });
 
   it("a pre-lookup refusal on a restored intent's first send here as mayHaveRun", async () => {
@@ -382,6 +397,30 @@ describe("keyedAction over clientRequest", () => {
     expect(fetchFn).not.toHaveBeenCalled();
     expect(action.outcome).toBeUndefined();
     expect(action.canSend()).toBe(true);
+  });
+
+  it("a code the row lists in preLookup alone as done, with the flags it decoded", async () => {
+    const refusal = { code: "job_busy", message: "m", remediation: "r", request_id: "q" };
+    configureClient({
+      fetchFn: () =>
+        Promise.resolve(
+          new Response(JSON.stringify(refusal), {
+            status: 409,
+            headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+          }),
+        ),
+    });
+    const spec = { ...save, codes: ["job_busy"], preLookup: ["job_busy"] };
+    const action = keyedAction(WINDOW);
+    const r = await action.send((key) => clientRequest(spec, (v) => v, { key }));
+    expect(r).toMatchObject({
+      failure: "http",
+      code: "job_busy",
+      noEffect: false,
+      preLookup: true,
+    });
+    expect(action.outcome).toBe("done");
+    expect(action.canSend()).toBe(false);
   });
 
   it("a lost reply's person resend carries the same key and settles done", async () => {

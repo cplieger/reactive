@@ -95,7 +95,7 @@ function record(v: unknown): Readonly<Record<string, unknown>> | undefined {
  * Classify one failed attempt of a write. `httpwire` is whether the answer is from an httpwire
  * API: an `apiAction` layer with `wireVersion` set, and never a transport, whose answers the
  * library cannot check against the wire. `first` is whether no earlier copy of the dispatch may
- * have run: a refusal before the key lookup proves only that this copy ran nothing.
+ * have run: a no-effect refusal before the key lookup proves only that this copy ran nothing.
  */
 export function writeOutcome(
   err: Failure,

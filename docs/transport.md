@@ -53,7 +53,7 @@ The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the reque
 | `answers` | Each declared success status, all 2xx, with its body: `{body: "none"}`, `{body: "json"}` or `{body: "bytes", types}` |
 | `codes` | Every error code the operation can answer |
 | `noEffect` | The codes of `codes` that mean the request had no effect |
-| `preLookup` | The codes of `noEffect` the server answers before it reads the idempotency key's record |
+| `preLookup` | The codes of `codes` the server answers before it reads the idempotency key's record |
 | `setsAccount` | `true` on a request whose answer can sign in or out |
 | `replay` | `{windowMs}` on a write the server can replay for the same key. Such a call needs `opts.key` |
 | `ifNoneMatch` | A validator for a conditional GET. A 304 then answers `{ok: true, status: 304, notModified: true}` |
@@ -127,7 +127,7 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs. After the window the client can no longer count on a replay: the server answers a request under the key `idempotency_record_expired` while it keeps the key's record, and runs it as new once it has dropped it. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on read when the person presses, and send that same request every time. A resend after an account change then carries the earlier account's hint, and the server refuses it with `account_mismatch` instead of running it as the new account:
+A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs, unless the server answers it with a `preLookup` code before it looks up the key. After the window the client can no longer count on a replay: the server answers a request under the key `idempotency_record_expired` while it keeps the key's record, and runs it as new once it has dropped it. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on read when the person presses, and send that same request every time. A resend after an account change then carries the earlier account's hint, and the server refuses it with `account_mismatch` instead of running it as the new account:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
@@ -140,7 +140,7 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 ```
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
-- `outcome` is `done` when the write ran, `notRun` when it did not and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
+- `outcome` is `done` when the server gave its final answer, a success or a refusal of the app's own, `notRun` when the write did not run and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
 - `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window a resend would run the write again, so `canSend()` is false: read what the write did before the person acts again. After any of these codes a resend under the key only gets the same refusal back; the outcome stays as that answer settled it.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
@@ -203,7 +203,7 @@ const checkOnly = !foreign && saved?.checkOnly === true;
 These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
-- an `http` result whose code is in `preLookup`, on any copy after the first. On the first copy it is `notRun`
+- an `http` result whose code is in both `noEffect` and `preLookup`, on any copy after the first. On the first copy it is `notRun`
 - an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 

@@ -4,8 +4,9 @@ import type { ClientResult } from "./client.js";
 import { KEY, newIdempotencyKey } from "./key.js";
 
 /**
- * What a Keyed write's answers settle about its effect: `done` it ran, `notRun` it did not and a
- * same-key resend cannot change that, `mayHaveRun` only the server's record of the key knows.
+ * What a Keyed write's answers settle about its effect: `done` the server gave its final answer, a
+ * success or a refusal of the app's own, `notRun` it did not run and a same-key resend cannot
+ * change that, `mayHaveRun` only the server's record of the key knows.
  */
 export type KeyedOutcome = "done" | "notRun" | "mayHaveRun";
 
@@ -73,7 +74,7 @@ const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as co
 
 /**
  * What one result settles, or `undefined` when nothing was sent. `first` is whether no earlier
- * copy may have been sent, so a refusal before the key lookup means nothing ran.
+ * copy may have been sent, so a no-effect refusal before the key lookup means nothing ran.
  */
 function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome | undefined {
   if (r.ok) {
@@ -98,11 +99,8 @@ function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome
       if (MAY_HAVE_RUN_CODES.has(r.code)) {
         return "mayHaveRun";
       }
-      if (r.preLookup) {
-        return first ? "notRun" : "mayHaveRun";
-      }
       if (r.noEffect) {
-        return "notRun";
+        return r.preLookup && !first ? "mayHaveRun" : "notRun";
       }
       return LIBRARY_CODES.has(r.code) ? "mayHaveRun" : "done";
     case "refused":

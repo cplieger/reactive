@@ -107,12 +107,12 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  within `windowMs`. Without it such a failure is final. */
   readonly replay?: { readonly windowMs: number };
   /** The codes the server answers when the command ran nothing. With `preLookup` too, only this
-   *  copy ran nothing. A failure outside the lists follows the plain rule: a 4xx ran nothing and a
+   *  copy ran nothing. A failure outside `noEffect` follows the plain rule: a 4xx ran nothing and a
    *  5xx may have run. No list overrides the codes that always may have run, such as
    *  `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md, "Writes that may have run"). */
   readonly noEffect?: readonly string[];
-  /** The codes of `noEffect` the server answers before it looks up the command's idempotency key,
-   *  so they prove nothing about an earlier copy. */
+  /** The codes the server answers before it looks up the command's idempotency key, so they prove
+   *  nothing about an earlier copy. */
   readonly preLookup?: readonly string[];
 }
 
