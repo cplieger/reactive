@@ -260,9 +260,9 @@ export function attemptOf(e: unknown): Attempted | undefined {
 /**
  * The error a failed attempt of a write delivers: `f.error` with its message as given and
  * `f.outcome` applied, which a hook's flags can add to and never remove. Records the outcome in `sends`. A keyed
- * `mayHaveRun` carries `replayUntil` when the row has a window, and is replayable only before
- * half of it has passed on the monotonic clock: the server's record lives `windowMs` from its own
- * admission, which comes after the first send. A refusal of a keyed call whose row has a window,
+ * `mayHaveRun` carries `replayUntil` when the row has a window that has not ended on the monotonic
+ * clock, and is replayable only before half of it has passed on that clock: the server's record
+ * lives `windowMs` from its own admission, which comes after the first send. A refusal of a keyed call whose row has a window,
  * or any failure of another `httpwire` call, is resent only by a person (`manualRetry`).
  */
 export function failedAttempt(
@@ -279,8 +279,14 @@ export function failedAttempt(
   sends.uncertain = mayHaveRun;
   const replays = call.keyed && call.windowMs !== undefined;
   const windowMs = mayHaveRun && call.keyed ? call.windowMs : undefined;
+  const monoEnded =
+    windowMs !== undefined &&
+    sends.firstMono !== undefined &&
+    performance.now() >= sends.firstMono + windowMs;
   const until =
-    windowMs !== undefined && sends.firstAt !== undefined ? sends.firstAt + windowMs : undefined;
+    windowMs !== undefined && sends.firstAt !== undefined && !monoEnded
+      ? sends.firstAt + windowMs
+      : undefined;
   const bound =
     windowMs !== undefined && sends.firstMono !== undefined
       ? sends.firstMono + windowMs / 2

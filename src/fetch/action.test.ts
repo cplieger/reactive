@@ -164,6 +164,7 @@ describe("keyedAction settles", () => {
     ["a no-effect refusal", http("stale_version", true, false), true],
     ["store_unavailable", http("store_unavailable", true, false, 503), true],
     ["a 503 pre-lookup refusal", http("accounts_unavailable", true, true, 503), true],
+    ["an app's 5xx refusal", http("app_unavailable", false, false, 503), true],
   ])("%s on a copy after a lost reply as mayHaveRun", async (_name, result, sendable) => {
     const action = keyedAction(WINDOW);
     await action.send(() => Promise.resolve(LOST));
@@ -172,11 +173,20 @@ describe("keyedAction settles", () => {
     expect(action.canSend()).toBe(sendable);
   });
 
+  it("an app's final refusal on a copy after a lost reply as done", async () => {
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
+    await action.send(() => Promise.resolve(http("job_busy", false, false)));
+    expect(action.outcome).toBe("done");
+    expect(action.canSend()).toBe(false);
+  });
+
   it.each([
     ["a pre-lookup refusal", http("cross_origin_refused", true, true, 403)],
     ["a 503 pre-lookup refusal", http("accounts_unavailable", true, true, 503)],
     ["store_unavailable", http("store_unavailable", true, false, 503)],
     ["a no-effect refusal", http("stale_version", true, false)],
+    ["an app's 5xx refusal", http("app_unavailable", false, false, 503)],
   ])("%s on a restored intent's first send here as mayHaveRun", async (_name, result) => {
     vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 });
@@ -312,6 +322,20 @@ describe("keyedAction sends", () => {
     expect(action.canSend()).toBe(false);
   });
 
+  it("nothing more once the window is seen ended, though the wall clock goes back", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    vi.spyOn(performance, "now").mockReturnValue(500);
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
+    now.mockReturnValue(1_000_000 + WINDOW);
+    expect(action.canSend()).toBe(false);
+    now.mockReturnValue(1_000_000 + 1);
+    expect(action.canSend()).toBe(false);
+    const request = vi.fn(() => Promise.resolve(LOST));
+    await expect(action.send(request)).resolves.toMatchObject({ failure: "invalid" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
     "refuses a window of %s",
     (windowMs) => {
@@ -323,6 +347,7 @@ describe("keyedAction sends", () => {
 describe("keyedAction restored", () => {
   it("from what a mayHaveRun intent exposes, sending its saved key", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    vi.spyOn(performance, "now").mockReturnValue(500);
     const first = keyedAction(WINDOW);
     expect(first.firstSentAt).toBeUndefined();
     await first.send(() => Promise.resolve(LOST));
@@ -361,9 +386,24 @@ describe("keyedAction restored", () => {
     void pending;
   });
 
-  it("with a saved time ahead of the wall clock as not sendable", () => {
-    vi.spyOn(Date, "now").mockReturnValue(1_000_000 - 1);
+  it("with a saved time ahead of the wall clock as not sendable, once the clock catches up too", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000 - 1);
     const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 });
+    now.mockReturnValue(1_000_000 + 1);
+    expect(restored.canSend()).toBe(false);
+    const request = vi.fn(() => Promise.resolve(OK));
+    await expect(restored.send(request)).resolves.toMatchObject({ failure: "invalid" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("past its window on the monotonic clock since the restore, though the wall clock goes back", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(500);
+    const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 - 1000 });
+    now.mockReturnValue(1_000_000 - 3_600_000);
+    mono.mockReturnValue(500 + WINDOW - 1001);
+    expect(restored.canSend()).toBe(true);
+    mono.mockReturnValue(500 + WINDOW - 1000);
     expect(restored.canSend()).toBe(false);
   });
 

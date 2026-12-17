@@ -266,6 +266,17 @@ describe("failedAttempt", () => {
     expect(again.message).toBe(err.message);
   });
 
+  it("gives no deadline once the window has ended on the monotonic clock, whatever the wall clock says", () => {
+    vi.spyOn(Date, "now").mockReturnValue(0);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(1199);
+    const sends = { firstAt: 5000, firstMono: 200, uncertain: false };
+    const lost = { error: { message: "lost" }, outcome: "mayHaveRun" } as const;
+    expect(failedAttempt(sends, lost, call).replayUntil).toBe(6000);
+    mono.mockReturnValue(1200);
+    const late = failedAttempt(sends, lost, call);
+    expect([late.mayHaveRun, late.replayUntil]).toEqual([true, undefined]);
+  });
+
   it("records half the window past the first send's monotonic time as the replay bound", () => {
     const sends = { firstAt: 5000, firstMono: 200, uncertain: false };
     const err = failedAttempt(sends, { error: { message: "lost" }, outcome: "mayHaveRun" }, call);

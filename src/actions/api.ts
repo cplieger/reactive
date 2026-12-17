@@ -283,7 +283,7 @@ function invalid(message: string, cause?: unknown): ActionError {
   });
 }
 
-/** A present `noEffect` or `preLookup` as a set, an absent one empty. */
+/** A present `noEffect` as a set, an absent one empty. */
 function listOf(v: unknown): ReadonlySet<string> {
   if (v === undefined) {
     return new Set();
@@ -314,9 +314,11 @@ async function prepareCall<T>(
     throw invalid("replay.windowMs must be a positive integer");
   }
   const lists = noEffect === undefined ? NO_LISTS : { noEffect: listOf(noEffect) };
-  // A malformed `preLookup` still fails, though no verdict reads it.
-  // eslint-disable-next-line @typescript-eslint/no-deprecated -- checked until it is removed
-  listOf(sent?.preLookup);
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- no verdict reads it; still checked
+  const preLookup: unknown = sent?.preLookup;
+  if (preLookup !== undefined && !isStrings(preLookup)) {
+    throw invalid("noEffect and preLookup must be string arrays");
+  }
   if (body != null && rawBody !== undefined) {
     throw invalid("body and rawBody are mutually exclusive");
   }

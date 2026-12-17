@@ -26,9 +26,8 @@ export interface KeyedAction {
   /**
    * Whether `send` would send: nothing in flight, no answer yet whose code ends the intent
    * (`idempotency_credential_changed`, `account_mismatch`), and either no copy sent or the
-   * outcome `mayHaveRun` within `windowMs` of the first send, while the server replays the
-   * handler's kept answer rather than run it again. The window ends on the wall clock, or on
-   * `performance.now()` for a first send made in this page, whichever comes first.
+   * outcome `mayHaveRun` within `windowMs` of the first send. The window ends on the wall clock
+   * or on `performance.now()`, whichever comes first, and stays ended.
    */
   canSend(): boolean;
   /**
@@ -60,7 +59,7 @@ const LIBRARY_CODES: ReadonlySet<string> = new Set(WIRE_CODES);
 
 /**
  * @internal Codes after which an intent sends no more: the key's record is another sign-in's, or
- * another account is signed in.
+ * the server's expected-account check failed.
  */
 export const KEY_ENDED_CODES: ReadonlySet<string> = new Set([
   "idempotency_credential_changed",
@@ -112,8 +111,8 @@ function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome
       if (r.noEffect) {
         return copyOutcome(first);
       }
-      // An answer before the key lookup is not the final answer to an earlier copy.
-      if (r.preLookup && !first) {
+      // Neither an answer before the key lookup nor a 5xx is the final answer to an earlier copy.
+      if (!first && (r.preLookup || r.status >= 500)) {
         return "mayHaveRun";
       }
       return LIBRARY_CODES.has(r.code) ? "mayHaveRun" : "done";
@@ -144,17 +143,22 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
   const key = restored?.key ?? newIdempotencyKey();
   let outcome: KeyedOutcome | undefined = restored && "mayHaveRun";
   let firstSentAt: number | undefined = restored?.at;
-  // A restored intent has no monotonic time: `performance.now()` restarts with each page.
-  let firstMono: number | undefined;
+  // The intent's age is also counted on `performance.now()`, which restarts with each page, from
+  // its first send here, or from its restore at the age the wall clock gave it then. A saved time
+  // ahead of the wall clock shows the clock went back, so that age is unknown.
+  let since: { readonly mono: number; readonly age: number } | undefined = restored && {
+    mono: performance.now(),
+    age: Date.now() - restored.at,
+  };
   let inFlight = false;
   let ended = false;
-  // A restored time ahead of the wall clock shows the clock went back, so its age is unknown.
+  // A window seen ended stays ended, whatever the wall clock does next.
+  let expired = since !== undefined && since.age < 0;
   const inWindow = (at: number): boolean => {
-    const age = Date.now() - at;
-    return (
-      age < windowMs &&
-      (firstMono === undefined ? age >= 0 : performance.now() - firstMono < windowMs)
-    );
+    expired ||=
+      Date.now() - at >= windowMs ||
+      (since !== undefined && since.age + performance.now() - since.mono >= windowMs);
+    return !expired;
   };
   const canSend = (): boolean =>
     !inFlight &&
@@ -174,17 +178,17 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
         return INVALID;
       }
       inFlight = true;
-      const before = { outcome, firstSentAt, firstMono };
+      const before = { outcome, firstSentAt, since };
       outcome = "mayHaveRun";
       if (firstSentAt === undefined) {
         firstSentAt = Date.now();
-        firstMono = performance.now();
+        since = { mono: performance.now(), age: 0 };
       }
       try {
         const result = await request(key);
         const now = settled(result, before.outcome === undefined);
         if (now === undefined) {
-          ({ outcome, firstSentAt, firstMono } = before);
+          ({ outcome, firstSentAt, since } = before);
         } else {
           outcome = now;
         }

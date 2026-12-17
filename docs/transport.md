@@ -129,9 +129,9 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server keeps the answer of the first request under its idempotency key that its handler runs, for at least `replay.windowMs`. A later request with the same key, credential and request gets that answer whenever the server can read it, or `idempotency_in_flight` while the first runs, so the handler does not run again.
+A write whose spec has `replay` is keyed. When the server's handler runs a request under its idempotency key and keeps its answer, the server holds that answer for at least `replay.windowMs`. A later request with the same key, credential and request gets the kept answer when the server reads it, or `idempotency_in_flight` while the first runs, so the handler does not run again.
 
-Some answers come without the server reading the key's answer: a `preLookup` code comes before the read, and `store_unavailable` answers a read that failed. A request whose handler ran nothing and kept no answer leaves the key free, so the next copy runs as the first. After the window the client can no longer count on a replay, because the server may run a request under the key as new.
+Some answers come without that read. A `preLookup` code comes before it, and `store_unavailable` answers a read that failed. A request answered without a kept answer leaves the key free, so the next copy runs as the first: a handler that ran nothing, such as one whose first transaction could not begin, keeps none. After the window the client can no longer count on a replay, because the server may run a request under the key as new.
 
 `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on read when the person presses, and send that same request every time. A resend after an account change then carries the earlier account's hint, and the server refuses it with `account_mismatch` instead of running it as the new account:
 
@@ -147,8 +147,8 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
 - `outcome` is `done` when the server gave its final answer: a success, or a final refusal of the app's own. It is `notRun` when the write did not run and the intent ends, and `mayHaveRun` when a copy may have run and no answer since has settled it. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
-- `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. After either code the intent sends no more, because the key's answer is another sign-in's or another account is signed in. The outcome stays as that answer settled it.
-- The window ends on the wall clock, or on `performance.now()` for a first send made in this page, whichever comes first. A restored intent whose saved time is ahead of the wall clock is past its window. Past the window a resend could run the write again, so `canSend()` is false: read what the write did before the person acts again.
+- `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. After either code the intent sends no more, because the key's answer is another sign-in's or the server's check of the expected account failed. The outcome stays as that answer settled it.
+- The window ends on the wall clock or on `performance.now()`, whichever comes first, and stays ended. `performance.now()` counts from the first send, or for a restored intent from its restore, at the age the wall clock gave it then. A restored intent whose saved time is ahead of the wall clock is past its window. Past the window a resend could run the write again, so `canSend()` is false: read what the write did before the person acts again.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
 
@@ -156,7 +156,7 @@ Whenever `outcome` is `mayHaveRun`, show the app's words for a write that may ha
 
 ### Keeping an intent across a reload
 
-A draft kept across reloads saves its intent in `sessionStorage`, one entry per draft, which a reload keeps and another tab does not see. Save it inside the callback, which `send` calls after it set `firstSentAt` and before the request goes out. Save with it the account the view was filled as, and what the request was: everything the server compares on a resend, its operation, path and query, headers such as `If-Match`, and body. A tab opened from this one starts with a copy of its `sessionStorage`; that copy is the same draft until the person starts a new one.
+A draft kept across reloads saves its intent in `sessionStorage`, one entry per draft, which a reload keeps and another tab does not see. Save it inside the callback, which `send` calls after it set `firstSentAt` and before the request goes out. Save with it the account the view was filled as, and what the request was: everything the server compares on a resend, its operation, path and query, headers such as `If-Match`, and body. Read them from the spec the intent sends, built once, never from the draft, which can differ from what was sent. A tab opened from this one starts with a copy of its `sessionStorage`; that copy is the same draft until the person starts a new one.
 
 ```typescript
 interface SavedIntent {
@@ -169,7 +169,7 @@ interface SavedIntent {
 
 const entry = `intent:${draft.id}`;
 const expect = view.expect;
-const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, draft.body]);
+const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, spec.body]);
 const request = (key: string) => {
   sessionStorage.setItem(
     entry,
@@ -216,7 +216,7 @@ So after a lost reply, a resend refused with no effect leaves the intent `mayHav
 
 ## The account
 
-An httpwire answer names its account in the `Account-Hint` header as an RFC 9651 String once the server has resolved who sent the request. A public row's answer carries none, and neither does a refusal given before that. `accountHintOf(res.headers)` reads it unquoted, the form `expect` takes, and gives `undefined` when the header is absent or malformed. Passing the raw header quotes it twice, and the server refuses every write.
+An httpwire answer names its account in the `Account-Hint` header as an RFC 9651 String once the server has resolved who sent the request, so a refusal before that carries none. A public row's answer carries none either, except a sign-in or sign-out answer, which names the account it leaves signed in. `accountHintOf(res.headers)` reads it unquoted, the form `expect` takes, and gives `undefined` when the header is absent or malformed. Passing the raw header quotes it twice, and the server refuses every write.
 
 Keep the hint with the data it came with, never in one variable the whole page shares: a read in the background after another tab signed in as someone else would relabel a form still showing the first account's data.
 
@@ -229,7 +229,7 @@ if (read.ok) {
 }
 ```
 
-A write passes its view's `expect`. The server refuses it with `account_mismatch` when another account is signed in, and runs nothing. On that refusal, stop the view from sending, read who is signed in once however many writes were refused, without the stale `expect`, and replace the identity and the view's data together. Drop a refusal or an answer that arrives for a view already replaced. The library does not replay the write.
+A write passes its view's `expect`. The server refuses it with `account_mismatch`, and runs nothing, when the expected account check fails: another account is signed in, or the write sent no `expect` or a malformed one. On that refusal, stop the view from sending, read who is signed in once however many writes were refused, without the stale `expect`, and replace the identity and the view's data together. Drop a refusal or an answer that arrives for a view already replaced. The library does not replay the write.
 
 ```typescript
 let reread: Promise<void> | undefined;

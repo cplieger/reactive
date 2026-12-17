@@ -106,11 +106,12 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  has passed since its first send and never after a refusal, and by the notification's Retry
    *  within `windowMs`. Without it such a failure is final. */
   readonly replay?: { readonly windowMs: number };
-  /** The codes the server answers when the command ran nothing. Such a code proves only that its
-   *  own copy ran nothing, so after a copy that may have run it may have run too. A failure outside
-   *  `noEffect` follows the plain rule: a 4xx ran nothing and a 5xx may have run. No list overrides
-   *  the codes that always may have run, such as `upload_over_cap` and `outcome_unknown`
-   *  (docs/lifecycle.md, "Writes that may have run"). */
+  /** The codes the server answers when the command ran nothing. While no earlier copy may have
+   *  run, such a code settles that the command ran nothing; after one, it keeps the command
+   *  may-have-run, since it proves only that its own copy ran nothing. A failure outside `noEffect`
+   *  follows the plain rule: a 4xx ran nothing and a 5xx may have run. No list overrides the codes
+   *  that always may have run, such as `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md,
+   *  "Writes that may have run"). */
   readonly noEffect?: readonly string[];
   /** @deprecated Has no effect on `/actions` verdicts; kept until reactive's next breaking release.
    *  A list that is not strings still throws. */
@@ -237,7 +238,7 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
   if (def.replay !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
     throw new TypeError("transportAction: replay.windowMs must be a positive integer");
   }
-  // eslint-disable-next-line @typescript-eslint/no-deprecated -- checked until it is removed
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- no verdict reads it; still checked
   const lists = listsOf(def.noEffect, def.preLookup);
   checkHooks("transportAction", def);
   // Either branch of the definition's `decode`; a `void` result's value is `undefined`.
