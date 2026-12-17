@@ -295,12 +295,13 @@ interface BodyRequest extends RequestFields {
    *  under its key only within `windowMs` of its first send. */
   readonly replay?: { readonly windowMs: number };
   /** The row's codes answered with no effect, as `EndpointSpec.noEffect` from its generated spec
-   *  or the app's `ERROR_CODES` record. A failure's code outside them may have run, and so does
-   *  one inside them after a copy that may have run. httpwire's 409 `action_unresolved` settles
+   *  or the app's `ERROR_CODES` record. A failure's code outside them may have run. After a copy
+   *  that may have run, every failure may have run but a 409 `action_unresolved` from an API with
+   *  `wireVersion`. A 409 `action_unresolved` that settles the write as not run settles
    *  {@link ActionWaiting}, listed or not. */
   readonly noEffect?: readonly string[];
-  /** @deprecated Has no effect on `/actions` verdicts; kept until reactive's next breaking release.
-   *  A list that is not strings still fails the dispatch. */
+  /** @deprecated Changes no `/actions` verdict; its removal is decided at reactive's next breaking
+   *  release. A list that is not strings still fails the dispatch. */
   readonly preLookup?: readonly string[];
 }
 

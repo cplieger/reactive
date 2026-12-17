@@ -1,6 +1,6 @@
 // Whether a failed write may have run, decided before any app hook sees the failure.
 
-import { copyOutcome, MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
+import { laterFailure, MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
 import { retryOf } from "../fetch/client.js";
 
 import { ActionError, toActionError } from "./error.js";
@@ -46,7 +46,7 @@ const OPEN_CODES: ReadonlySet<string> = new Set([
   "idempotency_in_flight",
 ]);
 
-/** Whether a write's answer refuses the action, which a resend under its key would meet again. */
+/** Whether a write's answer refuses the action, so that no automatic replay resends it. */
 export function refused(err: Failure): boolean {
   const { status, code } = err;
   if (status < 400) {
@@ -59,11 +59,11 @@ export function refused(err: Failure): boolean {
   return code === undefined || !OPEN_CODES.has(code);
 }
 
-/** The facts of httpwire's 409 `action_unresolved`, or `undefined` for any other answer, a
- *  followed redirect's included. Only a string `detail.action_id` or `detail.since` and a
- *  non-negative integer `retry_after_ms` of the untrusted body are read. */
-export function waitingOf(err: Failure): ActionWaiting | undefined {
-  if (err.status !== 409 || err.code !== UNRESOLVED || err.redirected === true) {
+/** The facts of httpwire's 409 `action_unresolved` when it settled the write `notRun`, or
+ *  `undefined` for any other answer or outcome. Only a string `detail.action_id` or
+ *  `detail.since` and a non-negative integer `retry_after_ms` of the untrusted body are read. */
+export function waitingOf(err: Failure, outcome: WriteOutcome): ActionWaiting | undefined {
+  if (outcome !== "notRun" || err.status !== 409 || err.code !== UNRESOLVED) {
     return undefined;
   }
   const body = record(err.body);
@@ -94,7 +94,7 @@ function record(v: unknown): Readonly<Record<string, unknown>> | undefined {
  * Classify one failed attempt of a write. `httpwire` is whether the answer is from an httpwire
  * API: an `apiAction` layer with `wireVersion` set, and never a transport, whose answers the
  * library cannot check against the wire. `first` is whether no earlier copy of the dispatch may
- * have run, since a refusal with no effect proves only that its own copy ran nothing.
+ * have run; after one, {@link laterFailure} decides.
  */
 export function writeOutcome(
   err: Failure,
@@ -102,20 +102,22 @@ export function writeOutcome(
   httpwire: boolean,
   first: boolean,
 ): WriteOutcome {
-  const copy = copyOutcome(first);
   const { status, code } = err;
-  if (status === 0) {
-    const unsent =
-      err.sent === false && (code === "network" || code === "timeout" || code === "cancelled");
-    return code === "invalid" || unsent ? copy : "mayHaveRun";
-  }
   // A followed redirect answers for another request, after this one may have run.
   if (err.redirected === true) {
     return "mayHaveRun";
   }
+  if (!first) {
+    return laterFailure(status, code, httpwire);
+  }
+  if (status === 0) {
+    const unsent =
+      err.sent === false && (code === "network" || code === "timeout" || code === "cancelled");
+    return code === "invalid" || unsent ? "notRun" : "mayHaveRun";
+  }
   const clientError = status >= 400 && status < 500;
   if (code === undefined) {
-    return clientError && !httpwire ? copy : "mayHaveRun";
+    return clientError && !httpwire ? "notRun" : "mayHaveRun";
   }
   if (
     (code === "decode" && ((status >= 200 && status < 300) || status === 304)) ||
@@ -126,19 +128,18 @@ export function writeOutcome(
   ) {
     return "mayHaveRun";
   }
-  // httpwire's app-api-layer.md 4.7: refused with no effect. On a replay this trusts the server to
-  // answer a same-key resend from its key, as httpwire's Keyed rows do (2.3).
+  // httpwire's app-api-layer.md 4.7: refused with no effect.
   if (status === 409 && code === UNRESOLVED) {
     return "notRun";
   }
   // httpwire's client contract, rule 4: a 409 wire_mismatch ran nothing, before any lookup.
   if (httpwire && status === 409 && code === "wire_mismatch") {
-    return copy;
+    return "notRun";
   }
   if (lists.noEffect.has(code)) {
-    return copy;
+    return "notRun";
   }
-  return clientError && !httpwire ? copy : "mayHaveRun";
+  return clientError && !httpwire ? "notRun" : "mayHaveRun";
 }
 
 /** One dispatch's sends, shared by its retries and its Retry. */
@@ -193,10 +194,10 @@ function isDecision(v: unknown): v is ErrorDecision<unknown> {
 
 /**
  * Apply a `decodeError` hook to a classified failure. The hook never sees an answer whose status
- * is not above 0, an aborted attempt, an `action_unresolved` or a final failure. A replacement error
- * keeps the failure's outcome, so {@link failedAttempt} lets it add `mayHaveRun` and `manualRetry`
- * and clear neither; a throw becomes the failure's error, and a malformed decision a `bad_decision`
- * one.
+ * is not above 0, an aborted attempt, a waiting `action_unresolved` or a final failure. A
+ * replacement error keeps the failure's outcome, so {@link failedAttempt} lets it add `mayHaveRun`
+ * and `manualRetry` and clear neither; a throw becomes the failure's error, and a malformed
+ * decision a `bad_decision` one.
  */
 export async function decideFailure<T>(
   failed: Failed,
@@ -258,12 +259,10 @@ export function attemptOf(e: unknown): Attempted | undefined {
 }
 
 /**
- * The error a failed attempt of a write delivers: `f.error` with its message as given and
- * `f.outcome` applied, which a hook's flags can add to and never remove. Records the outcome in `sends`. A keyed
- * `mayHaveRun` carries `replayUntil` when the row has a window that has not ended on the monotonic
- * clock, and is replayable only before half of it has passed on that clock: the server's record
- * lives `windowMs` from its own admission, which comes after the first send. A refusal of a keyed call whose row has a window,
- * or any failure of another `httpwire` call, is resent only by a person (`manualRetry`).
+ * The error a failed write attempt delivers: `f.error` with `f.outcome` applied, which a hook's
+ * flags can add to and never remove, recorded in `sends`. A keyed `mayHaveRun` replays only before
+ * half its window has passed on the monotonic clock: the server's record lives `windowMs` from its
+ * own admission, which comes after the first send.
  */
 export function failedAttempt(
   sends: Sends,

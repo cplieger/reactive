@@ -131,7 +131,7 @@ A request answers `invalid`, with nothing sent, when:
 
 A write whose spec has `replay` is keyed. When the server's handler runs a request under its idempotency key and keeps its answer, the server holds that answer for at least `replay.windowMs`. A later request with the same key, credential and request gets the kept answer when the server reads it, or `idempotency_in_flight` while the first runs, so the handler does not run again.
 
-Some answers come without that read. A `preLookup` code comes before it, and `store_unavailable` answers a read that failed. A request answered without a kept answer leaves the key free, so the next copy runs as the first: a handler that ran nothing, such as one whose first transaction could not begin, keeps none. After the window the client can no longer count on a replay, because the server may run a request under the key as new.
+Some answers come without that read: a `preLookup` code comes before it, and `store_unavailable` answers a read that failed. Such an answer says nothing about a copy sent before, which may have run and may still hold the key. After the window the client can no longer count on a replay, because the server may run a request under the key as new.
 
 `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on read when the person presses, and send that same request every time. A resend after an account change then carries the earlier account's hint, and the server refuses it with `account_mismatch` instead of running it as the new account:
 
@@ -146,17 +146,20 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 ```
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
-- `outcome` is `done` when the server gave its final answer: a success, or a final refusal of the app's own. It is `notRun` when the write did not run and the intent ends, and `mayHaveRun` when a copy may have run and no answer since has settled it. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
+- `outcome` is `done` when the server gave its final answer: a success, or a final refusal of the app's own to the first copy. It is `notRun` when the write did not run and the intent ends, and `mayHaveRun` when a copy may have run and no answer since has settled it. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
 - `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. After either code the intent sends no more, because the key's answer is another sign-in's or the server's check of the expected account failed. The outcome stays as that answer settled it.
-- The window ends on the wall clock or on `performance.now()`, whichever comes first, and stays ended. `performance.now()` counts from the first send, or for a restored intent from its restore, at the age the wall clock gave it then. A restored intent whose saved time is ahead of the wall clock is past its window. Past the window a resend could run the write again, so `canSend()` is false: read what the write did before the person acts again.
+- The window ends on the wall clock or on `performance.now()`, whichever comes first, and stays ended in this page. `performance.now()` counts from the first send, or for a restored intent from its restore, at the age the wall clock gave it then. A restored intent whose saved time is ahead of the wall clock is past its window. Past the window a resend could run the write again, so `canSend()` is false: read what the write did before the person acts again.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
+- Your callback returns the result of `clientRequest`, or of a wiregen client, unchanged. `keyedAction` reads its codes and flags as httpwire's.
 
 Whenever `outcome` is `mayHaveRun`, show the app's words for a write that may have run, whether or not `canSend()` allows a resend. Nothing resends on its own: only the person sends it again.
 
 ### Keeping an intent across a reload
 
-A draft kept across reloads saves its intent in `sessionStorage`, one entry per draft, which a reload keeps and another tab does not see. Save it inside the callback, which `send` calls after it set `firstSentAt` and before the request goes out. Save with it the account the view was filled as, and what the request was: everything the server compares on a resend, its operation, path and query, headers such as `If-Match`, and body. Read them from the spec the intent sends, built once, never from the draft, which can differ from what was sent. A tab opened from this one starts with a copy of its `sessionStorage`; that copy is the same draft until the person starts a new one.
+A draft kept across reloads saves its intent in `sessionStorage`, one entry per draft, which a reload keeps and another tab does not see. Save it inside the callback, which `send` calls after it set `firstSentAt` and before the request goes out. A tab opened from this one starts with a copy of its `sessionStorage`. That copy is the same draft until the person starts a new one.
+
+Save with the intent the account the view was filled as, and what the request was. That is everything the server compares on a resend: its operation, path and query, headers such as `If-Match`, and body. Read them from the spec the intent sends, built once from a copy of the draft, never from the draft, which can differ from what was sent. Save the body as the JSON text it is sent as.
 
 ```typescript
 interface SavedIntent {
@@ -169,7 +172,8 @@ interface SavedIntent {
 
 const entry = `intent:${draft.id}`;
 const expect = view.expect;
-const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, spec.body]);
+const body = JSON.stringify(spec.body.value);
+const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, body]);
 const request = (key: string) => {
   sessionStorage.setItem(
     entry,
@@ -185,7 +189,9 @@ if (intent.outcome !== "mayHaveRun") {
 }
 ```
 
-An outcome other than `mayHaveRun` drops the entry, a send that sent nothing included. On reload, restore the entry only when it is this request and this account's:
+An outcome other than `mayHaveRun` drops the entry, a send that sent nothing included. Mark the entry check-only, too, wherever the page reads `canSend()` as false while the outcome is `mayHaveRun` and no send of the intent is in flight, such as when it draws the draft. While a send is in flight, `canSend()` is false though the window may be open. A reload counts the window from the saved `firstSentAt` on the wall clock alone, so a window this page saw end on `performance.now()` would open again.
+
+On reload, restore the entry only when it is this request and this account's:
 
 ```typescript
 const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null") as SavedIntent | null;
@@ -199,18 +205,18 @@ const checkOnly = same && saved?.checkOnly === true;
 - An entry saved under another account is that account's: neither show its draft nor send it, and keep it until that account is signed in again. Use the saved request, with its saved `account` as `expect`, when it is.
 - An entry marked check-only is never sent: show the draft and ask the person to check what the write did.
 - An entry of this account for another request, such as a draft edited since, is never sent either. Keep it, and ask the person to check what the earlier write did before the draft is sent as a new intent.
-- An entry past its window restores with `canSend()` false. Drop its key but keep the draft: a new send of it is a new intent.
+- An entry past its window restores with `canSend()` false. Drop its key but keep the draft: a new send of it is a new intent. The earlier write may have run, so ask the person to check what it did before the draft is sent again.
 
 These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
-- on any copy after the first, an `http` result whose code is in `noEffect` or `preLookup`, or whose status is 5xx, since it does not show whether the server read the key's answer
+- on any copy after the first, every failure but a 409 `action_unresolved`, since none of them shows that no copy under the key ran
 - an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 
-An `http` or `refused` result with status 409 and the code `action_unresolved` is `notRun` whether or not `noEffect` lists it, so `canSend()` is false. Another `http` result is `notRun` when `noEffect` lists its code and it answers the first copy, and `done` otherwise.
+An `http` or `refused` result with status 409 and the code `action_unresolved` is `notRun` on any copy, whether or not `noEffect` lists it, so `canSend()` is false. On the first copy, another `http` result is `notRun` when `noEffect` lists its code, and `done` when its code is the app's own and no rule above names it.
 
-So after a lost reply, a resend refused with no effect leaves the intent `mayHaveRun`, even when that refusal is the answer the server kept for the key. Only a success, a final refusal of the app's own and a 409 `action_unresolved` settle a copy sent before.
+So after a lost reply, every refusal of a resend leaves the intent `mayHaveRun`, a final refusal of the app's own included. That holds even when the refusal is the answer the server kept for the key, because the client cannot tell it from a refusal sent before the server read the key. The app shows its words for a write that may have run until the window ends. Only a success and a 409 `action_unresolved` settle a copy sent before.
 
 `newIdempotencyKey()` mints the same kind of key for code that keeps its own state. It works outside a secure context.
 

@@ -5,8 +5,8 @@ import { KEY, newIdempotencyKey } from "./key.js";
 
 /**
  * What a Keyed write's answers settle about its effect: `done` the server gave its final answer, a
- * success or a refusal of the app's own, `notRun` it did not run and the intent ends, `mayHaveRun`
- * a copy may have run and no answer since has settled it.
+ * success or a refusal of the app's own to the first copy, `notRun` it did not run and the intent
+ * ends, `mayHaveRun` a copy may have run and no answer since has settled it.
  */
 export type KeyedOutcome = "done" | "notRun" | "mayHaveRun";
 
@@ -27,14 +27,16 @@ export interface KeyedAction {
    * Whether `send` would send: nothing in flight, no answer yet whose code ends the intent
    * (`idempotency_credential_changed`, `account_mismatch`), and either no copy sent or the
    * outcome `mayHaveRun` within `windowMs` of the first send. The window ends on the wall clock
-   * or on `performance.now()`, whichever comes first, and stays ended.
+   * or on `performance.now()`, whichever comes first, and stays ended in this page.
    */
   canSend(): boolean;
   /**
    * Call `request` with the key and answer its result, or `invalid` with nothing sent when
    * {@link canSend} is false. `outcome` and `firstSentAt` are set before `request` is called, so
    * they can be saved during the send; a result that sent nothing (`invalid`, `sent: false`) puts
-   * them back. A throw from `request` is rethrown and counts as `mayHaveRun`.
+   * them back. A throw from `request` is rethrown and counts as `mayHaveRun`. `request` returns
+   * `clientRequest`'s result, or a wiregen client's, unchanged: its codes and flags are read as
+   * httpwire's.
    */
   send<R extends ClientResult<unknown, string>>(
     request: (key: string) => Promise<R>,
@@ -73,12 +75,18 @@ export const UNRESOLVED = "action_unresolved";
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
 
 /**
- * @internal What an answer proving only that its own copy ran nothing settles, for `keyedAction`
- * and `/actions` alike. The answer does not show whether the server read the key's record, so it
- * settles `notRun` only when no earlier copy may have been sent (`first`).
+ * @internal What a failed answer to a copy sent after one that may have run settles, for
+ * `keyedAction` and `/actions` alike. Only httpwire's 409 `action_unresolved` (app-api-layer.md
+ * 4.7) answers from the key's slot that no copy under the key ran. Any other refusal, a final one
+ * of the app's own included, can come before the server read the slot or, like
+ * `idempotency_key_reused`, says nothing of what the earlier copy did, so it settles nothing.
  */
-export function copyOutcome(first: boolean): "notRun" | "mayHaveRun" {
-  return first ? "notRun" : "mayHaveRun";
+export function laterFailure(
+  status: number,
+  code: string | undefined,
+  httpwire: boolean,
+): "notRun" | "mayHaveRun" {
+  return httpwire && status === 409 && code === UNRESOLVED ? "notRun" : "mayHaveRun";
 }
 
 /**
@@ -89,39 +97,25 @@ function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome
   if (r.ok) {
     return "done";
   }
-  // httpwire's app-api-layer.md 4.7: no copy under the key ran, whether or not the row lists it.
-  if (
-    (r.failure === "http" || r.failure === "refused") &&
-    r.status === 409 &&
-    r.code === UNRESOLVED
-  ) {
+  if (r.failure === "invalid" || ("sent" in r && !r.sent)) {
+    return undefined;
+  }
+  const code = r.failure === "http" || r.failure === "refused" ? r.code : undefined;
+  if (!first) {
+    // clientRequest reads a write's envelope only under its wire version: its codes are httpwire's.
+    return laterFailure(r.status, code, true);
+  }
+  // No copy under the key ran, whether or not the row lists the code.
+  if (r.status === 409 && code === UNRESOLVED) {
     return "notRun";
   }
-  switch (r.failure) {
-    case "invalid":
-      return undefined;
-    case "network":
-    case "timeout":
-    case "cancelled":
-      return r.sent ? "mayHaveRun" : undefined;
-    case "http":
-      if (MAY_HAVE_RUN_CODES.has(r.code)) {
-        return "mayHaveRun";
-      }
-      if (r.noEffect) {
-        return copyOutcome(first);
-      }
-      // Neither an answer before the key lookup nor a 5xx is the final answer to an earlier copy.
-      if (!first && (r.preLookup || r.status >= 500)) {
-        return "mayHaveRun";
-      }
-      return LIBRARY_CODES.has(r.code) ? "mayHaveRun" : "done";
-    case "refused":
-    case "unexpected":
-    case "decode":
-    case "truncated":
-      return "mayHaveRun";
+  if (r.failure !== "http" || MAY_HAVE_RUN_CODES.has(r.code)) {
+    return "mayHaveRun";
   }
+  if (r.noEffect) {
+    return "notRun";
+  }
+  return LIBRARY_CODES.has(r.code) ? "mayHaveRun" : "done";
 }
 
 /**

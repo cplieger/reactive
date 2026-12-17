@@ -160,20 +160,41 @@ describe("apiAction, a press answered action_unresolved", () => {
     expect(outcome).not.toHaveProperty("detail.since");
   });
 
-  it.each(LAYERS)(
-    "on %s, answered on a replay, settles waiting with no further send",
-    async (_layer, wireVersion) => {
+  it("on an httpwire layer, answered on a replay, settles waiting with no further send", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(lost)
+      .mockImplementation(() => answer(unresolved()));
+    configureApi({ fetchFn, wireVersion: WIRE });
+    const rollback = vi.fn();
+    const outcome = await press([], { optimistic: () => "op", rollback }).dispatch("g1").outcome;
+    expect(outcome).toMatchObject({ status: "waiting", code: "action_unresolved" });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(notifyError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["listed in noEffect", ["action_unresolved"]],
+    ["not listed", []],
+  ] as const)(
+    "on the plain layer, %s, answered on a replay, stays may have run and settles no waiting",
+    async (_listed, noEffect) => {
       const fetchFn = vi
         .fn<typeof fetch>()
         .mockImplementationOnce(lost)
         .mockImplementation(() => answer(unresolved()));
-      configureApi({ fetchFn, ...(wireVersion !== undefined && { wireVersion }) });
+      configureApi({ fetchFn });
       const rollback = vi.fn();
-      const outcome = await press([], { optimistic: () => "op", rollback }).dispatch("g1").outcome;
-      expect(outcome).toMatchObject({ status: "waiting", code: "action_unresolved" });
+      const outcome = await press(noEffect, { optimistic: () => "op", rollback }).dispatch("g1")
+        .outcome;
+      expect(outcome).toMatchObject({
+        status: "error",
+        error: { code: "action_unresolved", mayHaveRun: true },
+      });
       expect(fetchFn).toHaveBeenCalledTimes(2);
-      expect(rollback).toHaveBeenCalledTimes(1);
-      expect(notifyError).not.toHaveBeenCalled();
+      expect(rollback).not.toHaveBeenCalled();
+      expect(notifyError).toHaveBeenCalledTimes(1);
     },
   );
 

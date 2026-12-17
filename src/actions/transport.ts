@@ -98,8 +98,8 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  dispatch, `{ kind: "error", error }` replaces the error, `undefined` keeps it. Runs after the
    *  failure is classified, and the replacement, or a throw, keeps its `mayHaveRun`, `final` and
    *  `manualRetry`. A status not above 0, an aborted send, a code that ends the key and
-   *  a 409 `action_unresolved` never reach it; a return that is neither `undefined` nor
-   *  a decision fails the dispatch with the code `bad_decision`. */
+   *  a 409 `action_unresolved` that settles the dispatch waiting never reach it; a return that is
+   *  neither `undefined` nor a decision fails the dispatch with the code `bad_decision`. */
   decodeError?: (info: TransportErrorInfo) => ErrorDecision<TResult> | undefined;
   /** The server's replay window for the key: a keyed command that may have been delivered is
    *  resent under its key automatically, under `retry` and `retryable`, before half of `windowMs`
@@ -107,14 +107,14 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  within `windowMs`. Without it such a failure is final. */
   readonly replay?: { readonly windowMs: number };
   /** The codes the server answers when the command ran nothing. While no earlier copy may have
-   *  run, such a code settles that the command ran nothing; after one, it keeps the command
-   *  may-have-run, since it proves only that its own copy ran nothing. A failure outside `noEffect`
-   *  follows the plain rule: a 4xx ran nothing and a 5xx may have run. No list overrides the codes
-   *  that always may have run, such as `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md,
-   *  "Writes that may have run"). */
+   *  run, such a code settles that the command ran nothing, and a failure outside `noEffect`
+   *  follows the plain rule: a 4xx ran nothing and a 5xx may have run. After a copy that may have
+   *  run, every failure keeps the command may-have-run. No list overrides the codes that always
+   *  may have run, such as `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md, "Writes
+   *  that may have run"). */
   readonly noEffect?: readonly string[];
-  /** @deprecated Has no effect on `/actions` verdicts; kept until reactive's next breaking release.
-   *  A list that is not strings still throws. */
+  /** @deprecated Changes no `/actions` verdict; its removal is decided at reactive's next breaking
+   *  release. A list that is not strings still throws. */
   readonly preLookup?: readonly string[];
 }
 
@@ -210,7 +210,7 @@ function failureOf(r: Answer, aborted: boolean, lists: Lists, first: boolean): F
       ? "mayHaveRun"
       : writeOutcome({ status, code, sent: r.sent, body }, lists, false, first);
   const error = sendError(r, aborted);
-  const waiting = waitingOf({ status, code, body });
+  const waiting = waitingOf({ status, code, body }, outcome);
   const ended =
     waiting !== undefined ||
     (status === 0 && code === "invalid") ||

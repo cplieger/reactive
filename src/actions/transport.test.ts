@@ -435,6 +435,32 @@ describe("transportAction, a command that may have been delivered", () => {
     },
   );
 
+  it("answered action_unresolved after a lost reply, stays may-have-run and settles no waiting", async () => {
+    mockSend
+      .mockResolvedValueOnce({ ok: false, status: 0, code: "network" })
+      .mockResolvedValue({ ok: false, status: 409, code: "action_unresolved" });
+    const rollback = vi.fn();
+    const action = keyed(
+      {
+        replay: { windowMs: WINDOW },
+        retry: { count: 2, delay: 1 },
+        optimistic: () => "op",
+        rollback,
+        noEffect: ["action_unresolved"],
+      },
+      (a) => ({ type: "save", doc: a.doc }),
+    );
+    const outcome = await action.dispatch({ doc: { text: "t" } }).outcome;
+    expect(outcome).toMatchObject({
+      status: "error",
+      attempts: 2,
+      error: { status: 409, code: "action_unresolved", mayHaveRun: true },
+    });
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(rollback).not.toHaveBeenCalled();
+    expect(retryOf(0)).toBeDefined();
+  });
+
   it("fails a keyed lost reply as final when the action gives no replay window", async () => {
     mockSend.mockResolvedValue({ ok: false, status: 0, code: "network" });
     const action = keyed({}, (a) => ({ type: "save", doc: a.doc }));
