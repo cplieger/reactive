@@ -310,14 +310,13 @@ async function prepareCall<T>(
   const rawBody = sent?.rawBody;
   const windowMs: unknown = sent?.replay?.windowMs;
   const noEffect: unknown = sent?.noEffect;
-  const preLookup: unknown = sent?.preLookup;
   if (windowMs !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
     throw invalid("replay.windowMs must be a positive integer");
   }
-  const lists =
-    noEffect === undefined && preLookup === undefined
-      ? NO_LISTS
-      : { noEffect: listOf(noEffect), preLookup: listOf(preLookup) };
+  const lists = noEffect === undefined ? NO_LISTS : { noEffect: listOf(noEffect) };
+  // A malformed `preLookup` still fails, though no verdict reads it.
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- checked until it is removed
+  listOf(sent?.preLookup);
   if (body != null && rawBody !== undefined) {
     throw invalid("body and rawBody are mutually exclusive");
   }

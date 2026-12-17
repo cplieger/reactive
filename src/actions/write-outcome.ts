@@ -1,6 +1,6 @@
 // Whether a failed write may have run, decided before any app hook sees the failure.
 
-import { MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
+import { copyOutcome, MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
 import { retryOf } from "../fetch/client.js";
 
 import { ActionError, toActionError } from "./error.js";
@@ -12,13 +12,12 @@ export const REPLAY_WINDOW_ENDED = "replay_window_ended";
 /** What one failed attempt of a write proves: it ran nothing, or it may have run. */
 export type WriteOutcome = "notRun" | "mayHaveRun";
 
-/** A row's codes answered with no effect, and those answered before the key lookup. */
+/** A row's codes answered with no effect. */
 export interface Lists {
   readonly noEffect: ReadonlySet<string>;
-  readonly preLookup: ReadonlySet<string>;
 }
 
-export const NO_LISTS: Lists = { noEffect: new Set(), preLookup: new Set() };
+export const NO_LISTS: Lists = { noEffect: new Set() };
 
 /** One failed attempt, as an `ApiErr` or a `TransportSendResult` carries it. */
 interface Failure {
@@ -95,7 +94,7 @@ function record(v: unknown): Readonly<Record<string, unknown>> | undefined {
  * Classify one failed attempt of a write. `httpwire` is whether the answer is from an httpwire
  * API: an `apiAction` layer with `wireVersion` set, and never a transport, whose answers the
  * library cannot check against the wire. `first` is whether no earlier copy of the dispatch may
- * have run: a no-effect refusal before the key lookup proves only that this copy ran nothing.
+ * have run, since a refusal with no effect proves only that its own copy ran nothing.
  */
 export function writeOutcome(
   err: Failure,
@@ -103,7 +102,7 @@ export function writeOutcome(
   httpwire: boolean,
   first: boolean,
 ): WriteOutcome {
-  const copy = first ? "notRun" : "mayHaveRun";
+  const copy = copyOutcome(first);
   const { status, code } = err;
   if (status === 0) {
     const unsent =
@@ -137,7 +136,7 @@ export function writeOutcome(
     return copy;
   }
   if (lists.noEffect.has(code)) {
-    return lists.preLookup.has(code) ? copy : "notRun";
+    return copy;
   }
   return clientError && !httpwire ? copy : "mayHaveRun";
 }
@@ -152,14 +151,16 @@ export interface Sends {
   uncertain: boolean;
 }
 
-/** Whether a resend under the key is past the window the server replays it in. */
+/** Whether a resend under the key is past the window the server replays it in, on the wall clock
+ *  or the monotonic one, whichever reaches its end first. */
 export function windowEnded(sends: Sends, keyed: boolean, windowMs: number | undefined): boolean {
   return (
     sends.uncertain &&
     keyed &&
     windowMs !== undefined &&
     sends.firstAt !== undefined &&
-    Date.now() >= sends.firstAt + windowMs
+    (Date.now() >= sends.firstAt + windowMs ||
+      (sends.firstMono !== undefined && performance.now() >= sends.firstMono + windowMs))
   );
 }
 

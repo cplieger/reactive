@@ -24,10 +24,11 @@ export interface KeyedAction {
   /** The `Date.now()` at which the first copy that may have been sent was started. */
   readonly firstSentAt: number | undefined;
   /**
-   * Whether `send` would send: nothing in flight, no answer yet whose code ends the key
+   * Whether `send` would send: nothing in flight, no answer yet whose code ends the intent
    * (`idempotency_credential_changed`, `account_mismatch`), and either no copy sent or the
-   * outcome `mayHaveRun` within `windowMs` of the first send, while a resend under the key
-   * cannot run the write a second time.
+   * outcome `mayHaveRun` within `windowMs` of the first send, while the server replays the
+   * handler's kept answer rather than run it again. The window ends on the wall clock, or on
+   * `performance.now()` for a first send made in this page, whichever comes first.
    */
   canSend(): boolean;
   /**
@@ -58,8 +59,8 @@ export const MAY_HAVE_RUN_CODES: ReadonlySet<string> = new Set([
 const LIBRARY_CODES: ReadonlySet<string> = new Set(WIRE_CODES);
 
 /**
- * @internal Codes a resend under the same key only meets again: the key belongs to another sign-in,
- * or another account is signed in.
+ * @internal Codes after which an intent sends no more: the key's record is another sign-in's, or
+ * another account is signed in.
  */
 export const KEY_ENDED_CODES: ReadonlySet<string> = new Set([
   "idempotency_credential_changed",
@@ -73,8 +74,17 @@ export const UNRESOLVED = "action_unresolved";
 const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
 
 /**
+ * @internal What an answer proving only that its own copy ran nothing settles, for `keyedAction`
+ * and `/actions` alike. The answer does not show whether the server read the key's record, so it
+ * settles `notRun` only when no earlier copy may have been sent (`first`).
+ */
+export function copyOutcome(first: boolean): "notRun" | "mayHaveRun" {
+  return first ? "notRun" : "mayHaveRun";
+}
+
+/**
  * What one result settles, or `undefined` when nothing was sent. `first` is whether no earlier
- * copy may have been sent, since an answer before the key lookup says nothing about one.
+ * copy may have been sent.
  */
 function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome | undefined {
   if (r.ok) {
@@ -96,11 +106,15 @@ function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome
     case "cancelled":
       return r.sent ? "mayHaveRun" : undefined;
     case "http":
-      if (MAY_HAVE_RUN_CODES.has(r.code) || (r.preLookup && !first)) {
+      if (MAY_HAVE_RUN_CODES.has(r.code)) {
         return "mayHaveRun";
       }
       if (r.noEffect) {
-        return "notRun";
+        return copyOutcome(first);
+      }
+      // An answer before the key lookup is not the final answer to an earlier copy.
+      if (r.preLookup && !first) {
+        return "mayHaveRun";
       }
       return LIBRARY_CODES.has(r.code) ? "mayHaveRun" : "done";
     case "refused":
@@ -130,13 +144,22 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
   const key = restored?.key ?? newIdempotencyKey();
   let outcome: KeyedOutcome | undefined = restored && "mayHaveRun";
   let firstSentAt: number | undefined = restored?.at;
+  // A restored intent has no monotonic time: `performance.now()` restarts with each page.
+  let firstMono: number | undefined;
   let inFlight = false;
   let ended = false;
+  // A restored time ahead of the wall clock shows the clock went back, so its age is unknown.
+  const inWindow = (at: number): boolean => {
+    const age = Date.now() - at;
+    return (
+      age < windowMs &&
+      (firstMono === undefined ? age >= 0 : performance.now() - firstMono < windowMs)
+    );
+  };
   const canSend = (): boolean =>
     !inFlight &&
     !ended &&
-    (firstSentAt === undefined ||
-      (outcome === "mayHaveRun" && Date.now() - firstSentAt < windowMs));
+    (firstSentAt === undefined || (outcome === "mayHaveRun" && inWindow(firstSentAt)));
   return {
     key,
     get outcome() {
@@ -151,14 +174,17 @@ export function keyedAction(windowMs: number, saved?: KeyedSaved): KeyedAction {
         return INVALID;
       }
       inFlight = true;
-      const before = { outcome, firstSentAt };
+      const before = { outcome, firstSentAt, firstMono };
       outcome = "mayHaveRun";
-      firstSentAt ??= Date.now();
+      if (firstSentAt === undefined) {
+        firstSentAt = Date.now();
+        firstMono = performance.now();
+      }
       try {
         const result = await request(key);
         const now = settled(result, before.outcome === undefined);
         if (now === undefined) {
-          ({ outcome, firstSentAt } = before);
+          ({ outcome, firstSentAt, firstMono } = before);
         } else {
           outcome = now;
         }

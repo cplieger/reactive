@@ -2,6 +2,15 @@
 
 This page lists, newest first, what each change to `@cplieger/reactive` asks you to edit, one section per change. To see the steps between your pin and the new one, diff this page between the two tags, for example `git diff v3.0.0-dev.9..v3.0.0-dev.11 -- docs/migrating.md`.
 
+## A resent write stays may-have-run until an answer settles it
+
+After a copy of a keyed write that may have run, a refusal with no effect no longer settles that the write ran nothing, in `keyedAction` and `/actions` alike. Only a success, a final refusal of the app's own and a 409 `action_unresolved` settle it. Each change below names what was before, what is now, and the edit, if any.
+
+1. **A later copy's no-effect refusal stays may-have-run.** Before, a resend after a lost reply that the server refused with a `noEffect` code, such as `stale_version` or `store_unavailable`, settled `notRun`: `keyedAction` ended the intent, and `/actions` rolled back and cleared `mayHaveRun`. Now it stays `mayHaveRun`, because such an answer does not show whether the server read the key's kept answer, and `store_unavailable` answers a read that failed. Edit: none, unless your words for such a refusal say that nothing ran. Word them from `mayHaveRun`.
+2. **`preLookup` is deprecated on `/actions`.** Before, `apiAction`'s request and `transportAction`'s definition read `preLookup` beside `noEffect`. Now it changes no verdict, and a list that is not strings still fails, until reactive's next breaking release removes it. Edit: none yet. `EndpointSpec.preLookup` stays, since `keyedAction` reads it.
+3. **The resend window also ends on the monotonic clock.** Before, `keyedAction` and an `/actions` resend measured the window on `Date.now()` alone, so a clock set back reopened it. Now a first send made in this page also ends it on `performance.now()`, and a restored intent whose saved time is ahead of the wall clock is past its window. Edit: none.
+4. **The reload example saves the whole request.** Before, [Keeping an intent across a reload](transport.md#keeping-an-intent-across-a-reload) compared the operation and body alone, and kept the entry after a send that sent nothing. Edit: an app that copied it saves and compares the path, query and headers too, and drops the entry whenever the outcome is not `mayHaveRun`.
+
 ## Route codecs read values as httpwire's server binds them
 
 `codec.text` bounds a value in UTF-8 bytes, as httpwire's binder does, and a route refuses to write a value with a lone surrogate. [Codecs](router.md#codecs) lists every codec, the new `codec.bool()` and `queryAll(codec, { ordered: true })` included.

@@ -106,13 +106,14 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  has passed since its first send and never after a refusal, and by the notification's Retry
    *  within `windowMs`. Without it such a failure is final. */
   readonly replay?: { readonly windowMs: number };
-  /** The codes the server answers when the command ran nothing. With `preLookup` too, only this
-   *  copy ran nothing. A failure outside `noEffect` follows the plain rule: a 4xx ran nothing and a
-   *  5xx may have run. No list overrides the codes that always may have run, such as
-   *  `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md, "Writes that may have run"). */
+  /** The codes the server answers when the command ran nothing. Such a code proves only that its
+   *  own copy ran nothing, so after a copy that may have run it may have run too. A failure outside
+   *  `noEffect` follows the plain rule: a 4xx ran nothing and a 5xx may have run. No list overrides
+   *  the codes that always may have run, such as `upload_over_cap` and `outcome_unknown`
+   *  (docs/lifecycle.md, "Writes that may have run"). */
   readonly noEffect?: readonly string[];
-  /** The codes the server answers before it looks up the command's idempotency key, so they prove
-   *  nothing about an earlier copy. */
+  /** @deprecated Has no effect on `/actions` verdicts; kept until reactive's next breaking release.
+   *  A list that is not strings still throws. */
   readonly preLookup?: readonly string[];
 }
 
@@ -134,16 +135,13 @@ export type TransportActionDefinition<TArgs, TResult = void, TOp = unknown> = Tr
 
 /** The lists a definition gives, or `NO_LISTS`; a list that is not strings is a `TypeError`. */
 function listsOf(noEffect: unknown, preLookup: unknown): Lists {
-  if (noEffect === undefined && preLookup === undefined) {
-    return NO_LISTS;
-  }
   if (
     !(noEffect === undefined || isStrings(noEffect)) ||
     !(preLookup === undefined || isStrings(preLookup))
   ) {
     throw new TypeError("transportAction: noEffect and preLookup must be string arrays");
   }
-  return { noEffect: new Set(noEffect), preLookup: new Set(preLookup) };
+  return noEffect === undefined ? NO_LISTS : { noEffect: new Set(noEffect) };
 }
 
 /** A send result's fields, each read once inside the adapter's guard; `code` and `error` only as strings. */
@@ -239,6 +237,7 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
   if (def.replay !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
     throw new TypeError("transportAction: replay.windowMs must be a positive integer");
   }
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- checked until it is removed
   const lists = listsOf(def.noEffect, def.preLookup);
   checkHooks("transportAction", def);
   // Either branch of the definition's `decode`; a `void` result's value is `undefined`.

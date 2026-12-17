@@ -358,7 +358,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
     return { action, rows };
   };
 
-  it("answered a post-lookup refusal on a Retry after a lost reply settles that nothing ran", async () => {
+  it("keeps a lost reply's uncertainty through a Retry refused with no effect", async () => {
     const fetchFn = vi.fn<typeof fetch>(lost);
     configureApi({ fetchFn, wireVersion: WIRE });
     const { action, rows } = insertingSave();
@@ -370,8 +370,8 @@ describe("apiAction, a failed write to an httpwire API", () => {
       expect(notifyError).toHaveBeenCalledTimes(2);
     });
     expect(fetchFn).toHaveBeenCalledTimes(2);
-    expect(rows).toEqual([]);
-    expect(noticeOf(1)?.error.mayHaveRun).not.toBe(true);
+    expect(rows).toEqual([1]);
+    expect(noticeOf(1)?.error.mayHaveRun).toBe(true);
     expect(retryOf(1)).toBeDefined();
   });
 
