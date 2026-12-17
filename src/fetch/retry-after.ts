@@ -6,7 +6,7 @@ export const RETRY_AFTER_CAP_MS = 60_000;
  * `Number.MAX_SAFE_INTEGER` milliseconds, or the time from `now` (`Date.now()` by default) to its
  * HTTP-date in any of RFC 9110 section 5.6.7's three forms, a past date being 0. `capMs` lowers
  * either; `undefined` for `null` or any other string. The caller passes `capMs` at least 0 and a
- * finite `now`.
+ * `now` a Date can hold, at most 8.64e15 ms from the epoch.
  */
 export function parseRetryAfter(
   value: string | null,
@@ -34,8 +34,8 @@ function instant(imf: string): number | undefined {
   const leap = imf.endsWith(LEAP_SECOND);
   const checked = leap ? `${imf.slice(0, -LEAP_SECOND.length)} 23:59:59 GMT` : imf;
   const at = IMF_FIXDATE.test(checked) ? Date.parse(checked) : NaN;
-  // Date.parse rolls an impossible date over and ignores the weekday; ECMA-262's toUTCString
-  // writes IMF-fixdate, so only a real date on its weekday writes back unchanged.
+  // Date.parse can roll an impossible date over and can ignore the weekday; ECMA-262's
+  // toUTCString writes IMF-fixdate, so only a real date on its weekday writes back unchanged.
   return !Number.isNaN(at) && new Date(at).toUTCString() === checked
     ? at + (leap ? 1000 : 0)
     : undefined;
@@ -44,13 +44,12 @@ const RFC850_DATE =
   /^(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/;
 const ASCTIME_DATE = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) (\d{2}| \d) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
 
-/** Whether calendar fields `a`, largest first, come after `b`. */
 function later(a: readonly number[], b: readonly number[]): boolean {
   const i = a.findIndex((v, k) => v !== b[k]);
   return i !== -1 && (a[i] ?? 0) > (b[i] ?? 0);
 }
 
-/** For an RFC 850 or asctime date, the IMF-fixdate text `instant` checks, which may name no real date; else `v`. */
+/** An RFC 850 or asctime date as IMF-fixdate text, which may name no real date; any other `v` as it is. */
 function imfFixdate(v: string, now: number): string {
   const rfc850 = RFC850_DATE.exec(v);
   if (rfc850 !== null) {
@@ -77,8 +76,8 @@ function imfFixdate(v: string, now: number): string {
       );
     };
     const top = clock.getUTCFullYear() - (clock.getUTCFullYear() % 100) + Number(yy) + 100;
-    // Up to three century years in a row lack a 29 February (2100, 2200, 2300), so five candidates
-    // always reach a year that has it.
+    // The first candidate can fall past the cutoff, and up to three century years in a row after it
+    // lack a 29 February (2300, 2200, 2100), so five candidates always reach a year that holds it.
     const year = [0, 100, 200, 300, 400].map((back) => top - back).find(fits);
     return year === undefined
       ? v

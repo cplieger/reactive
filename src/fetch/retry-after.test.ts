@@ -124,6 +124,12 @@ describe("parseRetryAfter", () => {
       Date.UTC(2250, 2, 1, 12),
       0,
     ],
+    [
+      "00 as 2000 from 2350, past a 2400 beyond the cutoff and the three years after it that lack 29 February",
+      "Tuesday, 29-Feb-00 12:00:00 GMT",
+      Date.UTC(2350, 1, 28, 12),
+      0,
+    ],
     ["20 as 1920 from a clock just before 1970", "Thursday, 01-Jan-20 00:00:00 GMT", -0.5, 0],
     [
       "00 as 2100 one second before it",
