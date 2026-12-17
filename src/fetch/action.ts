@@ -5,8 +5,8 @@ import { KEY, newIdempotencyKey } from "./key.js";
 
 /**
  * What a Keyed write's answers settle about its effect: `done` the server gave its final answer, a
- * success or a refusal of the app's own, `notRun` it did not run and a same-key resend cannot
- * change that, `mayHaveRun` only the server's record of the key knows.
+ * success or a refusal of the app's own, `notRun` it did not run and the intent ends, `mayHaveRun`
+ * a copy may have run and no answer since has settled it.
  */
 export type KeyedOutcome = "done" | "notRun" | "mayHaveRun";
 
@@ -26,8 +26,8 @@ export interface KeyedAction {
   /**
    * Whether `send` would send: nothing in flight, no answer yet whose code ends the key
    * (`idempotency_credential_changed`, `account_mismatch`), and either no copy sent or the
-   * outcome `mayHaveRun` within `windowMs` of the first send, where the server replays rather
-   * than runs.
+   * outcome `mayHaveRun` within `windowMs` of the first send, while a resend under the key
+   * cannot run the write a second time.
    */
   canSend(): boolean;
   /**
@@ -74,7 +74,7 @@ const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as co
 
 /**
  * What one result settles, or `undefined` when nothing was sent. `first` is whether no earlier
- * copy may have been sent, so a no-effect refusal before the key lookup means nothing ran.
+ * copy may have been sent, since an answer before the key lookup says nothing about one.
  */
 function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome | undefined {
   if (r.ok) {
@@ -96,11 +96,11 @@ function settled(r: ClientResult<unknown, string>, first: boolean): KeyedOutcome
     case "cancelled":
       return r.sent ? "mayHaveRun" : undefined;
     case "http":
-      if (MAY_HAVE_RUN_CODES.has(r.code)) {
+      if (MAY_HAVE_RUN_CODES.has(r.code) || (r.preLookup && !first)) {
         return "mayHaveRun";
       }
       if (r.noEffect) {
-        return r.preLookup && !first ? "mayHaveRun" : "notRun";
+        return "notRun";
       }
       return LIBRARY_CODES.has(r.code) ? "mayHaveRun" : "done";
     case "refused":

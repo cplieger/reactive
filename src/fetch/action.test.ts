@@ -161,6 +161,7 @@ describe("keyedAction settles", () => {
     ],
     ["a library code without noEffect", http("not_found", false, false), true],
     ["a pre-lookup library code without noEffect", http("not_found", false, true), true],
+    ["an app's pre-lookup code without noEffect", http("job_busy", false, true), true],
     ["store_unavailable", http("store_unavailable", true, true), true],
   ])("%s on a copy after a lost reply as mayHaveRun", async (_name, result, sendable) => {
     const action = keyedAction(WINDOW);
@@ -170,11 +171,11 @@ describe("keyedAction settles", () => {
     expect(action.canSend()).toBe(sendable);
   });
 
-  it("an app's pre-lookup code without noEffect after a lost reply as done", async () => {
+  it("a kept no-effect refusal on a copy after a lost reply as notRun", async () => {
     const action = keyedAction(WINDOW);
     await action.send(() => Promise.resolve(LOST));
-    await action.send(() => Promise.resolve(http("job_busy", false, true)));
-    expect(action.outcome).toBe("done");
+    await action.send(() => Promise.resolve(http("stale_version", true, false)));
+    expect(action.outcome).toBe("notRun");
     expect(action.canSend()).toBe(false);
   });
 
@@ -447,6 +448,42 @@ describe("keyedAction over clientRequest", () => {
     await expect(send()).resolves.toMatchObject({ ok: true, status: 200 });
     expect(action.outcome).toBe("done");
     expect(sent).toEqual([`"${action.key}"`, `"${action.key}"`]);
+  });
+
+  it("a guard's refusal after a lost reply keeps the intent, whose resend gets the kept answer", async () => {
+    const throttled = { code: "throttled", message: "m", remediation: "r", request_id: "q" };
+    let guarding = false;
+    const row = keyedRow({
+      windowMs: WINDOW,
+      wireVersion: WIRE,
+      loseFirstReply: true,
+      guard: () =>
+        guarding
+          ? new Response(JSON.stringify(throttled), {
+              status: 429,
+              headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+            })
+          : undefined,
+    });
+    configureClient({ fetchFn: row.fetchFn });
+    const spec = { ...save, codes: ["throttled"], preLookup: ["throttled"] };
+    const action = keyedAction(WINDOW);
+    const send = () => action.send((key) => clientRequest(spec, (v) => v, { key }));
+    await expect(send()).resolves.toMatchObject({ failure: "network", sent: true });
+    guarding = true;
+    await expect(send()).resolves.toMatchObject({
+      failure: "http",
+      code: "throttled",
+      noEffect: false,
+      preLookup: true,
+    });
+    expect(action.outcome).toBe("mayHaveRun");
+    expect(action.canSend()).toBe(true);
+    guarding = false;
+    await expect(send()).resolves.toMatchObject({ ok: true, status: 200 });
+    expect(action.outcome).toBe("done");
+    expect(row.runs()).toBe(1);
+    expect(row.keys).toEqual(Array.from({ length: 3 }, () => `"${action.key}"`));
   });
 
   it.each([

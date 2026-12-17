@@ -129,7 +129,7 @@ A request answers `invalid`, with nothing sent, when:
 
 ## Keyed writes
 
-A write whose spec has `replay` is keyed. The server records its outcome under its idempotency key for `replay.windowMs`. A second request with the same key within that window gets the record, or `idempotency_in_flight` while the first runs, unless the server answers it with a `preLookup` code before it looks up the key. After the window the client can no longer count on a replay: the server answers a request under the key `idempotency_record_expired` while it keeps the key's record, and runs it as new once it has dropped it. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on read when the person presses, and send that same request every time. A resend after an account change then carries the earlier account's hint, and the server refuses it with `account_mismatch` instead of running it as the new account:
+A write whose spec has `replay` is keyed. The first request under its idempotency key that reaches the server's key lookup claims the key. The server keeps that request's outcome under the key for `replay.windowMs`. A later request with the same key within that window gets that outcome, or `idempotency_in_flight` while the first runs. A request the server answers with a `preLookup` code never reaches the lookup, so it claims nothing and says nothing about an earlier one. While no copy has reached the lookup, the next one that does runs as the first. After the window the client can no longer count on a replay, because the server runs a request under the key as new. `keyedAction(windowMs)` holds one intent, the thing the person asked for once. Build the request once per intent, with the account hint of the view it acts on read when the person presses, and send that same request every time. A resend after an account change then carries the earlier account's hint, and the server refuses it with `account_mismatch` instead of running it as the new account:
 
 ```typescript
 import { clientRequest, keyedAction } from "@cplieger/reactive/fetch";
@@ -142,7 +142,7 @@ if (intent.outcome === "mayHaveRun") showMayHaveRun(intent.canSend());
 ```
 
 - `key` is a random UUIDv4, minted once. Every send of the intent uses it. A changed request is a new intent with a new key.
-- `outcome` is `done` when the server gave its final answer, a success or a refusal of the app's own, `notRun` when the write did not run and resending cannot change that, and `mayHaveRun` when only the server's record knows. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
+- `outcome` is `done` when the server gave its final answer, a success or a refusal of the app's own, `notRun` when the write did not run and the intent ends, and `mayHaveRun` when a copy may have run and no answer since has settled it. It is `mayHaveRun` while a copy is in flight, and `undefined` before the first send.
 - `canSend()` is true when nothing is in flight, no answer was `idempotency_credential_changed` or `account_mismatch`, and either nothing was sent yet or the outcome is `mayHaveRun` within `windowMs` of the first send. Past the window a resend would run the write again, so `canSend()` is false: read what the write did before the person acts again. After any of these codes a resend under the key only gets the same refusal back; the outcome stays as that answer settled it.
 - `firstSentAt` is the `Date.now()` at which the first copy that may have been sent started, `undefined` before it.
 - `send` returns `invalid`, sending nothing, when `canSend()` is false. A result that sent nothing leaves the state as it was. A throw from your callback is rethrown and counts as `mayHaveRun`.
@@ -205,7 +205,7 @@ const checkOnly = !foreign && saved?.checkOnly === true;
 These results settle `mayHaveRun`:
 
 - no answer after `fetch` was called, `unexpected`, `decode`, `truncated` and `refused`
-- an `http` result whose code is in both `noEffect` and `preLookup`, on any copy after the first. On the first copy it is `notRun`
+- an `http` result whose code is in `preLookup`, on any copy after the first, since the server answered it before it looked up the key
 - an `http` result with the code `internal_error`, `timeout`, `outcome_unknown`, `idempotency_in_flight`, `idempotency_key_reused` or `idempotency_credential_changed`
 - an `http` result with another of httpwire's own codes that `noEffect` does not list, such as `not_found` or `host_not_allowed`, which a handler can answer too
 
@@ -251,7 +251,7 @@ In every tab, an account change:
 
 - aborts each read (`GET` or `HEAD`) that `clientRequest` has in flight, its body included, which answers `cancelled` with `sent: true`;
 - refuses every answer to a request begun before it as `cancelled` with `sent: true`. It is checked when the headers arrive, before your `decode` runs and before the result is returned, so neither `decode`, `onWireChanged` nor your code sees the earlier account's answer;
-- keeps a write's `http` or `refused` refusal begun before it with only its `status`, `code`, `noEffect` and `preLookup`: its envelope keeps the code and no text, and its `headers` are empty, so `keyedAction` still settles it and ends its key without the earlier account's message, detail, upstream text or `Account-Hint` reaching the page;
+- keeps a write's `http` or `refused` refusal begun before it with only its `status`, `code`, `noEffect` and `preLookup`: its envelope keeps the code and no text, and its `headers` are empty, so `keyedAction` settles it as it would any answer, without the earlier account's message, detail, upstream text or `Account-Hint` reaching the page;
 - calls each `onAccountChanged` listener with the generation.
 
 A write in flight is not aborted, because aborting cannot unsend it: it runs on the server as the account that sent it, and only its answer is refused. `keyedAction` counts a refused success as `mayHaveRun`.

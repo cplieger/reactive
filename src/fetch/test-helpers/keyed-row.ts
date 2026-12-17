@@ -2,6 +2,7 @@
  * A test model of one httpwire Keyed row (httpwire docs/binder.md "Keyed rows"): the first request
  * under a key runs and keeps its answer until `windowMs` after it, a resend in that time replays
  * it, and after it a request under the key runs as new, as on a server that has dropped the key.
+ * A request `guard` answers is answered before the key lookup: it neither runs nor claims the key.
  */
 export interface KeyedRow {
   readonly fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -16,6 +17,8 @@ export function keyedRow(opts: {
   wireVersion?: string;
   /** The first run commits, then its reply is lost as a network error. */
   loseFirstReply?: boolean;
+  /** Answers a request before the key lookup when it returns a response, as a guard does. */
+  guard?: () => Response | undefined;
 }): KeyedRow {
   const kept = new Map<string, number>();
   const keys: (string | null)[] = [];
@@ -27,6 +30,10 @@ export function keyedRow(opts: {
   const fetchFn = (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const key = new Headers(init?.headers).get("Idempotency-Key");
     keys.push(key);
+    const refusal = opts.guard?.();
+    if (refusal !== undefined) {
+      return Promise.resolve(refusal);
+    }
     const expires = key === null ? undefined : kept.get(key);
     if (expires !== undefined && Date.now() < expires) {
       return Promise.resolve(new Response("{}", { status: 200, headers: head }));
