@@ -314,7 +314,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
     expect(retryOf(0)).toBeUndefined();
   });
 
-  it("answered by a post-lookup refusal on a replay settles that nothing ran and rolls back", async () => {
+  it("answered by a no-effect refusal on a replay keeps its uncertainty, with no rollback", async () => {
     const fetchFn = vi
       .fn<typeof fetch>()
       .mockImplementationOnce(lost)
@@ -336,12 +336,11 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
     expectOneRequest(fetchFn);
     expect(outcome).toMatchObject({
       status: "error",
-      error: { status: 409, code: "stale_version" },
+      error: { status: 409, code: "stale_version", mayHaveRun: true },
     });
-    expect(outcome.status === "error" && outcome.error.mayHaveRun).not.toBe(true);
-    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(rollback).not.toHaveBeenCalled();
     expect(notifyError).toHaveBeenCalledTimes(1);
-    expect(noticeOf(0)?.error.mayHaveRun).not.toBe(true);
+    expect(noticeOf(0)?.error.mayHaveRun).toBe(true);
   });
 
   it("cancelled by its view's teardown during a replay's wait is cancelled as may have run", async () => {
@@ -510,8 +509,8 @@ describe("apiAction, a keyed write that declares replay, refused by its server",
         [
           ["a coded 429", () => wired(envelope("rate_limited"), 429), true, 0],
           ["a codeless 400", () => Promise.resolve(new Response("bad", { status: 400 })), true, 0],
-          ["a pre-lookup refusal", () => wired(envelope("not_ready"), 409), true, 0],
-          ["a post-lookup refusal", () => wired(envelope("stale_version"), 409), false, 1],
+          ["a refusal it lists in preLookup", () => wired(envelope("not_ready"), 409), true, 0],
+          ["a no-effect refusal", () => wired(envelope("stale_version"), 409), true, 0],
         ] as const
       ).map(
         ([answer, reply, mayHaveRun, rollbacks]) =>

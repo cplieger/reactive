@@ -24,6 +24,8 @@ afterEach(() => {
 interface Draft {
   readonly id: string;
   readonly body: { readonly text: string };
+  readonly query?: string;
+  readonly version?: string;
 }
 interface View {
   readonly expect: string;
@@ -31,9 +33,8 @@ interface View {
 interface SavedIntent {
   readonly key: string;
   readonly firstSentAt: number;
-  readonly operation: string;
   readonly account: string;
-  readonly body: string;
+  readonly request: string;
   readonly checkOnly?: boolean;
 }
 
@@ -45,14 +46,26 @@ function markCheckOnly(entry: string): void {
   sessionStorage.setItem(entry, JSON.stringify({ ...saved, checkOnly: true }));
 }
 
+/**
+ * The app drawing a draft: an intent that may have run and can no longer be sent, with no send of
+ * it in flight, is check-only.
+ */
+function draw(intent: KeyedAction, draft: Draft, sending: boolean): void {
+  if (!sending && intent.outcome === "mayHaveRun" && !intent.canSend()) {
+    markCheckOnly(`intent:${draft.id}`);
+  }
+}
+
+/** The spec of one intent, built once from a copy of the draft. */
 const specOf = (draft: Draft) =>
   ({
     method: "POST",
     wire: WIRE,
-    path: "/api/notes",
+    path: draft.query === undefined ? "/api/notes" : `/api/notes?${draft.query}`,
     operation: "notes.create",
     route: "POST /api/notes",
-    body: { kind: "json", value: draft.body },
+    headers: draft.version === undefined ? {} : { "If-Match": draft.version },
+    body: { kind: "json", value: structuredClone(draft.body) },
     answers: { 200: { body: "json" }, 201: { body: "json" } },
     codes: ["account_mismatch"],
     noEffect: ["account_mismatch"],
@@ -66,12 +79,13 @@ function restore(
 ): { intent?: KeyedAction; checkOnly: boolean; foreign: boolean } {
   const spec = specOf(draft);
   const entry = `intent:${draft.id}`;
+  const body = JSON.stringify(spec.body.value);
+  const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, body]);
   const saved = JSON.parse(sessionStorage.getItem(entry) ?? "null") as SavedIntent | null;
   const foreign = saved !== null && saved.account !== view.expect;
-  const same =
-    !foreign && saved?.operation === spec.operation && saved.body === JSON.stringify(draft.body);
+  const same = !foreign && saved?.request === sent;
   const intent = same ? keyedAction(spec.replay.windowMs, saved) : undefined;
-  const checkOnly = !foreign && saved?.checkOnly === true;
+  const checkOnly = same && saved?.checkOnly === true;
   return { ...(intent !== undefined && { intent }), checkOnly, foreign };
 }
 
@@ -80,22 +94,18 @@ function press(intent: KeyedAction, draft: Draft, view: View) {
   const spec = specOf(draft);
   const entry = `intent:${draft.id}`;
   const expect = view.expect;
+  const body = JSON.stringify(spec.body.value);
+  const sent = JSON.stringify([spec.operation, spec.path, spec.headers ?? {}, body]);
   const request = (key: string) => {
     sessionStorage.setItem(
       entry,
-      JSON.stringify({
-        key,
-        firstSentAt: intent.firstSentAt,
-        operation: spec.operation,
-        account: expect,
-        body: JSON.stringify(draft.body),
-      }),
+      JSON.stringify({ key, firstSentAt: intent.firstSentAt, account: expect, request: sent }),
     );
     return clientRequest(spec, decodeNote, { key, expect });
   };
   return async () => {
     const res = await intent.send(request);
-    if (intent.outcome === "done" || intent.outcome === "notRun") {
+    if (intent.outcome !== "mayHaveRun") {
       sessionStorage.removeItem(entry);
     } else if (!intent.canSend()) {
       markCheckOnly(entry);
@@ -112,9 +122,11 @@ describe("the documented keyed draft", () => {
   it("is saved before its request goes out, and a reload resends the same key", async () => {
     const row = keyedRow({ windowMs: WINDOW, wireVersion: WIRE, loseFirstReply: true });
     const savedAtSend: (string | null)[] = [];
+    const bodies: unknown[] = [];
     configureClient({
       fetchFn: (url, init) => {
         savedAtSend.push(sessionStorage.getItem("intent:a"));
+        bodies.push(init?.body);
         return row.fetchFn(url, init);
       },
     });
@@ -123,7 +135,9 @@ describe("the documented keyed draft", () => {
     const first = keyedAction(WINDOW);
     await send(first, draft, view);
     expect(first.outcome).toBe("mayHaveRun");
-    expect(JSON.parse(savedAtSend[0] ?? "{}")).toMatchObject({ key: first.key });
+    const saved = JSON.parse(savedAtSend[0] ?? "{}") as SavedIntent;
+    expect(saved).toMatchObject({ key: first.key });
+    expect((JSON.parse(saved.request) as unknown[])[3]).toBe(bodies[0]);
 
     const { intent, checkOnly } = restore(draft, view);
     expect(checkOnly).toBe(false);
@@ -148,6 +162,70 @@ describe("the documented keyed draft", () => {
     expect(restore(a, view).intent?.key).toBe(ia.key);
     expect(restore(b, view).intent?.key).toBe(ib.key);
     expect(restore({ id: "a", body: { text: "edited" } }, view).intent).toBeUndefined();
+  });
+
+  it.each([
+    ["its query", { query: "pin=1" }],
+    ["a header", { version: '"v2"' }],
+    ["its body", { body: { text: "edited" } }],
+  ])("restores no intent for the same draft with only %s changed", async (_name, change) => {
+    configureClient({ fetchFn: () => Promise.reject(new TypeError("lost")) });
+    const view = { expect: "ada" };
+    const draft = { id: "a", body: { text: "one" } };
+    const intent = keyedAction(WINDOW);
+    await send(intent, draft, view);
+    expect(restore(draft, view).intent?.key).toBe(intent.key);
+    expect(restore({ ...draft, ...change }, view).intent).toBeUndefined();
+  });
+
+  it("marks an intent whose window this page saw end check-only, though a reload's wall clock says it is open", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(500);
+    configureClient({ fetchFn: () => Promise.reject(new TypeError("lost")) });
+    const view = { expect: "ada" };
+    const draft = { id: "a", body: { text: "one" } };
+    const intent = keyedAction(WINDOW);
+    await send(intent, draft, view);
+    expect(intent.canSend()).toBe(true);
+    now.mockReturnValue(1_000_000 - 3_600_000);
+    mono.mockReturnValue(500 + WINDOW);
+    draw(intent, draft, false);
+    mono.mockReturnValue(0);
+    now.mockReturnValue(1_000_000 + 1);
+    expect(restore(draft, view)).toMatchObject({ checkOnly: true, foreign: false });
+  });
+
+  it("leaves an intent drawn while its send was in flight sendable after the reply is lost", async () => {
+    let lose!: () => void;
+    const fetchFn = vi.fn<typeof fetch>(
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          lose = () => {
+            reject(new TypeError("lost"));
+          };
+        }),
+    );
+    configureClient({ fetchFn });
+    const view = { expect: "ada" };
+    const draft = { id: "a", body: { text: "one" } };
+    const intent = keyedAction(WINDOW);
+    let sending = true;
+    const pending = send(intent, draft, view).finally(() => {
+      sending = false;
+    });
+    await vi.waitFor(() => {
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+    expect(intent.outcome).toBe("mayHaveRun");
+    expect(intent.canSend()).toBe(false);
+    draw(intent, draft, sending);
+    lose();
+    await pending;
+    draw(intent, draft, sending);
+    expect(intent.canSend()).toBe(true);
+    const restored = restore(draft, view);
+    expect(restored).toMatchObject({ checkOnly: false, foreign: false });
+    expect(restored.intent?.key).toBe(intent.key);
   });
 
   it("restores nothing for a fresh draft, which stays sendable", () => {

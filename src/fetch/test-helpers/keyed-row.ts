@@ -16,6 +16,9 @@ export function keyedRow(opts: {
   wireVersion?: string;
   /** The first run commits, then its reply is lost as a network error. */
   loseFirstReply?: boolean;
+  /** Answers a request before the key lookup when it returns a response, as a guard does: the
+   *  request neither runs nor claims the key. */
+  guard?: () => Response | undefined;
 }): KeyedRow {
   const kept = new Map<string, number>();
   const keys: (string | null)[] = [];
@@ -27,6 +30,10 @@ export function keyedRow(opts: {
   const fetchFn = (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const key = new Headers(init?.headers).get("Idempotency-Key");
     keys.push(key);
+    const refusal = opts.guard?.();
+    if (refusal !== undefined) {
+      return Promise.resolve(refusal);
+    }
     const expires = key === null ? undefined : kept.get(key);
     if (expires !== undefined && Date.now() < expires) {
       return Promise.resolve(new Response("{}", { status: 200, headers: head }));

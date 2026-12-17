@@ -177,9 +177,9 @@ export interface ApiActionDefinition<TArgs, TResult, TOp = unknown> extends Omit
    *  {@link ActionError} mapping. Runs after a write's failure is classified:
    *  the replacement, or a throw, keeps its `mayHaveRun`, `final` and
    *  `manualRetry`. Transport failures (status 0), an aborted attempt, a code
-   *  that ends the key and httpwire's 409 `action_unresolved` never reach this
-   *  hook; a return that is neither `undefined` nor a decision fails the
-   *  dispatch with the code `bad_decision`. */
+   *  that ends the key and a 409 `action_unresolved` that settles the dispatch
+   *  waiting never reach this hook; a return that is neither `undefined` nor a
+   *  decision fails the dispatch with the code `bad_decision`. */
   decodeError?: (
     info: ApiErrorInfo,
     ctx: { readonly spec: RequestSpec },
@@ -283,7 +283,7 @@ function invalid(message: string, cause?: unknown): ActionError {
   });
 }
 
-/** A present `noEffect` or `preLookup` as a set, an absent one empty. */
+/** A present `noEffect` as a set, an absent one empty. */
 function listOf(v: unknown): ReadonlySet<string> {
   if (v === undefined) {
     return new Set();
@@ -310,14 +310,15 @@ async function prepareCall<T>(
   const rawBody = sent?.rawBody;
   const windowMs: unknown = sent?.replay?.windowMs;
   const noEffect: unknown = sent?.noEffect;
-  const preLookup: unknown = sent?.preLookup;
   if (windowMs !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
     throw invalid("replay.windowMs must be a positive integer");
   }
-  const lists =
-    noEffect === undefined && preLookup === undefined
-      ? NO_LISTS
-      : { noEffect: listOf(noEffect), preLookup: listOf(preLookup) };
+  const lists = noEffect === undefined ? NO_LISTS : { noEffect: listOf(noEffect) };
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- no verdict reads it; still checked
+  const preLookup: unknown = sent?.preLookup;
+  if (preLookup !== undefined && !isStrings(preLookup)) {
+    throw invalid("noEffect and preLookup must be string arrays");
+  }
   if (body != null && rawBody !== undefined) {
     throw invalid("body and rawBody are mutually exclusive");
   }
@@ -448,7 +449,7 @@ async function sendCall<T>(
     : "notRun";
   const base = actionErrorFromApiErr(result);
   const { code } = result;
-  const waiting = write ? waitingOf(result) : undefined;
+  const waiting = write ? waitingOf(result, outcome) : undefined;
   const ended =
     waiting !== undefined ||
     (write && result.status > 0 && code !== undefined && KEY_ENDED_CODES.has(code));

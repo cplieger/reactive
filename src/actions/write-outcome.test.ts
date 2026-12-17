@@ -11,16 +11,14 @@ import {
   NO_LISTS,
   REPLAY_WINDOW_ENDED,
   refused,
+  windowEnded,
   windowEndedError,
   windowEndedFailure,
   writeOutcome,
 } from "./write-outcome.js";
 import type { Failed, Lists, WriteOutcome } from "./write-outcome.js";
 
-const lists = (noEffect: string[], preLookup: string[] = []): Lists => ({
-  noEffect: new Set(noEffect),
-  preLookup: new Set(preLookup),
-});
+const lists = (noEffect: string[]): Lists => ({ noEffect: new Set(noEffect) });
 
 type Failure = Parameters<typeof writeOutcome>[0];
 type Answer = WriteOutcome | "copy";
@@ -85,9 +83,9 @@ const ROWS: [string, Failure, Lists, Answer, Answer][] = [
     "mayHaveRun",
   ],
   [
-    "W7 idempotency_in_flight listed in both",
+    "W7 idempotency_in_flight in noEffect",
     { status: 409, code: "idempotency_in_flight", body: {} },
-    lists(["idempotency_in_flight"], ["idempotency_in_flight"]),
+    lists(["idempotency_in_flight"]),
     "mayHaveRun",
     "mayHaveRun",
   ],
@@ -95,15 +93,22 @@ const ROWS: [string, Failure, Lists, Answer, Answer][] = [
     "W23 action_unresolved 409, unlisted",
     { status: 409, code: "action_unresolved", body: {} },
     NO_LISTS,
-    "notRun",
+    "copy",
     "notRun",
   ],
   [
-    "W23 action_unresolved 409, listed before the lookup",
+    "W23 action_unresolved 409 in noEffect",
     { status: 409, code: "action_unresolved", body: {} },
-    lists(["action_unresolved"], ["action_unresolved"]),
+    lists(["action_unresolved"]),
+    "copy",
     "notRun",
-    "notRun",
+  ],
+  [
+    "redirected action_unresolved 409",
+    { status: 409, code: "action_unresolved", body: {}, redirected: true },
+    NO_LISTS,
+    "mayHaveRun",
+    "mayHaveRun",
   ],
   [
     "W26 action_unresolved 400",
@@ -113,16 +118,16 @@ const ROWS: [string, Failure, Lists, Answer, Answer][] = [
     "mayHaveRun",
   ],
   [
-    "W8 maintenance in both",
+    "W8 maintenance in noEffect",
     { status: 503, code: "maintenance", body: {} },
-    lists(["maintenance"], ["maintenance"]),
+    lists(["maintenance"]),
     "copy",
     "copy",
   ],
   [
-    "W8 store_unavailable in both",
+    "W8 store_unavailable in noEffect",
     { status: 503, code: "store_unavailable", body: {} },
-    lists(["store_unavailable"], ["store_unavailable"]),
+    lists(["store_unavailable"]),
     "copy",
     "copy",
   ],
@@ -130,29 +135,15 @@ const ROWS: [string, Failure, Lists, Answer, Answer][] = [
     "W9 stale_version in noEffect",
     { status: 409, code: "stale_version", body: {} },
     lists(["stale_version"]),
-    "notRun",
-    "notRun",
-  ],
-  [
-    "W9 a preLookup entry noEffect lacks changes nothing",
-    { status: 409, code: "name_taken", body: {} },
-    lists(["name_taken"], ["other"]),
-    "notRun",
-    "notRun",
+    "copy",
+    "copy",
   ],
   [
     "W9 a listed 5xx on a plain layer",
     { status: 503, code: "chat_unreadable", body: {} },
     lists(["chat_unreadable"]),
-    "notRun",
-    "notRun",
-  ],
-  [
-    "W10 or W11 a preLookup-only code",
-    { status: 409, code: "name_taken", body: {} },
-    lists([], ["name_taken"]),
     "copy",
-    "mayHaveRun",
+    "copy",
   ],
   [
     "W10 or W11 app 4xx, no lists",
@@ -179,13 +170,6 @@ const ROWS: [string, Failure, Lists, Answer, Answer][] = [
     "W11 upload_over_cap 413 in noEffect",
     { status: 413, code: "upload_over_cap", body: {} },
     lists(["upload_over_cap"]),
-    "mayHaveRun",
-    "mayHaveRun",
-  ],
-  [
-    "W11 upload_over_cap 413 in both lists",
-    { status: 413, code: "upload_over_cap", body: {} },
-    lists(["upload_over_cap"], ["upload_over_cap"]),
     "mayHaveRun",
     "mayHaveRun",
   ],
@@ -229,6 +213,25 @@ describe("writeOutcome", () => {
   });
 });
 
+describe("windowEnded", () => {
+  it("ends a keyed resend's window on whichever clock reaches its end first", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(100);
+    const sends = { firstAt: 10_000, firstMono: 100, uncertain: true };
+    expect(windowEnded(sends, true, 1000)).toBe(false);
+    now.mockReturnValue(10_000 - 3_600_000);
+    mono.mockReturnValue(1099);
+    expect(windowEnded(sends, true, 1000)).toBe(false);
+    mono.mockReturnValue(1100);
+    expect(windowEnded(sends, true, 1000)).toBe(true);
+    now.mockReturnValue(11_000);
+    mono.mockReturnValue(100);
+    expect(windowEnded(sends, true, 1000)).toBe(true);
+    expect(windowEnded({ ...sends, uncertain: false }, true, 1000)).toBe(false);
+    expect(windowEnded(sends, false, 1000)).toBe(false);
+  });
+});
+
 describe("failedAttempt", () => {
   const call = { keyed: true, windowMs: 1000, httpwire: false };
 
@@ -268,6 +271,17 @@ describe("failedAttempt", () => {
       call,
     );
     expect(again.message).toBe(err.message);
+  });
+
+  it("gives no deadline once the window has ended on the monotonic clock, whatever the wall clock says", () => {
+    vi.spyOn(Date, "now").mockReturnValue(0);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(1199);
+    const sends = { firstAt: 5000, firstMono: 200, uncertain: false };
+    const lost = { error: { message: "lost" }, outcome: "mayHaveRun" } as const;
+    expect(failedAttempt(sends, lost, call).replayUntil).toBe(6000);
+    mono.mockReturnValue(1200);
+    const late = failedAttempt(sends, lost, call);
+    expect([late.mayHaveRun, late.replayUntil]).toEqual([true, undefined]);
   });
 
   it("records half the window past the first send's monotonic time as the replay bound", () => {

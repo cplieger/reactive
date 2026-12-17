@@ -21,11 +21,11 @@ afterEach(() => {
 });
 
 const headers = new Headers();
-const http = (code: string, noEffect: boolean, preLookup: boolean) =>
+const http = (code: string, noEffect: boolean, preLookup: boolean, status = 409) =>
   ({
     ok: false,
     failure: "http",
-    status: 409,
+    status,
     code,
     noEffect,
     preLookup,
@@ -41,7 +41,6 @@ const LOST: ClientResult<unknown, string> = {
   sent: true,
 };
 
-/** The action fixture: what one answered send settles about a Keyed write's effect. */
 const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>, KeyedOutcome])[] =
   [
     ["ok", OK, "done"],
@@ -49,7 +48,7 @@ const ACTION_FIXTURE: readonly (readonly [string, ClientResult<unknown, string>,
     ["a kept no-effect refusal", http("stale_version", true, false), "notRun"],
     ["a first copy's pre-lookup refusal", http("cross_origin_refused", true, true), "notRun"],
     ["a first copy's account_mismatch", http("account_mismatch", true, true), "notRun"],
-    ["a first copy's store_unavailable", http("store_unavailable", true, true), "notRun"],
+    ["a first copy's store_unavailable", http("store_unavailable", true, false, 503), "notRun"],
     ["a first copy's pre-lookup code without noEffect", http("job_busy", false, true), "done"],
     [
       "a first copy's pre-lookup library code without noEffect",
@@ -161,7 +160,13 @@ describe("keyedAction settles", () => {
     ],
     ["a library code without noEffect", http("not_found", false, false), true],
     ["a pre-lookup library code without noEffect", http("not_found", false, true), true],
-    ["store_unavailable", http("store_unavailable", true, true), true],
+    ["an app's pre-lookup code without noEffect", http("job_busy", false, true), true],
+    ["a no-effect refusal", http("stale_version", true, false), true],
+    ["store_unavailable", http("store_unavailable", true, false, 503), true],
+    ["a 503 pre-lookup refusal", http("accounts_unavailable", true, true, 503), true],
+    ["an app's 5xx refusal", http("app_unavailable", false, false, 503), true],
+    ["an app's final refusal", http("job_busy", false, false), true],
+    ["an app's code below 400", http("job_busy", false, false, 302), true],
   ])("%s on a copy after a lost reply as mayHaveRun", async (_name, result, sendable) => {
     const action = keyedAction(WINDOW);
     await action.send(() => Promise.resolve(LOST));
@@ -170,19 +175,21 @@ describe("keyedAction settles", () => {
     expect(action.canSend()).toBe(sendable);
   });
 
-  it("an app's pre-lookup code without noEffect after a lost reply as done", async () => {
-    const action = keyedAction(WINDOW);
-    await action.send(() => Promise.resolve(LOST));
-    await action.send(() => Promise.resolve(http("job_busy", false, true)));
-    expect(action.outcome).toBe("done");
-    expect(action.canSend()).toBe(false);
-  });
-
-  it("a pre-lookup refusal on a restored intent's first send here as mayHaveRun", async () => {
+  it.each([
+    ["a pre-lookup refusal", http("cross_origin_refused", true, true, 403)],
+    ["a 503 pre-lookup refusal", http("accounts_unavailable", true, true, 503)],
+    ["store_unavailable", http("store_unavailable", true, false, 503)],
+    ["a no-effect refusal", http("stale_version", true, false)],
+    ["an app's 5xx refusal", http("app_unavailable", false, false, 503)],
+    ["an app's final refusal", http("job_busy", false, false)],
+  ])("%s on a restored intent's first send here as mayHaveRun", async (_name, result) => {
     vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 });
-    await restored.send(() => Promise.resolve(http("cross_origin_refused", true, true)));
+    const request = vi.fn((_key: string) => Promise.resolve(result));
+    await expect(restored.send(request)).resolves.toBe(result);
+    expect(request).toHaveBeenCalledWith(SAVED);
     expect(restored.outcome).toBe("mayHaveRun");
+    expect(restored.canSend()).toBe(true);
   });
 
   it("a throwing request as mayHaveRun, rethrowing it", async () => {
@@ -215,12 +222,22 @@ describe("keyedAction answered action_unresolved", () => {
       headers,
     }) as unknown as ClientResult<unknown, string>;
 
-  it.each([
+  const rows = [
     ["a row that lists it", unresolved("http", true)],
     ["a row that does not flag it", unresolved("http", false)],
     ["a row that does not list it", unresolved("refused", false)],
-  ])("on %s, ran nothing and sends no more", async (_row, result) => {
+  ] as const;
+
+  it.each(rows)("on %s, ran nothing and sends no more", async (_row, result) => {
     const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(result));
+    expect(action.outcome).toBe("notRun");
+    expect(action.canSend()).toBe(false);
+  });
+
+  it.each(rows)("after a lost reply on %s, ran nothing and sends no more", async (_row, result) => {
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
     await action.send(() => Promise.resolve(result));
     expect(action.outcome).toBe("notRun");
     expect(action.canSend()).toBe(false);
@@ -287,14 +304,43 @@ describe("keyedAction sends", () => {
 
   it("the window from the first copy that may have been sent, not a send that sent nothing", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(500);
     const action = keyedAction(WINDOW);
     await action.send(() =>
       Promise.resolve({ ok: false, failure: "network", status: 0, sent: false }),
     );
     now.mockReturnValue(1_000_000 + WINDOW);
+    mono.mockReturnValue(500 + WINDOW);
     await action.send(() => Promise.resolve(LOST));
     now.mockReturnValue(1_000_000 + 2 * WINDOW - 1);
+    mono.mockReturnValue(500 + 2 * WINDOW - 1);
     expect(action.canSend()).toBe(true);
+  });
+
+  it("a resend only within the window on the monotonic clock too, when the wall clock goes back", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(500);
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
+    now.mockReturnValue(1_000_000 - 3_600_000);
+    mono.mockReturnValue(500 + WINDOW - 1);
+    expect(action.canSend()).toBe(true);
+    mono.mockReturnValue(500 + WINDOW);
+    expect(action.canSend()).toBe(false);
+  });
+
+  it("nothing more once the window is seen ended, though the wall clock goes back", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    vi.spyOn(performance, "now").mockReturnValue(500);
+    const action = keyedAction(WINDOW);
+    await action.send(() => Promise.resolve(LOST));
+    now.mockReturnValue(1_000_000 + WINDOW);
+    expect(action.canSend()).toBe(false);
+    now.mockReturnValue(1_000_000 + 1);
+    expect(action.canSend()).toBe(false);
+    const request = vi.fn(() => Promise.resolve(LOST));
+    await expect(action.send(request)).resolves.toMatchObject({ failure: "invalid" });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
@@ -308,6 +354,7 @@ describe("keyedAction sends", () => {
 describe("keyedAction restored", () => {
   it("from what a mayHaveRun intent exposes, sending its saved key", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    vi.spyOn(performance, "now").mockReturnValue(500);
     const first = keyedAction(WINDOW);
     expect(first.firstSentAt).toBeUndefined();
     await first.send(() => Promise.resolve(LOST));
@@ -344,6 +391,27 @@ describe("keyedAction restored", () => {
     expect(seen).toEqual([first.key]);
     expect(restored.outcome).toBe("done");
     void pending;
+  });
+
+  it("with a saved time ahead of the wall clock as not sendable, once the clock catches up too", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000 - 1);
+    const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 });
+    now.mockReturnValue(1_000_000 + 1);
+    expect(restored.canSend()).toBe(false);
+    const request = vi.fn(() => Promise.resolve(OK));
+    await expect(restored.send(request)).resolves.toMatchObject({ failure: "invalid" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("past its window on the monotonic clock since the restore, though the wall clock goes back", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const mono = vi.spyOn(performance, "now").mockReturnValue(500);
+    const restored = keyedAction(WINDOW, { key: SAVED, firstSentAt: 1_000_000 - 1000 });
+    now.mockReturnValue(1_000_000 - 3_600_000);
+    mono.mockReturnValue(500 + WINDOW - 1001);
+    expect(restored.canSend()).toBe(true);
+    mono.mockReturnValue(500 + WINDOW - 1000);
+    expect(restored.canSend()).toBe(false);
   });
 
   it("past the saved window as not sendable", async () => {
@@ -447,6 +515,86 @@ describe("keyedAction over clientRequest", () => {
     await expect(send()).resolves.toMatchObject({ ok: true, status: 200 });
     expect(action.outcome).toBe("done");
     expect(sent).toEqual([`"${action.key}"`, `"${action.key}"`]);
+  });
+
+  it.each<readonly [string, readonly string[], boolean]>([
+    ["flags pre-lookup", ["throttled"], true],
+    ["lists without a flag", [], false],
+  ])(
+    "a guard's refusal the row %s, after a lost reply, keeps the intent, whose resend gets the kept answer",
+    async (_name, preLookup, flagged) => {
+      const throttled = { code: "throttled", message: "m", remediation: "r", request_id: "q" };
+      let guarding = false;
+      const row = keyedRow({
+        windowMs: WINDOW,
+        wireVersion: WIRE,
+        loseFirstReply: true,
+        guard: () =>
+          guarding
+            ? new Response(JSON.stringify(throttled), {
+                status: 429,
+                headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+              })
+            : undefined,
+      });
+      configureClient({ fetchFn: row.fetchFn });
+      const spec = { ...save, codes: ["throttled"], preLookup };
+      const action = keyedAction(WINDOW);
+      const send = () => action.send((key) => clientRequest(spec, (v) => v, { key }));
+      await expect(send()).resolves.toMatchObject({ failure: "network", sent: true });
+      guarding = true;
+      await expect(send()).resolves.toMatchObject({
+        failure: "http",
+        code: "throttled",
+        noEffect: false,
+        preLookup: flagged,
+      });
+      expect(action.outcome).toBe("mayHaveRun");
+      expect(action.canSend()).toBe(true);
+      guarding = false;
+      await expect(send()).resolves.toMatchObject({ ok: true, status: 200 });
+      expect(action.outcome).toBe("done");
+      expect(row.runs()).toBe(1);
+      expect(row.keys).toEqual(Array.from({ length: 3 }, () => `"${action.key}"`));
+    },
+  );
+
+  it("a guard's refusal before any copy reached the row keeps the intent, whose next copy runs once", async () => {
+    const throttled = { code: "throttled", message: "m", remediation: "r", request_id: "q" };
+    let guarding = false;
+    const row = keyedRow({
+      windowMs: WINDOW,
+      wireVersion: WIRE,
+      guard: () =>
+        guarding
+          ? new Response(JSON.stringify(throttled), {
+              status: 429,
+              headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
+            })
+          : undefined,
+    });
+    let lost = true;
+    configureClient({
+      fetchFn: (input, init) => {
+        if (lost) {
+          lost = false;
+          return Promise.reject(new TypeError("connection reset"));
+        }
+        return row.fetchFn(input, init);
+      },
+    });
+    const spec = { ...save, codes: ["throttled"], preLookup: ["throttled"] };
+    const action = keyedAction(WINDOW);
+    const send = () => action.send((key) => clientRequest(spec, (v) => v, { key }));
+    await expect(send()).resolves.toMatchObject({ failure: "network", sent: true });
+    guarding = true;
+    await expect(send()).resolves.toMatchObject({ failure: "http", code: "throttled" });
+    expect(action.outcome).toBe("mayHaveRun");
+    guarding = false;
+    await expect(send()).resolves.toMatchObject({ ok: true, status: 200 });
+    expect(action.outcome).toBe("done");
+    expect(row.runs()).toBe(1);
+    expect(row.keys).toEqual([`"${action.key}"`, `"${action.key}"`]);
   });
 
   it.each([

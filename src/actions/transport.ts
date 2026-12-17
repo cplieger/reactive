@@ -98,21 +98,23 @@ interface TransportFields<TArgs, TResult, TOp> extends Omit<
    *  dispatch, `{ kind: "error", error }` replaces the error, `undefined` keeps it. Runs after the
    *  failure is classified, and the replacement, or a throw, keeps its `mayHaveRun`, `final` and
    *  `manualRetry`. A status not above 0, an aborted send, a code that ends the key and
-   *  a 409 `action_unresolved` never reach it; a return that is neither `undefined` nor
-   *  a decision fails the dispatch with the code `bad_decision`. */
+   *  a 409 `action_unresolved` that settles the dispatch waiting never reach it; a return that is
+   *  neither `undefined` nor a decision fails the dispatch with the code `bad_decision`. */
   decodeError?: (info: TransportErrorInfo) => ErrorDecision<TResult> | undefined;
   /** The server's replay window for the key: a keyed command that may have been delivered is
    *  resent under its key automatically, under `retry` and `retryable`, before half of `windowMs`
    *  has passed since its first send and never after a refusal, and by the notification's Retry
    *  within `windowMs`. Without it such a failure is final. */
   readonly replay?: { readonly windowMs: number };
-  /** The codes the server answers when the command ran nothing. With `preLookup` too, only this
-   *  copy ran nothing. A failure outside `noEffect` follows the plain rule: a 4xx ran nothing and a
-   *  5xx may have run. No list overrides the codes that always may have run, such as
-   *  `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md, "Writes that may have run"). */
+  /** The codes the server answers when the command ran nothing. While no earlier copy may have
+   *  run, such a code settles that the command ran nothing, and a failure outside `noEffect`
+   *  follows the plain rule: a 4xx ran nothing and a 5xx may have run. After a copy that may have
+   *  run, every failure keeps the command may-have-run. No list overrides the codes that always
+   *  may have run, such as `upload_over_cap` and `outcome_unknown` (docs/lifecycle.md, "Writes
+   *  that may have run"). */
   readonly noEffect?: readonly string[];
-  /** The codes the server answers before it looks up the command's idempotency key, so they prove
-   *  nothing about an earlier copy. */
+  /** @deprecated Changes no `/actions` verdict; its removal is decided at reactive's next breaking
+   *  release. A list that is not strings still throws. */
   readonly preLookup?: readonly string[];
 }
 
@@ -134,16 +136,13 @@ export type TransportActionDefinition<TArgs, TResult = void, TOp = unknown> = Tr
 
 /** The lists a definition gives, or `NO_LISTS`; a list that is not strings is a `TypeError`. */
 function listsOf(noEffect: unknown, preLookup: unknown): Lists {
-  if (noEffect === undefined && preLookup === undefined) {
-    return NO_LISTS;
-  }
   if (
     !(noEffect === undefined || isStrings(noEffect)) ||
     !(preLookup === undefined || isStrings(preLookup))
   ) {
     throw new TypeError("transportAction: noEffect and preLookup must be string arrays");
   }
-  return { noEffect: new Set(noEffect), preLookup: new Set(preLookup) };
+  return noEffect === undefined ? NO_LISTS : { noEffect: new Set(noEffect) };
 }
 
 /** A send result's fields, each read once inside the adapter's guard; `code` and `error` only as strings. */
@@ -211,7 +210,7 @@ function failureOf(r: Answer, aborted: boolean, lists: Lists, first: boolean): F
       ? "mayHaveRun"
       : writeOutcome({ status, code, sent: r.sent, body }, lists, false, first);
   const error = sendError(r, aborted);
-  const waiting = waitingOf({ status, code, body });
+  const waiting = waitingOf({ status, code, body }, outcome);
   const ended =
     waiting !== undefined ||
     (status === 0 && code === "invalid") ||
@@ -239,6 +238,7 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
   if (def.replay !== undefined && !(Number.isSafeInteger(windowMs) && (windowMs as number) > 0)) {
     throw new TypeError("transportAction: replay.windowMs must be a positive integer");
   }
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- no verdict reads it; still checked
   const lists = listsOf(def.noEffect, def.preLookup);
   checkHooks("transportAction", def);
   // Either branch of the definition's `decode`; a `void` result's value is `undefined`.
