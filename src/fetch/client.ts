@@ -60,7 +60,7 @@ export interface EndpointSpec<S extends number = number, M extends string = stri
   readonly codes: readonly string[];
   /** The codes of `codes` the server marks as having had no effect. */
   readonly noEffect: readonly string[];
-  /** The codes of `noEffect` answered before any key state was read. */
+  /** The codes of `codes` answered before any key state was read. */
   readonly preLookup: readonly string[];
   /** A Keyed row's replay window; such a call needs `opts.key`. */
   readonly replay?: { readonly windowMs: number };
