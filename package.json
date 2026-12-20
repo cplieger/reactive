@@ -45,7 +45,7 @@
   },
   "overrides": {
     "qs": "^6.17.2",
-    "minimatch": "^11.0.13"
+    "minimatch": "^11.0.14"
   },
   "files": [
     "src/",
