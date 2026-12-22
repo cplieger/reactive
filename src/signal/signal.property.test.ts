@@ -4,7 +4,7 @@
 // regression in Object.is dedup, the per-node version / global-epoch fast-skip,
 // or the staleness check that survives the enumerated shapes is still caught.
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { signal, computed, effect, batch } from "../index.js";
 import type { ReadonlySignal } from "../index.js";
 
@@ -81,8 +81,8 @@ function buildGraph(
 }
 
 describe("signal: property — correct propagation (oracle)", () => {
-  it("every computed equals an eager from-scratch recompute, across random DAGs and writes", () => {
-    fc.assert(
+  it("every computed equals an eager from-scratch recompute, across random DAGs and writes", async () => {
+    await fc.assert(
       fc.property(graphArb, ({ nBase, initial, specs, writes }) => {
         const { bases, computeds } = buildGraph(nBase, initial, specs);
         const baseVals = initial.slice(0, nBase);
@@ -107,8 +107,8 @@ describe("signal: property — correct propagation (oracle)", () => {
 });
 
 describe("signal: property — glitch-freedom", () => {
-  it("a batched multi-write fires a downstream effect at most once, never on a stale value", () => {
-    fc.assert(
+  it("a batched multi-write fires a downstream effect at most once, never on a stale value", async () => {
+    await fc.assert(
       fc.property(graphArb, ({ nBase, initial, specs, writes }) => {
         const { bases, computeds } = buildGraph(nBase, initial, specs);
         const leaf = computeds[computeds.length - 1]!;
@@ -141,8 +141,8 @@ describe("signal: property — glitch-freedom", () => {
 });
 
 describe("signal: property — batch coalescing", () => {
-  it("any sequence of writes in a batch notifies at most once with the final value", () => {
-    fc.assert(
+  it("any sequence of writes in a batch notifies at most once with the final value", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.integer(), { minLength: 1, maxLength: 20 }), (vals) => {
         const s = signal(0);
         let runs = 0;
@@ -170,8 +170,8 @@ describe("signal: property — batch coalescing", () => {
 });
 
 describe("signal: property — computed error caching and recovery", () => {
-  it("a computed throws iff its current input is bad, and recovers to the correct value", () => {
-    fc.assert(
+  it("a computed throws iff its current input is bad, and recovers to the correct value", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 0, max: 5 }), { minLength: 1, maxLength: 12 }),
         (seq) => {

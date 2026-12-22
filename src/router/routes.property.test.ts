@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { codec, defineRoutes } from "./index.js";
@@ -135,8 +135,8 @@ describe("every declared route round-trips through its canonical href", () => {
     ["grelot", grelot, grelotRoute],
     ["seadex", seadex, seadexRoute],
     ["files", files, fileRoute],
-  ] as const)("%s", (_name, routes, arb) => {
-    fc.assert(
+  ] as const)("%s", async (_name, routes, arb) => {
+    await fc.assert(
       fc.property(arb as fc.Arbitrary<never>, (route) => {
         const href = routes.href(route);
         const [pathname, search] = opened(href);
@@ -157,9 +157,9 @@ describe("parse never throws, and the href of what it reads is canonical", () =>
   it.each([
     ["grelot", grelot, ["", "/messages", "/agents", "/statistics", "/settings", "/sign-in"]],
     ["threads", threads, ["", "/threads", "/threads/a"]],
-  ] as const)("%s, for any pathname and search", (_name, routes, prefixes) => {
+  ] as const)("%s, for any pathname and search", async (_name, routes, prefixes) => {
     const table = routes as typeof grelot;
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(...prefixes),
         fc.string({ unit: "binary" }),
@@ -177,8 +177,8 @@ describe("parse never throws, and the href of what it reads is canonical", () =>
     );
   });
 
-  it("never reads a trailing value that href cannot write", () => {
-    fc.assert(
+  it("never reads a trailing value that href cannot write", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.constantFrom("a", "%2F", "%2E", ".", "b"), { minLength: 1, maxLength: 6 }),
         (pieces) => {

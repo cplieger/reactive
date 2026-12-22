@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 vi.mock("./notifier.js", () => ({
   configure: vi.fn(),
   notifySuccess: vi.fn(),
@@ -20,7 +20,7 @@ beforeEach(() => {
 describe("scope serialization property", () => {
   it("for any N dispatches with same scope key, runs execute sequentially and all resolve", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 2, max: 8 }), async (n) => {
+      fc.property(fc.integer({ min: 2, max: 8 }), async (n) => {
         resetDefine();
         resetRegistry();
         resetCleanup();
@@ -57,7 +57,7 @@ describe("scope serialization property", () => {
 describe("dedupe property", () => {
   it("for any N dispatches with dedupe:true and same args, at most one run is in-flight", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 2, max: 6 }), async (n) => {
+      fc.property(fc.integer({ min: 2, max: 6 }), async (n) => {
         resetDefine();
         resetRegistry();
         resetCleanup();
@@ -93,7 +93,7 @@ describe("dedupe property", () => {
 describe("cancellation property", () => {
   it("cancel during any lifecycle phase transitions to cancelled and returns null", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom("immediate", "during-run"), async (phase) => {
+      fc.property(fc.constantFrom("immediate", "during-run"), async (phase) => {
         resetDefine();
         resetRegistry();
         resetCleanup();

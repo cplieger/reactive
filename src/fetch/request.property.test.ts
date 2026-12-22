@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { createFetch } from "./instance.js";
 
 afterEach(() => {
@@ -9,7 +9,7 @@ afterEach(() => {
 describe("parseErrorResponse (property)", () => {
   it("returns a well-formed ApiErr for any JSON error body and never throws", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 400, max: 599 }), fc.jsonValue(), async (status, body) => {
+      fc.property(fc.integer({ min: 400, max: 599 }), fc.jsonValue(), async (status, body) => {
         const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status }));
         const fx = createFetch({ fetchFn: fetchFn as unknown as typeof fetch });
         const r = await fx.requestRaw("GET", "/x");
@@ -34,7 +34,7 @@ describe("parseErrorResponse (property)", () => {
 
   it("lifts a present string error/code/request_id verbatim; falls back otherwise (oracle)", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 400, max: 599 }),
         fc.record(
           {

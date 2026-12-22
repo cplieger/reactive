@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { createRoot, effect, runWithOwner, signal, type Owner } from "../index.js";
@@ -128,8 +128,8 @@ function run(ops: readonly Op[]): { deadRuns: number; liveMissed: number } {
 }
 
 describe("owner trees", () => {
-  it("never run an effect of a disposed owner, and keep every live effect running", () => {
-    fc.assert(
+  it("never run an effect of a disposed owner, and keep every live effect running", async () => {
+    await fc.assert(
       fc.property(fc.array(opArb, { maxLength: 60 }), (ops) => {
         expect(run(ops)).toEqual({ deadRuns: 0, liveMissed: 0 });
       }),

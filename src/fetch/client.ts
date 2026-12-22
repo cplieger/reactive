@@ -100,7 +100,7 @@ export type ClientResult<T, E extends string, S extends number = number> =
       readonly envelope: ErrorEnvelope;
       readonly headers: Headers;
       readonly retryAfterMs?: number;
-      /** The envelope's `upstream`: what another service said. Untrusted text. */
+      /** The envelope's `upstream`: the other service that answered, and its status when the envelope names one. */
       readonly upstream?: ErrorEnvelope["upstream"];
       /** The envelope's `detail`, the code's typed detail. Untrusted. */
       readonly detail?: ErrorEnvelope["detail"];
@@ -627,7 +627,7 @@ const CANCELLED = Object.freeze({
 
 /**
  * A write's answer across an account change: a refusal keeps what settles a keyed write (its
- * status, code and flags) and none of the envelope's text, detail or headers; anything else is
+ * status, code and flags) and none of the envelope's text, detail, upstream or headers; anything else is
  * `cancelled`, so a success counts as sent.
  */
 function settlement<T, E extends string>(r: ClientResult<T, E> | NotModified): ClientResult<T, E> {

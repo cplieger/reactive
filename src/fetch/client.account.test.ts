@@ -215,7 +215,7 @@ describe("an account change in this tab", () => {
             remediation: "Ask A",
             request_id: "req-a",
             retry_after_ms: 5,
-            upstream: { service: "notes", message: "A's upstream" },
+            upstream: { service: "notes", status: 503 },
             detail: { owner: "A" },
           },
           status,

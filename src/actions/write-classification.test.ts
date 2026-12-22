@@ -1,6 +1,6 @@
 // One failed answer classifies the same on both builders: apiAction on a plain layer reads it from
 // the fetch layer's ApiErr, transportAction from the TransportSendResult carrying the same fields.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./notifier.js", () => ({
@@ -186,7 +186,7 @@ describe("a failed write classifies the same on apiAction and transportAction", 
 describe("a builder failure that may have run keeps the server's message", () => {
   it("delivers any 500's error text exactly, with mayHaveRun, on both builders", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.string(), fc.boolean(), async (message, keyed) => {
+      fc.property(fc.string(), fc.boolean(), async (message, keyed) => {
         const row: Row = { status: 500, body: { error: message } };
         resetActionFramework();
         const api = await viaApi(row, false, keyed);
