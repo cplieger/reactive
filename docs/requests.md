@@ -33,13 +33,13 @@ const tenantB = createFetch({ baseUrl: "https://b.example.com" });
 const [a, b] = await Promise.all([tenantA.apiGet<User>("/me"), tenantB.apiGet<User>("/me")]);
 ```
 
-A request to another origin with a header outside the few the browser deems safe, such as `Authorization`, `Wire-Version`, `Wire-Passive` or `Account-Expect`, is preceded by a CORS preflight: the other origin must list the header in `Access-Control-Allow-Headers` (and, for cookies, answer with `Access-Control-Allow-Credentials: true` and its own origin), or the request fails as `network`.
+A request to another origin with a header outside the few the browser deems safe, such as `Authorization`, `Wire-Version`, `Wire-Passive` or `Account-Expect`, is preceded by a CORS preflight: the other origin must list the header in `Access-Control-Allow-Headers` (and, for cookies, answer with `Access-Control-Allow-Credentials: true` and the page's origin in `Access-Control-Allow-Origin`), or the request fails as `network`.
 
 To change a setting, create a new instance, for example `createFetch({ ...oldConfig, ...changes })`. In tests, create a fresh instance with a stub `fetchFn` for each test. There is no global state to reset.
 
 ## Headers per request
 
-`prepareHeaders` runs on every request that passes the option checks, after the request's own `headers` are merged in, so its values win over theirs. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a `Headers` object that then replaces them. Either way the library sends a copy of the result and sets its own headers in the copy, so they never reach an object the hook keeps. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
+`prepareHeaders` runs on every request once its options and its own `headers` pass their checks and its body is prepared, so its values win over the request's own `headers`. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a `Headers` object that then replaces them. Either way the library sends a copy of the result and sets its own headers in the copy, so they never reach an object the hook keeps. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"`, or `cancelled` when your signal was already aborted, as [Error codes](results.md#error-codes) says, and nothing is sent.
 
 Three headers are the library's own: `Wire-Version` from `wireVersion`, `Account-Expect` from `expect` and `Wire-Passive` from `passive`, set after the hook. A request whose own `headers`, or whose hook result, carries one of them, in any letter case, is `invalid` and nothing is sent.
 
@@ -121,7 +121,7 @@ The library asks `fetch` for this with `RequestInit.redirect` set to `"manual"`,
 
 ## The wire version
 
-An instance given `wireVersion` speaks the httpwire wire contract. Every request other than GET and HEAD sends that version as `Wire-Version`, and the library sets it and `Account-Expect` after `prepareHeaders`, over any value the hook or the request set. An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits, and on a write only when that version is the instance's. Any other answer, such as a sign-in proxy's login page or a gateway's HTML 502, fails with code `unexpected`, its real status and headers, and no `body`, so a write it answered may have run. A read answered under another version still succeeds. Each other well-formed version is passed once to `onWireChanged`, the cue to reload the page; a throw from it is logged with `console.error`. A refused redirect fails as `redirect` before the version is read.
+An instance given `wireVersion` speaks the httpwire wire contract. Every request other than GET and HEAD sends that version as `Wire-Version`, which the library sets after `prepareHeaders`, as [Headers per request](#headers-per-request) says. An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits, and on a write only when that version is the instance's. Any other answer, such as a sign-in proxy's login page or a gateway's HTML 502, fails with code `unexpected`, its real status and headers, and no `body`, so a write it answered may have run. A read answered under another version still succeeds. Each other well-formed version is passed once to `onWireChanged`, the cue to reload the page; a throw from it is logged with `console.error`. A refused redirect fails as `redirect` before the version is read.
 
 ## Timeouts
 

@@ -307,6 +307,8 @@ interface BodyRequest extends RequestFields {
 
 interface RequestFields {
   readonly path: string;
+  /** One named `Idempotency-Key`, `Wire-Version`, `Wire-Passive` or `Account-Expect`, which the
+   *  library sets, fails the dispatch with the code `invalid` before `prepareHeaders` runs. */
   readonly headers?: Readonly<Record<string, string>>;
   /** Sent as `Account-Expect`, as the fetch `RequestOptions.expect`. */
   readonly expect?: string;

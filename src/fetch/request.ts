@@ -44,13 +44,25 @@ export const WIRE_VERSION = /^[0-9a-f]{16}$/;
  *  `invalid`. */
 export const WIRE_HEADERS: readonly string[] = ["wire-version", "wire-passive", "account-expect"];
 
-/** Throws when `headers` carries a name in {@link WIRE_HEADERS}, in any case. */
 function refuseWireHeaders(headers: Headers, from: string): void {
   for (const name of WIRE_HEADERS) {
     if (headers.has(name)) {
       throw new TypeError(`${from} may not set ${name}: the library sets it`);
     }
   }
+}
+
+/** @internal A copy of the `Headers` a `prepareHeaders` hook gave, or of `headers` when it gave
+ *  none. A synchronous result is copied before this returns, so an object the hook hands every
+ *  request cannot change this one later; a promise or thenable is copied when it settles. */
+export function settledHeaders(
+  result: Headers | undefined | PromiseLike<Headers | undefined>,
+  headers: Headers,
+): Headers | Promise<Headers> {
+  if (result === undefined || result instanceof Headers) {
+    return new Headers(result ?? headers);
+  }
+  return Promise.resolve(result).then((h) => new Headers(h ?? headers));
 }
 
 /** @internal `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
@@ -620,9 +632,8 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
 
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
-        const prepared = await cfg.prepareHeaders(headers);
         // A copy: the headers set below must not reach an object the hook keeps for later calls.
-        effectiveHeaders = new Headers(prepared ?? headers);
+        effectiveHeaders = await settledHeaders(cfg.prepareHeaders(headers), headers);
         refuseWireHeaders(effectiveHeaders, "prepareHeaders");
       }
       if (write && wireVersion !== undefined) {

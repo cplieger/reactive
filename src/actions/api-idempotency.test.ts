@@ -164,6 +164,73 @@ describe("apiAction — idempotency key", () => {
   });
 });
 
+describe("apiAction and the headers the library sets", () => {
+  const INVALID = { status: "error", error: { code: "invalid", final: true } };
+  const write = (keyed: boolean, headers?: Record<string, string>) =>
+    apiAction<undefined>({
+      name: "test.library_header",
+      request: () => ({ method: "POST", path: "/api/x", body: {}, ...(headers && { headers }) }),
+      ...(keyed && { idempotencyKey: true }),
+      error: false,
+    });
+
+  it.each([
+    [IDEMPOTENCY_HEADER, false],
+    ["IDEMPOTENCY-KEY", true],
+    ["Wire-Version", false],
+    ["wire-passive", true],
+    ["Account-Expect", false],
+  ])(
+    "fails a spec's %s as invalid, calling no hook and sending nothing (keyed: %s)",
+    async (name, keyed) => {
+      const hook = vi.fn((headers: Headers) => headers);
+      configureApi({ prepareHeaders: hook });
+      const outcome = await write(keyed, { [name]: "x" }).dispatch(undefined).outcome;
+      expect(outcome).toMatchObject(INVALID);
+      expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+      expect(hook).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [IDEMPOTENCY_HEADER, false, "sets"],
+    [IDEMPOTENCY_HEADER, true, "returns"],
+    ["wire-version", true, "sets"],
+    ["Account-Expect", false, "returns"],
+  ] as const)(
+    "fails a hook result with %s as invalid, sending nothing (keyed: %s, %s)",
+    async (name, keyed, how) => {
+      configureApi({
+        prepareHeaders: (headers) => {
+          if (how === "returns") {
+            return new Headers({ [name]: "x" });
+          }
+          headers.set(name, "x");
+          return undefined;
+        },
+      });
+      const outcome = await write(keyed).dispatch(undefined).outcome;
+      expect(outcome).toMatchObject(INVALID);
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends the headers a hook resolves through a thenable, such as another frame's promise", async () => {
+    mockFetch.mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
+    const thenable = {
+      then(resolve: (h: Headers) => void) {
+        resolve(new Headers({ "X-From-Hook": "1" }));
+      },
+    };
+    configureApi({ prepareHeaders: () => thenable as unknown as Promise<Headers> });
+    await write(true).dispatch(undefined).outcome;
+    const [, opts] = mockFetch.mock.calls[0]!;
+    expect((opts.headers as Headers).get("X-From-Hook")).toBe("1");
+    expect((opts.headers as Headers).get(IDEMPOTENCY_HEADER)).not.toBeNull();
+  });
+});
+
 describe("apiAction over a Keyed row", () => {
   const WINDOW = 90_000;
   const WIRE = "0123456789abcdef";

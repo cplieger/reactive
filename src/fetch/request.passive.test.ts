@@ -90,6 +90,36 @@ describe("createFetch passive", () => {
     expect(sent.map((h) => h.get("Account-Expect"))).toEqual(['"ada"', null]);
   });
 
+  it("sends the Headers a hook returns as they were when it returned them", async () => {
+    const fetchFn = answered();
+    const kept = new Headers({ "X-From-Hook": "1" });
+    const fx = createFetch({
+      fetchFn,
+      prepareHeaders: () => {
+        queueMicrotask(() => {
+          kept.set("X-From-Hook", "2");
+        });
+        return kept;
+      },
+    });
+    await fx.apiGetRaw("/x");
+    expect(headersOf(fetchFn).get("X-From-Hook")).toBe("1");
+  });
+
+  it("sends the headers it received when a JavaScript hook returns null", async () => {
+    const fetchFn = answered();
+    const fx = createFetch({
+      fetchFn,
+      prepareHeaders: (headers) => {
+        headers.set("X-From-Hook", "1");
+        return null as never;
+      },
+    });
+    expect(await fx.apiGetRaw("/x", { passive: true })).toMatchObject({ ok: true });
+    expect(headersOf(fetchFn).get("X-From-Hook")).toBe("1");
+    expect(headersOf(fetchFn).get(PASSIVE_HEADER)).toBe("?1");
+  });
+
   it("refuses it on a write, and any value but true, and sends nothing", async () => {
     const fetchFn = answered();
     const fx = createFetch({ fetchFn });
