@@ -358,7 +358,11 @@ describe("passive", () => {
     configureClient({ fetchFn });
     await clientRequest(read, () => undefined, { passive: true });
     await clientRequest(save, () => undefined, {});
-    await clientRequest(save, () => undefined, { passive: true });
+    await expect(clientRequest(save, () => undefined, { passive: true })).resolves.toEqual({
+      ok: false,
+      failure: "invalid",
+      status: 0,
+    });
     const sent = fetchFn.mock.calls.map(([, init]) =>
       new Headers(init?.headers).get(PASSIVE_HEADER),
     );
