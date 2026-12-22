@@ -55,7 +55,7 @@ describe("debouncedDispatch — trailing (default)", () => {
   });
 
   it("flush() fires immediately with pending args", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("x");
@@ -65,7 +65,7 @@ describe("debouncedDispatch — trailing (default)", () => {
   });
 
   it("flush(args) overrides pending args", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("old");
@@ -146,7 +146,7 @@ describe("debouncedDispatch — leading", () => {
 
 describe("debouncedDispatch — flush() releases the timer and the pending flag", () => {
   it("leaves no timer armed after flushing a scheduled dispatch", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
@@ -158,7 +158,7 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
   });
 
   it("does not fire a second time when the original wait elapses", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
@@ -169,7 +169,7 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
   });
 
   it("does not pull a later scheduled dispatch forward onto the discarded timer", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
@@ -185,7 +185,7 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
   });
 
   it("reports isPending() false once flushed", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
@@ -196,7 +196,7 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
   });
 
   it("counts as a leading-edge fire, so the next call is suppressed into the cooldown", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100, leading: true });
     debounced("a");
@@ -251,7 +251,7 @@ describe("debouncedDispatch — an action whose args are undefined", () => {
   });
 
   it("flushes a pending undefined-args call", async () => {
-    const kept: PromiseLike<unknown>[] = [];
+    const kept: (PromiseLike<unknown> | undefined)[] = [];
     const { action, run } = makeVoidAction();
     const debounced = debouncedDispatch<undefined, string>(action, { wait: 100 });
     debounced(undefined);
