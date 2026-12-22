@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { createFetch } from "./instance.js";
 
 afterEach(() => {

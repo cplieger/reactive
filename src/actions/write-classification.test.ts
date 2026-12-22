@@ -1,6 +1,6 @@
 // One failed answer classifies the same on both builders: apiAction on a plain layer reads it from
 // the fetch layer's ApiErr, transportAction from the TransportSendResult carrying the same fields.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./notifier.js", () => ({

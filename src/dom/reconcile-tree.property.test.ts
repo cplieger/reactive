@@ -3,7 +3,7 @@
 // over randomized old/new child lists so a regression in the positional skip-loop,
 // keyed reuse, or the tag-mismatch (!canPatch) replacement path is caught too.
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { reconcileChildren } from "./reconcile-tree.js";
 
 interface ChildSpec {
@@ -43,8 +43,8 @@ function toNode(s: ChildSpec): HTMLElement {
 }
 
 describe("reconcileChildren: model-based property (leaf children)", () => {
-  it("the reconciled DOM equals the target list by tag, key, and text in order", () => {
-    fc.assert(
+  it("the reconciled DOM equals the target list by tag, key, and text in order", async () => {
+    await fc.assert(
       fc.property(fc.tuple(listArb, listArb), ([oldSpecs, newSpecs]) => {
         const parent = document.createElement("div");
         parent.append(...oldSpecs.map(toNode));
@@ -220,8 +220,8 @@ function toAttrNode(s: AttrSpec): HTMLElement {
 }
 
 describe("reconcileChildren: property — equivalence with a from-scratch build", () => {
-  it("leaves the same DOM as building the new list from scratch", () => {
-    fc.assert(
+  it("leaves the same DOM as building the new list from scratch", async () => {
+    await fc.assert(
       fc.property(fc.tuple(mixedListArb, mixedListArb), ([oldSpecs, newSpecs]) => {
         const parent = document.createElement("div");
         parent.append(...oldSpecs.map(toMixedNode));
@@ -239,8 +239,8 @@ describe("reconcileChildren: property — equivalence with a from-scratch build"
   // current children as well as fresh ones. This is the range that reaches the
   // overlap family, and it subsumes the all-fresh case above (an `newEntries`
   // draw can be entirely fresh entries).
-  it("leaves the same DOM as a from-scratch build when the new list names the parent's own children", () => {
-    fc.assert(
+  it("leaves the same DOM as a from-scratch build when the new list names the parent's own children", async () => {
+    await fc.assert(
       fc.property(overlapCaseArb, ({ oldSpecs, newEntries }) => {
         const parent = document.createElement("div");
         const oldNodes = oldSpecs.map(toMixedNode);
@@ -271,8 +271,8 @@ describe("reconcileChildren: property — equivalence with a from-scratch build"
   // own content. Structural equivalence alone is satisfied by a reconciler that
   // copies the right shapes into the wrong nodes — which is exactly what the
   // positional model did.
-  it("seats every named node at its requested index, as itself and unmodified", () => {
-    fc.assert(
+  it("seats every named node at its requested index, as itself and unmodified", async () => {
+    await fc.assert(
       fc.property(overlapCaseArb, ({ oldSpecs, newEntries }) => {
         const parent = document.createElement("div");
         const oldNodes = oldSpecs.map(toMixedNode);
@@ -298,8 +298,8 @@ describe("reconcileChildren: property — equivalence with a from-scratch build"
     );
   });
 
-  it("preserves the original node for every key present in both lists", () => {
-    fc.assert(
+  it("preserves the original node for every key present in both lists", async () => {
+    await fc.assert(
       fc.property(fc.tuple(attrListArb, attrListArb), ([oldSpecs, newSpecs]) => {
         const parent = document.createElement("div");
         const oldNodes = oldSpecs.map(toAttrNode);

@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 
 import { WIRE_CODES } from "@cplieger/httpwire";
@@ -235,8 +235,8 @@ describe("windowEnded", () => {
 describe("failedAttempt", () => {
   const call = { keyed: true, windowMs: 1000, httpwire: false };
 
-  it("keeps any message exactly, whatever the outcome and call", () => {
-    fc.assert(
+  it("keeps any message exactly, whatever the outcome and call", async () => {
+    await fc.assert(
       fc.property(
         fc.string(),
         fc.constantFrom<WriteOutcome>("notRun", "mayHaveRun"),

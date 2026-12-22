@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { focusedChild, steady } from "./index.js";
@@ -81,8 +81,8 @@ describe("steady", () => {
     expect(steady([0, 3, 1, 2], new Set([3, 1]))).toEqual(new Set([0, 3]));
   });
 
-  it("keeps a longest increasing run through each member above every member before it", () => {
-    fc.assert(
+  it("keeps a longest increasing run through each member above every member before it", async () => {
+    await fc.assert(
       fc.property(seqAndMust, ([seq, must]) => {
         const kept = steady(seq, must);
         const held = heldMembers(seq, must);

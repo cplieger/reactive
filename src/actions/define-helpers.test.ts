@@ -1,7 +1,7 @@
 // Covers safeStringify's bigint / symbol / cyclic-fallback branches, exercised only indirectly
 // via dispatch today.
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { safeStringify, symbolId, _resetSymbols, unstableKey } from "./define-helpers.js";
 
 describe("safeStringify — primitive branches", () => {
@@ -68,7 +68,7 @@ describe("safeStringify — object branches", () => {
 });
 
 describe("safeStringify — property: total and deterministic over arbitrary input", () => {
-  it("always returns a string and never throws, even for exotic values", () => {
+  it("always returns a string and never throws, even for exotic values", async () => {
     // Bare functions: JSON.stringify returns `undefined` (not a throw) for
     // them, so safeStringify must coerce rather than leak it.
     const exotic = fc.oneof(
@@ -77,7 +77,7 @@ describe("safeStringify — property: total and deterministic over arbitrary inp
       fc.constant(Symbol("s")),
       fc.func(fc.anything()),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(exotic, (value) => {
         const out = safeStringify(value);
         expect(typeof out).toBe("string");
@@ -86,8 +86,8 @@ describe("safeStringify — property: total and deterministic over arbitrary inp
     );
   });
 
-  it("distinct symbols never collide into the same dedupe key", () => {
-    fc.assert(
+  it("distinct symbols never collide into the same dedupe key", async () => {
+    await fc.assert(
       fc.property(fc.string(), fc.string(), (d1, d2) => {
         _resetSymbols();
         const s1 = Symbol(d1);

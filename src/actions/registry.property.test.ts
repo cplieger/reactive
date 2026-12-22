@@ -4,19 +4,19 @@
 // oracle, stays consistent with isPending/pendingCount([name]), and the log
 // never exposes a tombstoned (null) slot.
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { record, pendingCount, isPending, getActionLog, _resetForTest } from "./registry.js";
 import type { ActionLifecycleStatus } from "./types.js";
 
 const STATUSES: readonly ActionLifecycleStatus[] = ["pending", "success", "error", "cancelled"];
 
 describe("registry pending-accounting property", () => {
-  it("pendingCount matches the last-status model and never goes negative", () => {
+  it("pendingCount matches the last-status model and never goes negative", async () => {
     const op = fc.record({
       id: fc.integer({ min: 0, max: 24 }),
       status: fc.constantFrom(...STATUSES),
     });
-    fc.assert(
+    await fc.assert(
       // Distinct ids bounded to 25 and length to 120 keeps the live set well
       // under MAX_LOG_SIZE (200), so no eviction fires and the model is exact.
       // Each id maps to ONE stable name (id % 5): production ids are unique per

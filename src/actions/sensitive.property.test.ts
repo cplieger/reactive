@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { defineAction } from "./define.js";
 import { ActionError } from "./error.js";
 import { configure } from "./notifier.js";

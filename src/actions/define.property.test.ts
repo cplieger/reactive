@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 vi.mock("./notifier.js", () => ({
   configure: vi.fn(),
   notifySuccess: vi.fn(),

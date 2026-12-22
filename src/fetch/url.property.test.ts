@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { createFetch } from "./instance.js";
 
 const ORIGIN = "https://api.example.com";
