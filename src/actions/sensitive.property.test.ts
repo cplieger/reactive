@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { defineAction } from "./define.js";
 import { ActionError } from "./error.js";
 import { configure } from "./notifier.js";
@@ -27,7 +27,7 @@ const carrying = (m: string): fc.Arbitrary<unknown> =>
 describe("sensitive definitions: no plaintext in the log or a listener record", () => {
   it("never serializes the marker, whatever its place or the dispatch's ending", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         marker.chain((m) =>
           fc.record({
             m: fc.constant(m),
@@ -83,7 +83,7 @@ describe("sensitive definitions: no plaintext in the log or a listener record", 
 
   it("serializes the marker for the same definition without sensitive", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         marker.chain((m) => fc.record({ m: fc.constant(m), args: carrying(m) })),
         async ({ m, args }) => {
           resetActionFramework();

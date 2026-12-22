@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { createRoot, resource, signal } from "../index.js";
@@ -25,7 +25,7 @@ interface Call {
 describe("resource under interleaved runs and settlements", () => {
   it("ends at the last run's answer, whatever order earlier runs settle in", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.array(stepArb, { maxLength: 25 }), async (steps) => {
+      fc.property(fc.array(stepArb, { maxLength: 25 }), async (steps) => {
         const src = signal(0);
         const open: Call[] = [];
         const sources: number[] = [];
