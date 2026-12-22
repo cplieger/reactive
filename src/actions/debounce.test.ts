@@ -55,19 +55,23 @@ describe("debouncedDispatch — trailing (default)", () => {
   });
 
   it("flush() fires immediately with pending args", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("x");
-    await debounced.flush();
+    kept.push(debounced.flush());
     expect(run).toHaveBeenCalledWith("x", expect.anything(), expect.anything());
+    await Promise.all(kept);
   });
 
   it("flush(args) overrides pending args", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("old");
-    await debounced.flush("override");
+    kept.push(debounced.flush("override"));
     expect(run).toHaveBeenCalledWith("override", expect.anything(), expect.anything());
+    await Promise.all(kept);
   });
 
   it("isPending() reflects scheduled state", () => {
@@ -142,29 +146,34 @@ describe("debouncedDispatch — leading", () => {
 
 describe("debouncedDispatch — flush() releases the timer and the pending flag", () => {
   it("leaves no timer armed after flushing a scheduled dispatch", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
     expect(vi.getTimerCount()).toBe(1);
-    await debounced.flush();
+    kept.push(debounced.flush());
     expect(vi.getTimerCount()).toBe(0);
     expect(run).toHaveBeenCalledTimes(1);
+    await Promise.all(kept);
   });
 
   it("does not fire a second time when the original wait elapses", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
-    await debounced.flush();
+    kept.push(debounced.flush());
     vi.advanceTimersByTime(500);
     expect(run).toHaveBeenCalledTimes(1);
+    await Promise.all(kept);
   });
 
   it("does not pull a later scheduled dispatch forward onto the discarded timer", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
-    await debounced.flush();
+    kept.push(debounced.flush());
     vi.advanceTimersByTime(50);
     debounced("b");
     vi.advanceTimersByTime(50);
@@ -172,18 +181,22 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
     vi.advanceTimersByTime(50);
     expect(run).toHaveBeenCalledTimes(2);
     expect(run).toHaveBeenLastCalledWith("b", expect.anything(), expect.anything());
+    await Promise.all(kept);
   });
 
   it("reports isPending() false once flushed", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
     expect(debounced.isPending()).toBe(true);
-    await debounced.flush();
+    kept.push(debounced.flush());
     expect(debounced.isPending()).toBe(false);
+    await Promise.all(kept);
   });
 
   it("counts as a leading-edge fire, so the next call is suppressed into the cooldown", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100, leading: true });
     debounced("a");
@@ -191,7 +204,7 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
     vi.advanceTimersByTime(100);
     expect(run).toHaveBeenCalledTimes(1);
 
-    await debounced.flush("f");
+    kept.push(debounced.flush("f"));
     expect(run).toHaveBeenCalledTimes(2);
 
     debounced("b");
@@ -202,6 +215,7 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
     vi.advanceTimersByTime(100);
     expect(run).toHaveBeenCalledTimes(3);
     expect(run).toHaveBeenLastCalledWith("b", expect.anything(), expect.anything());
+    await Promise.all(kept);
   });
 });
 
@@ -237,12 +251,14 @@ describe("debouncedDispatch — an action whose args are undefined", () => {
   });
 
   it("flushes a pending undefined-args call", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { action, run } = makeVoidAction();
     const debounced = debouncedDispatch<undefined, string>(action, { wait: 100 });
     debounced(undefined);
-    await debounced.flush();
+    kept.push(debounced.flush());
     expect(run).toHaveBeenCalledTimes(1);
     expect(debounced.isPending()).toBe(false);
+    await Promise.all(kept);
   });
 
   it("still treats a cooldown that closes on an empty queue as nothing to fire", () => {

@@ -56,6 +56,7 @@ describe("debouncedDispatch leading + flush interaction", () => {
   });
 
   it("flush after leading fire dispatches the trailing args immediately", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const runArgs: string[] = [];
     const action = defineAction<string, void>({
       name: "test.leading_flush",
@@ -68,8 +69,9 @@ describe("debouncedDispatch leading + flush interaction", () => {
     dbg("a");
     expect(runArgs).toEqual(["a"]);
     dbg("b");
-    await dbg.flush();
+    kept.push(dbg.flush());
     expect(runArgs).toEqual(["a", "b"]);
+    await Promise.all(kept);
   });
 });
 

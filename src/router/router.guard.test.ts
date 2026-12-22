@@ -138,9 +138,9 @@ beforeEach(() => {
 
 afterEach(async () => {
   lifetime.abort();
-  await Promise.all(guarded.splice(0));
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  await Promise.all(guarded.splice(0));
 });
 
 afterAll(() => {

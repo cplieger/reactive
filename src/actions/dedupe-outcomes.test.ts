@@ -146,6 +146,7 @@ describe("deduped joiner of a primary that failed before running", () => {
   });
 
   it("reports the primary's setup error as the joiner's outcome", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const action = defineAction<void, string>({
       name: "dedupe.primary_setup_throws_outcome",
       dedupe: true,
@@ -157,13 +158,14 @@ describe("deduped joiner of a primary that failed before running", () => {
       run: async () => "never reached",
     });
 
-    await action.dispatch();
+    kept.push(action.dispatch());
     const joiner = action.dispatch();
 
     await expect(outcomeOrPending(joiner.outcome)).resolves.toMatchObject({
       status: "error",
       error: { message: "key generator failed", final: true },
     });
+    await Promise.all(kept);
   });
 });
 

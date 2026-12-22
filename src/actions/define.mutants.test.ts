@@ -400,6 +400,7 @@ describe("a dispatch that fails in optimistic() before its dedupe slot is publis
   });
 
   it("runs the same-tick duplicate even after cancel() finds nothing in flight", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     let snapshots = 0;
     const action = defineAction<{ id: string }, string, string>({
       name: "optimistic.idle_cancel",
@@ -412,7 +413,7 @@ describe("a dispatch that fails in optimistic() before its dedupe slot is publis
       run: () => Promise.resolve("unreachable"),
     });
 
-    await action.dispatch({ id: "a" });
+    kept.push(action.dispatch({ id: "a" }));
     // The optimistic failure settled synchronously and published no dedupe
     // slot, so cancel() has nothing to change here.
     action.cancel();
@@ -423,6 +424,7 @@ describe("a dispatch that fails in optimistic() before its dedupe slot is publis
       error: { message: "snapshot failed" },
     });
     expect(snapshots).toBe(2);
+    await Promise.all(kept);
   });
 });
 
