@@ -557,6 +557,10 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (keepalive !== undefined && keepalive !== true) {
         throw new TypeError("keepalive must be true");
       }
+      const passive: unknown = opts?.passive;
+      if (passive !== undefined && (passive !== true || write)) {
+        throw new TypeError("passive must be true, on a GET or HEAD request");
+      }
       if (rawBody !== undefined && body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");
       }
@@ -613,6 +617,9 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       }
       if (accountExpect !== undefined) {
         effectiveHeaders.set("Account-Expect", accountExpect);
+      }
+      if (passive === true) {
+        effectiveHeaders.set("Wire-Passive", "?1");
       }
       init.headers = effectiveHeaders;
       if (encoded !== undefined) {

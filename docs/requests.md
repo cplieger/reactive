@@ -74,6 +74,7 @@ Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` 
 | `as` | `"json"`, the default, or `"blob"`. See [Binary responses](#binary-responses) |
 | `redirect` | `"follow"` or `"error"` for this request, over the instance's `redirect`. See [Redirects](#redirects) |
 | `expect` | The account hint the page last received, unquoted as `accountHintOf(res.headers)` reads it, `""` when signed out, sent as `Account-Expect` in RFC 9651 String form. A value outside printable ASCII is `invalid`. Read only as the options' own property |
+| `passive` | `true` on a GET or HEAD the page starts on its own, such as a feed's re-read, sends `Wire-Passive: ?1`, so the server does not count it as the person's activity. Set after `prepareHeaders`, like `Account-Expect`. On a write, or as a value other than `true`, it is `invalid` and nothing is sent |
 | `keepalive` | `true` sends the request with `keepalive`, so it still reaches the server after the page closes, such as a last report as it unloads. The body may be at most 64 KiB (65,536 bytes), the browsers' limit: a larger body, a `ReadableStream`, or a value other than `true` is `invalid` and nothing is sent. The browser counts every keepalive body still in flight against the limit, and fails a request past it as `network` with `sent: true` |
 
 ```typescript

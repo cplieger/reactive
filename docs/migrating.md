@@ -2,6 +2,10 @@
 
 This page lists, newest first, what each change to `@cplieger/reactive` asks you to edit, one section per change. To see the steps between your pin and the new one, diff this page between the two tags, for example `git diff v3.0.0-dev.9..v3.0.0-dev.11 -- docs/migrating.md`.
 
+## A read the page starts on its own can say so
+
+New. `passive: true` on a `clientRequest` read and on a `createFetch` GET sends `Wire-Passive: ?1`, the mark httpwire names `PASSIVE_HEADER`, so a server that tracks a person's activity does not count that read and an open tab does not keep its session from idling out. On a write, or as a value other than `true`, the request is `invalid` and nothing is sent, and a row header named `Wire-Passive` is refused. Edit: none, unless your page starts reads on its own, such as a feed's re-read or catch-up: pass `passive: true` on those, and leave a view's first read and a read the person asks for unmarked.
+
 ## A resent write stays may-have-run until an answer settles it
 
 After a copy of a keyed write that may have run, a refusal no longer settles the write, in `keyedAction` and `/actions` alike. Only a success settles it, and a 409 `action_unresolved` from an API with `wireVersion`. Each change below names what was before, what is now, and the edit, if any.
