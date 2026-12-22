@@ -84,9 +84,10 @@ describe("ASYNC_TIMING", () => {
 
 describe("withAsyncFeedback", () => {
   it("marks the press pending at once and shows busy only once the work has run 150 ms", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn, draw, drawn } = setup();
     const w = deferred();
-    void withAsyncFeedback(btn, w.work, { draw });
+    kept.push(withAsyncFeedback(btn, w.work, { draw }));
     expect(w.work).toHaveBeenCalledOnce();
     expect(statusOf(btn)).toBe("pending");
     expect(btn.hasAttribute("aria-busy")).toBe(false);
@@ -97,6 +98,9 @@ describe("withAsyncFeedback", () => {
     expect(statusOf(btn)).toBe("busy");
     expect(btn.getAttribute("aria-busy")).toBe("true");
     expect(drawn.map((d) => d.status)).toEqual(["pending", "busy"]);
+    w.resolve();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   it("shows no busy state for work that ends within 150 ms", async () => {
@@ -180,9 +184,10 @@ describe("withAsyncFeedback", () => {
   });
 
   it("writes data-async-status and aria-busy before each draw, aria-busy only while busy", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn, draw, drawn } = setup();
     const w = deferred();
-    void withAsyncFeedback(btn, w.work, { draw });
+    kept.push(withAsyncFeedback(btn, w.work, { draw }));
     await vi.advanceTimersByTimeAsync(busyDelay);
     w.resolve();
     await vi.advanceTimersByTimeAsync(busyMin + successHold);
@@ -192,18 +197,21 @@ describe("withAsyncFeedback", () => {
       ["success", "success", null],
       ["rest", null, null],
     ]);
+    await Promise.all(kept);
   });
 
   it("keeps the button enabled and focused, with no aria-disabled, in every state", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn, draw, drawn } = setup();
     const w = deferred();
-    void withAsyncFeedback(btn, w.work, { draw });
+    kept.push(withAsyncFeedback(btn, w.work, { draw }));
     await vi.advanceTimersByTimeAsync(busyDelay);
     w.resolve();
     await vi.advanceTimersByTimeAsync(busyMin + successHold);
     expect(drawn).toHaveLength(4);
     expect(drawn.every((d) => !d.disabled && d.ariaDisabled === null && d.focused)).toBe(true);
     expect(document.activeElement).toBe(btn);
+    await Promise.all(kept);
   });
 
   it("keeps focus through a failure", async () => {
@@ -218,19 +226,24 @@ describe("withAsyncFeedback", () => {
   });
 
   it("ignores a press while pending: resolves false without running the work", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn } = setup();
     const w = deferred();
-    void withAsyncFeedback(btn, w.work);
+    kept.push(withAsyncFeedback(btn, w.work));
     const second = vi.fn(() => Promise.resolve());
     await expect(withAsyncFeedback(btn, second)).resolves.toBe(false);
     expect(second).not.toHaveBeenCalled();
     expect(statusOf(btn)).toBe("pending");
+    w.resolve();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   it("ignores a press while busy, the 400 ms hold included", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn } = setup();
     const w = deferred();
-    void withAsyncFeedback(btn, w.work);
+    kept.push(withAsyncFeedback(btn, w.work));
     await vi.advanceTimersByTimeAsync(busyDelay);
     const second = vi.fn(() => Promise.resolve());
     await expect(withAsyncFeedback(btn, second)).resolves.toBe(false);
@@ -239,14 +252,17 @@ describe("withAsyncFeedback", () => {
     expect(statusOf(btn)).toBe("busy");
     await expect(withAsyncFeedback(btn, second)).resolves.toBe(false);
     expect(second).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   it("ends success on a press there, drawing rest, and starts the next run", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn, draw, drawn } = setup();
     await withAsyncFeedback(btn, () => Promise.resolve(), { draw });
     await vi.advanceTimersByTimeAsync(successHold - 100);
     const w = deferred();
-    void withAsyncFeedback(btn, w.work, { draw });
+    kept.push(withAsyncFeedback(btn, w.work, { draw }));
     expect(w.work).toHaveBeenCalledOnce();
     expect(statusOf(btn)).toBe("pending");
     await vi.advanceTimersByTimeAsync(100);
@@ -254,27 +270,36 @@ describe("withAsyncFeedback", () => {
     await vi.advanceTimersByTimeAsync(busyDelay - 100);
     expect(statusOf(btn)).toBe("busy");
     expect(drawn.map((d) => d.status)).toEqual(["pending", "success", "rest", "pending", "busy"]);
+    w.resolve();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   it("ends each call's draw on rest when a press takes over its success", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn } = setup();
     const first: AsyncStatus[] = [];
     const second: AsyncStatus[] = [];
     await withAsyncFeedback(btn, () => Promise.resolve(), { draw: (s) => first.push(s) });
-    void withAsyncFeedback(btn, deferred().work, { draw: (s) => second.push(s) });
+    const w = deferred();
+    kept.push(withAsyncFeedback(btn, w.work, { draw: (s) => second.push(s) }));
     await vi.advanceTimersByTimeAsync(busyDelay);
     expect(first).toEqual(["pending", "success", "rest"]);
     expect(second).toEqual(["pending", "busy"]);
+    w.resolve();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   it("ignores a takeover press when the ended call's rest draw pressed first", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn } = setup();
     const inner = deferred();
     const first: AsyncStatus[] = [];
     const draw = (status: AsyncStatus): void => {
       first.push(status);
       if (status === "rest") {
-        void withAsyncFeedback(btn, inner.work);
+        kept.push(withAsyncFeedback(btn, inner.work));
       }
     };
     await withAsyncFeedback(btn, () => Promise.resolve(), { draw });
@@ -288,6 +313,9 @@ describe("withAsyncFeedback", () => {
     expect(statusOf(btn)).toBe("busy");
     await vi.advanceTimersByTimeAsync(successHold);
     expect(statusOf(btn)).toBe("busy");
+    inner.resolve();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   it("goes back to rest at once on failure and rejects with the same reason", async () => {
@@ -331,10 +359,11 @@ describe("withAsyncFeedback", () => {
   });
 
   it("announces nothing and leaves the button's content and the page alone", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn, draw } = setup();
     const label = btn.firstChild;
     const w = deferred();
-    void withAsyncFeedback(btn, w.work, { draw });
+    kept.push(withAsyncFeedback(btn, w.work, { draw }));
     await vi.advanceTimersByTimeAsync(busyDelay);
     w.resolve();
     await vi.advanceTimersByTimeAsync(busyMin);
@@ -342,6 +371,7 @@ describe("withAsyncFeedback", () => {
     expect([...btn.childNodes]).toEqual([label]);
     expect([...document.body.children]).toEqual([btn]);
     expect(document.querySelector("[aria-live], [role='status'], [role='alert']")).toBeNull();
+    await Promise.all(kept);
   });
 
   it("runs without a draw", async () => {
@@ -367,13 +397,14 @@ describe("withAsyncFeedback", () => {
   });
 
   it("keeps a run started from a success draw busy, with its own presses ignored", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const { btn } = setup();
     const next = deferred();
     let pressed = false;
     const draw = (status: AsyncStatus): void => {
       if (status === "success" && !pressed) {
         pressed = true;
-        void withAsyncFeedback(btn, next.work);
+        kept.push(withAsyncFeedback(btn, next.work));
       }
     };
     await expect(withAsyncFeedback(btn, () => Promise.resolve(), { draw })).resolves.toBe(true);
@@ -384,17 +415,24 @@ describe("withAsyncFeedback", () => {
     const third = vi.fn(() => Promise.resolve());
     await expect(withAsyncFeedback(btn, third)).resolves.toBe(false);
     expect(third).not.toHaveBeenCalled();
+    next.resolve();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   it("runs each button's cycle on its own", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const a = setup();
     const b = setup();
     const w = deferred();
-    void withAsyncFeedback(a.btn, w.work);
+    kept.push(withAsyncFeedback(a.btn, w.work));
     const other = vi.fn(() => Promise.resolve());
     await expect(withAsyncFeedback(b.btn, other)).resolves.toBe(true);
     expect(other).toHaveBeenCalledOnce();
     expect(statusOf(a.btn)).toBe("pending");
+    w.resolve();
+    await vi.runAllTimersAsync();
+    await Promise.all(kept);
   });
 
   describe("signal", () => {
@@ -445,17 +483,21 @@ describe("withAsyncFeedback", () => {
     });
 
     it("lets a press after the abort start the next run while the first work runs", async () => {
+      const kept: PromiseLike<unknown>[] = [];
       const { btn } = setup();
       const ctl = new AbortController();
       const first = deferred();
-      void withAsyncFeedback(btn, first.work, { signal: ctl.signal });
+      kept.push(withAsyncFeedback(btn, first.work, { signal: ctl.signal }));
       ctl.abort();
       const second = deferred();
-      void withAsyncFeedback(btn, second.work);
+      kept.push(withAsyncFeedback(btn, second.work));
       expect(second.work).toHaveBeenCalledOnce();
       first.resolve();
       await vi.advanceTimersByTimeAsync(busyDelay);
       expect(statusOf(btn)).toBe("busy");
+      second.resolve();
+      await vi.runAllTimersAsync();
+      await Promise.all(kept);
     });
 
     it("ends the 400 ms hold at once", async () => {
@@ -497,11 +539,12 @@ describe("withAsyncFeedback", () => {
     });
 
     it("does nothing once its run is over or another run has taken the button", async () => {
+      const kept: PromiseLike<unknown>[] = [];
       const { btn, draw, drawn } = setup();
       const ctl = new AbortController();
       await withAsyncFeedback(btn, () => Promise.resolve(), { draw, signal: ctl.signal });
       const w = deferred();
-      void withAsyncFeedback(btn, w.work, { draw });
+      kept.push(withAsyncFeedback(btn, w.work, { draw }));
       ctl.abort();
       expect(statusOf(btn)).toBe("pending");
       w.resolve();
@@ -515,6 +558,7 @@ describe("withAsyncFeedback", () => {
         "success",
         "rest",
       ]);
+      await Promise.all(kept);
     });
   });
 });

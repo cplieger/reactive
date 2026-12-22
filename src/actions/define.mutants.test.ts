@@ -101,6 +101,7 @@ describe("dispatch instance identity", () => {
 
 describe("the dedupe slot is released before the terminal callbacks fire", () => {
   it("lets a retry dispatched from onError run instead of joining the failed dispatch", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const runs: number[] = [];
     let retried = false;
     const action: Action<{ id: string }, string> = defineAction<{ id: string }, string>({
@@ -110,7 +111,7 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
       onError: (_err, args) => {
         if (!retried) {
           retried = true;
-          void action.dispatch(args);
+          kept.push(action.dispatch(args));
         }
       },
       run: () => {
@@ -126,9 +127,11 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
     await vi.waitFor(() => {
       expect(runs).toHaveLength(2);
     });
+    await Promise.all(kept);
   });
 
   it("does not evict a newer slot for the same key when the older dispatch's promise settles", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const runs: number[] = [];
     let retried = false;
     const second = gate<string>();
@@ -139,7 +142,7 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
       onError: (_err, args) => {
         if (!retried) {
           retried = true;
-          void action.dispatch(args);
+          kept.push(action.dispatch(args));
         }
       },
       run: () => {
@@ -159,9 +162,11 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
 
     await expect(joiner.outcome).resolves.toEqual({ status: "success", value: "recovered" });
     expect(runs).toHaveLength(2);
+    await Promise.all(kept);
   });
 
   it("lets a dispatch made from onSettled after a run that resolves past its cancellation start its own run", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const runs: ((v: string) => void)[] = [];
     let again = false;
     const action: Action<void, string> = defineAction<void, string>({
@@ -171,7 +176,7 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
       onSettled: () => {
         if (!again) {
           again = true;
-          void action.dispatch();
+          kept.push(action.dispatch());
         }
       },
       run: () =>
@@ -192,6 +197,7 @@ describe("the dedupe slot is released before the terminal callbacks fire", () =>
       expect(runs).toHaveLength(2);
     });
     runs[1]?.("second");
+    await Promise.all(kept);
   });
 });
 
@@ -220,6 +226,7 @@ describe("a scope-queued dispatch aborted before it starts", () => {
   });
 
   it("frees its dedupe key before its settled hook, so a dispatch from that hook runs", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const blocked = gate<string>();
     const runs: number[] = [];
     let again = false;
@@ -231,7 +238,7 @@ describe("a scope-queued dispatch aborted before it starts", () => {
       onSettled: (args) => {
         if (args.k === 1 && !again) {
           again = true;
-          void action.dispatch({ k: 1 });
+          kept.push(action.dispatch({ k: 1 }));
         }
       },
       run: (args) => {
@@ -250,9 +257,11 @@ describe("a scope-queued dispatch aborted before it starts", () => {
     await vi.waitFor(() => {
       expect(runs).toEqual([0, 1]);
     });
+    await Promise.all(kept);
   });
 
   it("frees its dedupe key when optimistic() throws, so a retry from onError runs", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const blocked = gate<string>();
     const runs: number[] = [];
     let snapshots = 0;
@@ -274,7 +283,7 @@ describe("a scope-queued dispatch aborted before it starts", () => {
       onError: (_err, args) => {
         if (args.k === 1 && !retried) {
           retried = true;
-          void action.dispatch({ k: 1 });
+          kept.push(action.dispatch({ k: 1 }));
         }
       },
       run: (args) => {
@@ -292,6 +301,7 @@ describe("a scope-queued dispatch aborted before it starts", () => {
     await vi.waitFor(() => {
       expect(runs).toEqual([0, 1]);
     });
+    await Promise.all(kept);
   });
 });
 
@@ -402,7 +412,7 @@ describe("a dispatch that fails in optimistic() before its dedupe slot is publis
       run: () => Promise.resolve("unreachable"),
     });
 
-    action.dispatch({ id: "a" });
+    await action.dispatch({ id: "a" });
     // The optimistic failure settled synchronously and published no dedupe
     // slot, so cancel() has nothing to change here.
     action.cancel();

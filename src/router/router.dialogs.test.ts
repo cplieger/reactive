@@ -69,6 +69,9 @@ async function closeByReader(dialog: HTMLDialogElement): Promise<void> {
  * a cancel and closes the dialog once leavePage says yes, unless a running
  * router marks the document and the dialog as its route's.
  */
+/** Each guard's answer, awaited after the test. */
+const guarded: Promise<void>[] = [];
+
 function uiDialogGuard(leavePage: () => Promise<boolean>): void {
   document.addEventListener(
     "cancel",
@@ -82,11 +85,13 @@ function uiDialogGuard(leavePage: () => Promise<boolean>): void {
         return;
       }
       e.preventDefault();
-      void leavePage().then((yes) => {
-        if (yes) {
-          d.close();
-        }
-      });
+      guarded.push(
+        leavePage().then((yes) => {
+          if (yes) {
+            d.close();
+          }
+        }),
+      );
     },
     { capture: true, signal: lifetime.signal },
   );
@@ -122,8 +127,9 @@ beforeEach(() => {
   document.body.append(dialog);
 });
 
-afterEach(() => {
+afterEach(async () => {
   lifetime.abort();
+  await Promise.all(guarded.splice(0));
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });

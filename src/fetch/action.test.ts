@@ -377,11 +377,14 @@ describe("keyedAction restored", () => {
     vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const first = keyedAction(WINDOW);
     let saved: unknown;
+    let release = (_: Error): void => undefined;
     const pending = first.send(() => {
       expect(first.outcome).toBe("mayHaveRun");
       expect(first.canSend()).toBe(false);
       saved = JSON.parse(JSON.stringify({ key: first.key, firstSentAt: first.firstSentAt }));
-      return new Promise<never>(() => {});
+      return new Promise<never>((_resolve, reject) => {
+        release = reject;
+      });
     });
     expect(saved).toEqual({ key: first.key, firstSentAt: 1_000_000 });
     const restored = keyedAction(WINDOW, saved as { key: string; firstSentAt: number });
@@ -390,7 +393,8 @@ describe("keyedAction restored", () => {
     await restored.send((key) => (seen.push(key), Promise.resolve(OK)));
     expect(seen).toEqual([first.key]);
     expect(restored.outcome).toBe("done");
-    void pending;
+    release(new Error("released"));
+    await expect(pending).rejects.toThrow("released");
   });
 
   it("with a saved time ahead of the wall clock as not sendable, once the clock catches up too", async () => {

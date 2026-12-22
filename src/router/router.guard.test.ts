@@ -89,6 +89,9 @@ function clicks(): (EventTarget | undefined)[] {
  * leavePage, then presses the link again, unless a running router marks the
  * document as asking for its links.
  */
+/** Each guard's answer, awaited after the test. */
+const guarded: Promise<void>[] = [];
+
 function uiLinkGuard(leavePage: () => Promise<boolean>): void {
   let passing: Element | null = null;
   window.addEventListener(
@@ -104,13 +107,15 @@ function uiLinkGuard(leavePage: () => Promise<boolean>): void {
       }
       e.preventDefault();
       e.stopImmediatePropagation();
-      void leavePage().then((yes) => {
-        if (yes) {
-          passing = a;
-          a.click();
-          passing = null;
-        }
-      });
+      guarded.push(
+        leavePage().then((yes) => {
+          if (yes) {
+            passing = a;
+            a.click();
+            passing = null;
+          }
+        }),
+      );
     },
     { capture: true, signal: lifetime.signal },
   );
@@ -131,8 +136,9 @@ beforeEach(() => {
   lifetime = new AbortController();
 });
 
-afterEach(() => {
+afterEach(async () => {
   lifetime.abort();
+  await Promise.all(guarded.splice(0));
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
@@ -1231,6 +1237,7 @@ describe("the move's signal", () => {
   });
 
   it("aborts it when a newer move abandons the question", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const asked: (AbortSignal | undefined)[] = [];
     const router = start("/messages/1", (_to, signal) => {
       asked.push(signal);
@@ -1239,11 +1246,13 @@ describe("the move's signal", () => {
 
     const first = router.go(messages(2));
     await settle();
-    void router.go(messages(3));
+    kept.push(router.go(messages(3)));
     await settle();
 
     expect(asked.map((s) => s?.aborted)).toEqual([true, false]);
     await expect(first).resolves.toBe(false);
+    lifetime.abort();
+    await Promise.all(kept);
   });
 
   it("keeps a decided move's signal unaborted, for a route and for another origin's link", async () => {
@@ -1263,16 +1272,23 @@ describe("the move's signal", () => {
   });
 
   it("keeps as newest a move that confirmLeave starts when its question is abandoned", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const asked: (AbortSignal | undefined)[] = [];
     const router = start("/messages/1", (_to, signal) => {
       if (asked.length === 0) {
-        signal?.addEventListener("abort", () => void router.go(messages(3)), { once: true });
+        signal?.addEventListener(
+          "abort",
+          () => {
+            kept.push(router.go(messages(3)));
+          },
+          { once: true },
+        );
       }
       asked.push(signal);
       return new Promise<boolean>(() => undefined);
     });
 
-    void router.go(messages(2));
+    kept.push(router.go(messages(2)));
     await settle();
     const newer = router.go(messages(4));
     await settle();
@@ -1281,6 +1297,7 @@ describe("the move's signal", () => {
     await expect(newer).resolves.toBe(false);
     lifetime.abort();
     expect(asked.map((s) => s?.aborted)).toEqual([true, true]);
+    await Promise.all(kept);
   });
 });
 

@@ -372,7 +372,12 @@ describe("the documented account mismatch", () => {
   ])("re-reads once and replays no write when the re-read ends %s", async (_name, between) => {
     const answers: (() => void)[] = [];
     const fetchFn = vi.fn<typeof fetch>(
-      () => new Promise<Response>((resolve) => answers.push(() => void mismatch().then(resolve))),
+      () =>
+        new Promise<Response>((resolve, reject) =>
+          answers.push(() => {
+            mismatch().then(resolve, reject);
+          }),
+        ),
     );
     configureClient({ fetchFn });
     let view: View & { suspended?: boolean } = { expect: "ada" };

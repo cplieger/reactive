@@ -329,6 +329,7 @@ describe("an account change in this tab", () => {
   });
 
   it("aborts the read a listener started inside an abort it caused, at the next change", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     const first = held(() => json(["A's note"]));
     const nested = held(() => json(["A's note"]));
     let reads = 0;
@@ -354,7 +355,7 @@ describe("an account change in this tab", () => {
         late ??= here.clientRequest(notesSpec, decodeNotes);
       }),
     );
-    void here.clientRequest(notesSpec, decodeNotes);
+    kept.push(here.clientRequest(notesSpec, decodeNotes));
     await until(() => first.signals.length > 0);
     here.accountChanged();
     await until(() => nested.signals.length > 0);
@@ -363,6 +364,7 @@ describe("an account change in this tab", () => {
     nested.release();
     first.release();
     await expect(late).resolves.toEqual(CANCELLED);
+    await Promise.all(kept);
   });
 
   it("keeps a keyed write's account_mismatch, which ran nothing and ends the key", async () => {
@@ -651,7 +653,8 @@ describe("two accounts in two tabs", () => {
     f.onAccountChanged(
       capped(() => {
         s.notes = [];
-        void s.load();
+        // load() returns s.loading, which the tests await.
+        s.loading = s.load();
       }),
     );
     return s;

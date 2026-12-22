@@ -54,19 +54,19 @@ describe("debouncedDispatch — trailing (default)", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("flush() fires immediately with pending args", () => {
+  it("flush() fires immediately with pending args", async () => {
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("x");
-    debounced.flush();
+    await debounced.flush();
     expect(run).toHaveBeenCalledWith("x", expect.anything(), expect.anything());
   });
 
-  it("flush(args) overrides pending args", () => {
+  it("flush(args) overrides pending args", async () => {
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("old");
-    debounced.flush("override");
+    await debounced.flush("override");
     expect(run).toHaveBeenCalledWith("override", expect.anything(), expect.anything());
   });
 
@@ -141,30 +141,30 @@ describe("debouncedDispatch — leading", () => {
 });
 
 describe("debouncedDispatch — flush() releases the timer and the pending flag", () => {
-  it("leaves no timer armed after flushing a scheduled dispatch", () => {
+  it("leaves no timer armed after flushing a scheduled dispatch", async () => {
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
     expect(vi.getTimerCount()).toBe(1);
-    debounced.flush();
+    await debounced.flush();
     expect(vi.getTimerCount()).toBe(0);
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it("does not fire a second time when the original wait elapses", () => {
+  it("does not fire a second time when the original wait elapses", async () => {
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
-    debounced.flush();
+    await debounced.flush();
     vi.advanceTimersByTime(500);
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it("does not pull a later scheduled dispatch forward onto the discarded timer", () => {
+  it("does not pull a later scheduled dispatch forward onto the discarded timer", async () => {
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
-    debounced.flush();
+    await debounced.flush();
     vi.advanceTimersByTime(50);
     debounced("b");
     vi.advanceTimersByTime(50);
@@ -174,16 +174,16 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
     expect(run).toHaveBeenLastCalledWith("b", expect.anything(), expect.anything());
   });
 
-  it("reports isPending() false once flushed", () => {
+  it("reports isPending() false once flushed", async () => {
     const { action } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100 });
     debounced("a");
     expect(debounced.isPending()).toBe(true);
-    debounced.flush();
+    await debounced.flush();
     expect(debounced.isPending()).toBe(false);
   });
 
-  it("counts as a leading-edge fire, so the next call is suppressed into the cooldown", () => {
+  it("counts as a leading-edge fire, so the next call is suppressed into the cooldown", async () => {
     const { action, run } = makeAction();
     const debounced = debouncedDispatch(action, { wait: 100, leading: true });
     debounced("a");
@@ -191,7 +191,7 @@ describe("debouncedDispatch — flush() releases the timer and the pending flag"
     vi.advanceTimersByTime(100);
     expect(run).toHaveBeenCalledTimes(1);
 
-    debounced.flush("f");
+    await debounced.flush("f");
     expect(run).toHaveBeenCalledTimes(2);
 
     debounced("b");
@@ -236,11 +236,11 @@ describe("debouncedDispatch — an action whose args are undefined", () => {
     expect(debounced.isPending()).toBe(false);
   });
 
-  it("flushes a pending undefined-args call", () => {
+  it("flushes a pending undefined-args call", async () => {
     const { action, run } = makeVoidAction();
     const debounced = debouncedDispatch<undefined, string>(action, { wait: 100 });
     debounced(undefined);
-    debounced.flush();
+    await debounced.flush();
     expect(run).toHaveBeenCalledTimes(1);
     expect(debounced.isPending()).toBe(false);
   });

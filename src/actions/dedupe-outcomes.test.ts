@@ -157,7 +157,7 @@ describe("deduped joiner of a primary that failed before running", () => {
       run: async () => "never reached",
     });
 
-    action.dispatch();
+    await action.dispatch();
     const joiner = action.dispatch();
 
     await expect(outcomeOrPending(joiner.outcome)).resolves.toMatchObject({
