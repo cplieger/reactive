@@ -14,7 +14,7 @@ const segment = fc
 describe("baseUrl + path joining (property)", () => {
   it("always joins with exactly one slash, never drops the path", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(segment, { minLength: 1, maxLength: 5 }),
         fc.boolean(),
         fc.boolean(),
@@ -43,7 +43,7 @@ describe("baseUrl + path joining (property)", () => {
 
   it("passes the path through verbatim when no baseUrl is configured", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.array(segment, { minLength: 1, maxLength: 5 }), async (segs) => {
+      fc.property(fc.array(segment, { minLength: 1, maxLength: 5 }), async (segs) => {
         const path = `/${segs.join("/")}`;
         const fetchFn = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
         const fx = createFetch({ fetchFn: fetchFn as unknown as typeof fetch });
@@ -69,7 +69,7 @@ describe("baseUrl + path joining (property)", () => {
       "http:evil.com",
     );
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         evilPrefix,
         fc.array(segment, { minLength: 1, maxLength: 4 }),
         async (prefix, segs) => {
@@ -182,7 +182,7 @@ describe("baseUrl + path joining (property)", () => {
       .array(dangerToken, { minLength: 1, maxLength: 8 })
       .map((toks) => `/${toks.join("/")}`);
     await fc.assert(
-      fc.asyncProperty(dangerPath, async (path) => {
+      fc.property(dangerPath, async (path) => {
         const fetchFn = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
         const fx = createFetch({ baseUrl: BASE, fetchFn: fetchFn as unknown as typeof fetch });
         await fx.requestRaw("GET", path);

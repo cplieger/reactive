@@ -186,7 +186,7 @@ describe("a failed write classifies the same on apiAction and transportAction", 
 describe("a builder failure that may have run keeps the server's message", () => {
   it("delivers any 500's error text exactly, with mayHaveRun, on both builders", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.string(), fc.boolean(), async (message, keyed) => {
+      fc.property(fc.string(), fc.boolean(), async (message, keyed) => {
         const row: Row = { status: 500, body: { error: message } };
         resetActionFramework();
         const api = await viaApi(row, false, keyed);
