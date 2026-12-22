@@ -2,9 +2,25 @@
 
 This page lists, newest first, what each change to `@cplieger/reactive` asks you to edit, one section per change. To see the steps between your pin and the new one, diff this page between the two tags, for example `git diff v3.0.0-dev.9..v3.0.0-dev.11 -- docs/migrating.md`.
 
+Each of these sections is a breaking change since 2.4, newest first. An app that upgrades from 2.4 makes the edits of each:
+
+- [A read the page starts on its own can say so](#a-read-the-page-starts-on-its-own-can-say-so)
+- [A resent write stays may-have-run until an answer settles it](#a-resent-write-stays-may-have-run-until-an-answer-settles-it)
+- [Route codecs read values as httpwire's server binds them](#route-codecs-read-values-as-httpwires-server-binds-them)
+- [`withAsyncFeedback` moves to `/dom` under one rule for every control](#withasyncfeedback-moves-to-dom-under-one-rule-for-every-control)
+- [`@cplieger/httpwire` is an optional peer](#cpliegerhttpwire-is-an-optional-peer)
+- [`withAsyncFeedback` draws nothing of its own](#withasyncfeedback-draws-nothing-of-its-own)
+- [`@cplieger/httpwire` is a peer dependency](#cpliegerhttpwire-is-a-peer-dependency)
+- [`transportAction` lists name the codes that ran nothing](#transportaction-lists-name-the-codes-that-ran-nothing)
+- [The library writes no words a person reads, and `transportAction` gains a typed result](#the-library-writes-no-words-a-person-reads-and-transportaction-gains-a-typed-result)
+- [An enveloped refusal's notification](#an-enveloped-refusals-notification)
+- [The transport owns the account change](#the-transport-owns-the-account-change)
+- [A keyed write that may have run is replayed inside its window](#a-keyed-write-that-may-have-run-is-replayed-inside-its-window)
+- [A failed write is resent or rolled back only when it ran nothing](#a-failed-write-is-resent-or-rolled-back-only-when-it-ran-nothing)
+
 ## A read the page starts on its own can say so
 
-A read can now carry `Wire-Passive: ?1`, the mark httpwire names `PASSIVE_HEADER`. A server that tracks a person's activity does not count a read with it, so an open tab does not keep its session from idling out. A request that sets a header or field the library sets itself is now refused instead of sent. Each change below names what was before, what is now, and the edit, if any.
+A read can now carry `Wire-Passive: ?1`, the mark httpwire names `PASSIVE_HEADER`. A server that tracks a person's activity does not count a read with it, so an open tab does not keep its session from idling out. A request that sets `Wire-Version`, `Wire-Passive` or `Account-Expect`, or an action that sets its `Idempotency-Key` or `idempotency_key`, which the library sets itself, is now refused instead of sent. Each change below names what was before, what is now, and the edit, if any.
 
 1. **`passive: true` on `clientRequest` and `createFetch`.** New. It marks a GET or HEAD on either. On a write, or as any value but `true`, the request is `invalid` and nothing is sent. Edit: pass `passive: true` on the reads your page starts on its own, such as a feed's re-read or catch-up. Leave a view's first read and a read the person asks for unmarked. `apiAction` has no such option, so send such a read through `createFetch` or `clientRequest`. A cross-origin instance needs the other origin to allow the header, see [One instance per backend](requests.md#one-instance-per-backend).
 2. **A row header named `Wire-Passive` is refused.** Before, `clientRequest` sent such a header from a row's `headers`. Now the request is `invalid`, as for the other headers the library sets. Edit: remove it from the row, and pass `passive: true` on the call when it is a GET or HEAD the page starts on its own.

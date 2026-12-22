@@ -1,5 +1,5 @@
 import { PASSIVE_HEADER } from "@cplieger/httpwire";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createFetch } from "./instance.js";
 
 function answered() {
@@ -90,36 +90,6 @@ describe("createFetch passive", () => {
     expect(sent.map((h) => h.get("Account-Expect"))).toEqual(['"ada"', null]);
   });
 
-  it("sends the Headers a hook returns as they were when it returned them", async () => {
-    const fetchFn = answered();
-    const kept = new Headers({ "X-From-Hook": "1" });
-    const fx = createFetch({
-      fetchFn,
-      prepareHeaders: () => {
-        queueMicrotask(() => {
-          kept.set("X-From-Hook", "2");
-        });
-        return kept;
-      },
-    });
-    await fx.apiGetRaw("/x");
-    expect(headersOf(fetchFn).get("X-From-Hook")).toBe("1");
-  });
-
-  it("sends the headers it received when a JavaScript hook returns null", async () => {
-    const fetchFn = answered();
-    const fx = createFetch({
-      fetchFn,
-      prepareHeaders: (headers) => {
-        headers.set("X-From-Hook", "1");
-        return null as never;
-      },
-    });
-    expect(await fx.apiGetRaw("/x", { passive: true })).toMatchObject({ ok: true });
-    expect(headersOf(fetchFn).get("X-From-Hook")).toBe("1");
-    expect(headersOf(fetchFn).get(PASSIVE_HEADER)).toBe("?1");
-  });
-
   it("refuses it on a write, and any value but true, and sends nothing", async () => {
     const fetchFn = answered();
     const fx = createFetch({ fetchFn });
@@ -127,5 +97,138 @@ describe("createFetch passive", () => {
     expect(await fx.apiDeleteRaw("/x", { passive: true })).toMatchObject(INVALID);
     expect(await fx.apiGetRaw("/x", { passive: false } as never)).toMatchObject(INVALID);
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("createFetch and the prepareHeaders result", () => {
+  let frame: HTMLIFrameElement;
+  beforeEach(() => {
+    frame = document.createElement("iframe");
+    document.body.append(frame);
+  });
+  afterEach(() => {
+    frame.remove();
+  });
+  const realm = () => frame.contentWindow as unknown as typeof globalThis;
+
+  /** What a hook gives, from the headers it received, and how a later microtask changes it. */
+  type Given = (received: Headers) => { result: unknown; change: () => void };
+  const SHAPES: [string, Given][] = [
+    [
+      "a Headers",
+      () => {
+        const h = new Headers({ "X-From-Hook": "1" });
+        return {
+          result: h,
+          change: () => {
+            h.set("X-From-Hook", "2");
+          },
+        };
+      },
+    ],
+    [
+      "another frame's Headers",
+      () => {
+        const h = new (realm().Headers)({ "X-From-Hook": "1" });
+        return {
+          result: h,
+          change: () => {
+            h.set("X-From-Hook", "2");
+          },
+        };
+      },
+    ],
+    [
+      "a record",
+      () => {
+        const r = { "X-From-Hook": "1" };
+        return {
+          result: r,
+          change: () => {
+            r["X-From-Hook"] = "2";
+          },
+        };
+      },
+    ],
+    [
+      "pairs",
+      () => {
+        const pair: [string, string] = ["X-From-Hook", "1"];
+        return {
+          result: [pair],
+          change: () => {
+            pair[1] = "2";
+          },
+        };
+      },
+    ],
+    [
+      "nothing",
+      (received) => {
+        received.set("X-From-Hook", "1");
+        return {
+          result: undefined,
+          change: () => {
+            received.set("X-From-Hook", "2");
+          },
+        };
+      },
+    ],
+    [
+      "null",
+      (received) => {
+        received.set("X-From-Hook", "1");
+        return {
+          result: null,
+          change: () => {
+            received.set("X-From-Hook", "2");
+          },
+        };
+      },
+    ],
+  ];
+
+  it.each(SHAPES)("sends %s as it was when the hook gave it", async (_name, given) => {
+    const fetchFn = answered();
+    const fx = createFetch({
+      fetchFn,
+      prepareHeaders: (headers) => {
+        const { result, change } = given(headers);
+        queueMicrotask(change);
+        return result as never;
+      },
+    });
+    expect(await fx.apiGetRaw("/x", { passive: true })).toMatchObject({ ok: true });
+    expect(headersOf(fetchFn).get("X-From-Hook")).toBe("1");
+    expect(headersOf(fetchFn).get(PASSIVE_HEADER)).toBe("?1");
+  });
+
+  it.each([
+    ["a promise", () => Promise.resolve(new Headers({ "X-From-Hook": "1" }))],
+    ["another frame's promise", () => realm().Promise.resolve(new Headers({ "X-From-Hook": "1" }))],
+    [
+      "a thenable",
+      () => ({
+        then(resolve: (h: Headers) => void) {
+          resolve(new Headers({ "X-From-Hook": "1" }));
+        },
+      }),
+    ],
+  ])("sends the headers %s settles with", async (_name, result) => {
+    const fetchFn = answered();
+    const fx = createFetch({ fetchFn, prepareHeaders: () => result() as never });
+    expect(await fx.apiGetRaw("/x")).toMatchObject({ ok: true });
+    expect(headersOf(fetchFn).get("X-From-Hook")).toBe("1");
+  });
+
+  it("sends in the call's own turn with a synchronous hook, as with none", async () => {
+    for (const prepareHeaders of [undefined, () => new Headers({ "X-From-Hook": "1" })]) {
+      const fetchFn = answered();
+      const sent = createFetch({ fetchFn, ...(prepareHeaders && { prepareHeaders }) }).apiGetRaw(
+        "/x",
+      );
+      expect(fetchFn).toHaveBeenCalledOnce();
+      await sent;
+    }
   });
 });

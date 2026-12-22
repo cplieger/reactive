@@ -219,6 +219,25 @@ describe("transportAction — idempotency key", () => {
       expect(mockSend).not.toHaveBeenCalled();
     },
   );
+
+  it.each(
+    [null, undefined, "cancel", ["cancel"], {}, { type: 1 }].flatMap((built) =>
+      [false, true].map((keyed) => [built, keyed] as const),
+    ),
+  )(
+    "fails a JavaScript command that builds %j, no object with a string type, as invalid (keyed: %s)",
+    async (built, keyed) => {
+      const outcome = await transportAction<undefined>({
+        name: "test.command_shape",
+        ...(keyed && { idempotencyKey: true }),
+        command: () => built as never,
+        error: false,
+      }).dispatch(undefined).outcome;
+      expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+      expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+      expect(mockSend).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("transportAction, a command that may have been delivered", () => {

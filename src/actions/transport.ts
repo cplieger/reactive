@@ -274,7 +274,18 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
         if (pinned === undefined) {
           let raw: TransportCommand;
           try {
-            raw = def.command(args);
+            const built: unknown = def.command(args);
+            if (
+              typeof built !== "object" ||
+              built === null ||
+              typeof (built as Partial<TransportCommand>).type !== "string"
+            ) {
+              throw new ActionError("command must return an object with a string type", {
+                code: "invalid",
+                final: true,
+              });
+            }
+            raw = built as TransportCommand;
             if (Object.hasOwn(raw, IDEMPOTENCY_COMMAND_FIELD)) {
               throw new ActionError(
                 `command may not set ${IDEMPOTENCY_COMMAND_FIELD}: the library sets it`,

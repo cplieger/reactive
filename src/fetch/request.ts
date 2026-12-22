@@ -53,16 +53,17 @@ function refuseWireHeaders(headers: Headers, from: string): void {
 }
 
 /** @internal A copy of the `Headers` a `prepareHeaders` hook gave, or of `headers` when it gave
- *  none. A synchronous result is copied before this returns, so an object the hook hands every
- *  request cannot change this one later; a promise or thenable is copied when it settles. */
+ *  none or `null`. Only a result with a callable `then` is copied when it settles; any other,
+ *  another frame's `Headers` included, is copied before this returns, so an object the hook
+ *  hands every request cannot change this one later. */
 export function settledHeaders(
   result: Headers | undefined | PromiseLike<Headers | undefined>,
   headers: Headers,
 ): Headers | Promise<Headers> {
-  if (result === undefined || result instanceof Headers) {
-    return new Headers(result ?? headers);
-  }
-  return Promise.resolve(result).then((h) => new Headers(h ?? headers));
+  const copy = (h: HeadersInit | null | undefined): Headers => new Headers(h ?? headers);
+  return typeof (result as Partial<PromiseLike<unknown>> | null | undefined)?.then === "function"
+    ? Promise.resolve(result).then(copy)
+    : copy(result as HeadersInit | undefined);
 }
 
 /** @internal `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
@@ -633,7 +634,9 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
         // A copy: the headers set below must not reach an object the hook keeps for later calls.
-        effectiveHeaders = await settledHeaders(cfg.prepareHeaders(headers), headers);
+        const prepared = settledHeaders(cfg.prepareHeaders(headers), headers);
+        // Awaited only for an async hook, so a synchronous one sends in the same turn as no hook.
+        effectiveHeaders = prepared instanceof Headers ? prepared : await prepared;
         refuseWireHeaders(effectiveHeaders, "prepareHeaders");
       }
       if (write && wireVersion !== undefined) {

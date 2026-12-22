@@ -377,12 +377,13 @@ async function prepareCall<T>(
     }
     refuseActionHeaders(headers, "headers");
   }
-  // A returned Headers wins (RTK convention).
   const prepare = layer.prepareHeaders;
-  const effectiveHeaders = await settledHeaders(
+  const prepared = settledHeaders(
     prepare === undefined ? undefined : Reflect.apply(prepare, layer.config, [headers, { spec }]),
     headers,
   );
+  // Awaited only for an async hook, so a synchronous one builds in the same turn as no hook.
+  const effectiveHeaders = prepared instanceof Headers ? prepared : await prepared;
   refuseActionHeaders(effectiveHeaders, "prepareHeaders");
   // After the refusal, which would otherwise refuse the library's own key.
   if (idempotencyKey !== undefined) {

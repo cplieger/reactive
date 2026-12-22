@@ -33,15 +33,15 @@ const tenantB = createFetch({ baseUrl: "https://b.example.com" });
 const [a, b] = await Promise.all([tenantA.apiGet<User>("/me"), tenantB.apiGet<User>("/me")]);
 ```
 
-A request to another origin with a header outside the few the browser deems safe, such as `Authorization`, `Wire-Version`, `Wire-Passive` or `Account-Expect`, is preceded by a CORS preflight: the other origin must list the header in `Access-Control-Allow-Headers` (and, for cookies, answer with `Access-Control-Allow-Credentials: true` and the page's origin in `Access-Control-Allow-Origin`), or the request fails as `network`.
+A request to another origin with a header outside the few the browser deems safe, such as `Authorization`, `Wire-Version`, `Wire-Passive` or `Account-Expect`, needs a CORS preflight, which the browser may cache: the other origin must list the header in `Access-Control-Allow-Headers` (and, for cookies, answer with `Access-Control-Allow-Credentials: true` and the page's origin in `Access-Control-Allow-Origin`), or the request fails as `network`.
 
 To change a setting, create a new instance, for example `createFetch({ ...oldConfig, ...changes })`. In tests, create a fresh instance with a stub `fetchFn` for each test. There is no global state to reset.
 
 ## Headers per request
 
-`prepareHeaders` runs on every request once its options and its own `headers` pass their checks and its body is prepared, so its values win over the request's own `headers`. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a `Headers` object that then replaces them. Either way the library sends a copy of the result and sets its own headers in the copy, so they never reach an object the hook keeps. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"`, or `cancelled` when your signal was already aborted, as [Error codes](results.md#error-codes) says, and nothing is sent.
+`prepareHeaders` runs on every request once its options and its own `headers` pass their checks and its body is prepared, so its values win over the request's own `headers`. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a `Headers` object that then replaces them; returning nothing, or `null` from JavaScript, keeps them. Either way the library sends a copy of the result, taken when the hook returns or, for an `async` hook, when its promise settles, and sets its own headers in the copy, so they never reach an object the hook keeps. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"`, or `cancelled` when your signal was already aborted, as [Error codes](results.md#error-codes) says, and nothing is sent.
 
-Three headers are the library's own: `Wire-Version` from `wireVersion`, `Account-Expect` from `expect` and `Wire-Passive` from `passive`, set after the hook. A request whose own `headers`, or whose hook result, carries one of them, in any letter case, is `invalid` and nothing is sent.
+Three headers are the library's own: `Wire-Version` from `wireVersion`, `Account-Expect` from `expect` and `Wire-Passive` from `passive`, set after the hook. A request whose own `headers`, or the headers its hook leaves or returns, carry one of them, in any letter case, is `invalid` and nothing is sent.
 
 The request timeout starts after the hook returns, so it does not bound the hook. A hook that can hang, such as a token refresh over the network, needs its own time limit.
 
