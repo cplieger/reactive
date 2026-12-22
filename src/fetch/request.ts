@@ -40,6 +40,32 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  *  script joined as `a, b`, which it refuses. @internal */
 export const WIRE_VERSION = /^[0-9a-f]{16}$/;
 
+/** @internal The headers only the library sets: a request whose own headers carry one is
+ *  `invalid`. */
+export const WIRE_HEADERS: readonly string[] = ["wire-version", "wire-passive", "account-expect"];
+
+function refuseWireHeaders(headers: Headers, from: string): void {
+  for (const name of WIRE_HEADERS) {
+    if (headers.has(name)) {
+      throw new TypeError(`${from} may not set ${name}: the library sets it`);
+    }
+  }
+}
+
+/** @internal A copy of the `Headers` a `prepareHeaders` hook gave, or of `headers` when it gave
+ *  none or `null`. Only a result with a callable `then` is copied when it settles; any other,
+ *  another frame's `Headers` included, is copied before this returns, so an object the hook
+ *  hands every request cannot change this one later. */
+export function settledHeaders(
+  result: Headers | undefined | PromiseLike<Headers | undefined>,
+  headers: Headers,
+): Headers | Promise<Headers> {
+  const copy = (h: HeadersInit | null | undefined): Headers => new Headers(h ?? headers);
+  return typeof (result as Partial<PromiseLike<unknown>> | null | undefined)?.then === "function"
+    ? Promise.resolve(result).then(copy)
+    : copy(result as HeadersInit | undefined);
+}
+
 /** @internal `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
 export function sfString(s: string): string | undefined {
   return /^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : undefined;
@@ -557,6 +583,10 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (keepalive !== undefined && keepalive !== true) {
         throw new TypeError("keepalive must be true");
       }
+      const passive: unknown = ownField(opts, "passive");
+      if (passive !== undefined && (passive !== true || write)) {
+        throw new TypeError("passive must be true, on a GET or HEAD request");
+      }
       if (rawBody !== undefined && body != null) {
         throw new TypeError("body and rawBody are mutually exclusive");
       }
@@ -580,6 +610,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         headers.set("Content-Type", JSON_CT);
       }
       mergeHeaders(headers, optHeaders);
+      refuseWireHeaders(headers, "headers");
       const sent = rawBody ?? encoded;
       // Before the hook, so a refused body calls no hook and the hook sees the inferred type.
       if (keepalive === true && write && sent !== undefined) {
@@ -602,17 +633,20 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
 
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
-        const prepared = await cfg.prepareHeaders(headers);
-        if (prepared !== undefined) {
-          effectiveHeaders = prepared;
-        }
+        // A copy: the headers set below must not reach an object the hook keeps for later calls.
+        const prepared = settledHeaders(cfg.prepareHeaders(headers), headers);
+        // Awaited only for an async hook, so a synchronous one sends in the same turn as no hook.
+        effectiveHeaders = prepared instanceof Headers ? prepared : await prepared;
+        refuseWireHeaders(effectiveHeaders, "prepareHeaders");
       }
-      // Set after the hook: the transport owns both.
       if (write && wireVersion !== undefined) {
         effectiveHeaders.set("Wire-Version", wireVersion);
       }
       if (accountExpect !== undefined) {
         effectiveHeaders.set("Account-Expect", accountExpect);
+      }
+      if (passive === true) {
+        effectiveHeaders.set("Wire-Passive", "?1");
       }
       init.headers = effectiveHeaders;
       if (encoded !== undefined) {

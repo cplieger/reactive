@@ -1,3 +1,4 @@
+import { PASSIVE_HEADER } from "@cplieger/httpwire";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -232,6 +233,8 @@ describe("prepare refuses, so nothing is sent,", () => {
       "If-None-Match",
       "Idempotency-Key",
       "Wire-Version",
+      "Wire-Passive",
+      "wire-PASSIVE",
       "Account-Expect",
       "Authorization",
       "Proxy-Authorization",
@@ -326,6 +329,45 @@ describe("clientRequest", () => {
     const r = await clientRequest(register, () => undefined);
     expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("passive", () => {
+  it("sends the header httpwire names, as ?1, on a read that asks for it", () => {
+    expect(PASSIVE_HEADER).toBe("Wire-Passive");
+    expect(headersOf(read, { passive: true })["wire-passive"]).toBe("?1");
+    expect(headersOf({ ...read, method: "HEAD" }, { passive: true })["wire-passive"]).toBe("?1");
+  });
+
+  it("sends no mark on a read that leaves it out", () => {
+    expect(headersOf(read)).not.toHaveProperty("wire-passive");
+  });
+
+  it("refuses it on a write, since a write is the person's own act", () => {
+    expect(prepare(save, { passive: true })).toBeUndefined();
+  });
+
+  it("refuses any value but true", () => {
+    expect(prepare(read, { passive: false } as never)).toBeUndefined();
+    expect(prepare(read, { passive: "?1" } as never)).toBeUndefined();
+  });
+
+  it("sends a marked read marked, a plain write unmarked, and no marked write", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 204, headers: { "Wire-Version": WIRE } }));
+    configureClient({ fetchFn });
+    await clientRequest(read, () => undefined, { passive: true });
+    await clientRequest(save, () => undefined, {});
+    await expect(clientRequest(save, () => undefined, { passive: true })).resolves.toEqual({
+      ok: false,
+      failure: "invalid",
+      status: 0,
+    });
+    const sent = fetchFn.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get(PASSIVE_HEADER),
+    );
+    expect(sent).toEqual(["?1", null]);
   });
 });
 

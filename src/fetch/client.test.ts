@@ -126,6 +126,23 @@ describe("clientRequest and an undefined spec", () => {
   });
 });
 
+describe("clientRequest and a row header the transport sets", () => {
+  it.each(["Wire-Passive", "idempotency-key", "ACCOUNT-EXPECT"])(
+    "answers invalid for %s, sending nothing",
+    async (name) => {
+      const fetchFn = vi.fn<typeof fetch>();
+      configureClient({ fetchFn });
+      const spec: EndpointSpec = { ...fileUpload, headers: { [name]: "x" } };
+      expect(await clientRequest(spec, () => undefined)).toEqual({
+        ok: false,
+        failure: "invalid",
+        status: 0,
+      });
+      expect(fetchFn).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("clientRequest's types", () => {
   it("carries a spec's status and method literals, and takes what a generated builder returns", () => {
     const literal: EndpointSpec<200, "GET"> = { ...coverGet, ifNoneMatch: undefined };

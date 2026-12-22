@@ -21,6 +21,7 @@ import {
   KEEPALIVE_MAX_BYTES,
   releaseQuietly,
   sfString,
+  WIRE_HEADERS,
   WIRE_VERSION,
 } from "./request.js";
 import { parseRetryAfter } from "./retry-after.js";
@@ -158,6 +159,10 @@ export interface ClientOpts {
    *  The browser counts every keepalive body still in flight against the limit, and fails a
    *  request past it as `network` with `sent: true`. */
   readonly keepalive?: true;
+  /** Sent as `Wire-Passive: ?1` on a GET or HEAD: the mark for a read the page starts on its own,
+   *  such as a feed's re-read, which a server tracking activity does not count. On a write it is
+   *  `invalid`. */
+  readonly passive?: true;
 }
 
 /** The realm's one transport configuration. */
@@ -237,8 +242,7 @@ const TRANSPORT_HEADERS = new Set([
   "content-type",
   "if-none-match",
   "idempotency-key",
-  "wire-version",
-  "account-expect",
+  ...WIRE_HEADERS,
   "authorization",
   "proxy-authorization",
   "cookie",
@@ -368,7 +372,7 @@ export function prepare(
   const replay: Fields<"windowMs"> | undefined =
     s.replay === undefined ? undefined : ownCopy(s.replay);
   const rowHeaders = s.headers === undefined ? {} : ownCopy(s.headers);
-  const { signal, timeoutMs, key, expect, keepalive } = o;
+  const { signal, timeoutMs, key, expect, keepalive, passive } = o;
   if (
     typeof method !== "string" ||
     !METHODS.has(method) ||
@@ -389,7 +393,8 @@ export function prepare(
     (timeoutMs !== undefined &&
       !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 0)) ||
     (expect !== undefined && typeof expect !== "string") ||
-    (keepalive !== undefined && keepalive !== true)
+    (keepalive !== undefined && keepalive !== true) ||
+    (passive !== undefined && passive !== true)
   ) {
     return undefined;
   }
@@ -404,7 +409,8 @@ export function prepare(
   }
   if (
     (ifNoneMatch !== undefined && (method !== "GET" || typeof ifNoneMatch !== "string")) ||
-    (body !== undefined && !write)
+    (body !== undefined && !write) ||
+    (passive === true && write)
   ) {
     return undefined;
   }
@@ -487,6 +493,9 @@ export function prepare(
     headers.set("Accept", [...accept].join(", "));
     if (write) {
       headers.set("Wire-Version", wire);
+    }
+    if (passive === true) {
+      headers.set("Wire-Passive", "?1");
     }
     if (typeof key === "string") {
       headers.set("Idempotency-Key", `"${key}"`);

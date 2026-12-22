@@ -164,6 +164,126 @@ describe("apiAction — idempotency key", () => {
   });
 });
 
+describe("apiAction and the headers the library sets", () => {
+  const INVALID = { status: "error", error: { code: "invalid", final: true } };
+  const write = (keyed: boolean, headers?: Record<string, string>) =>
+    apiAction<undefined>({
+      name: "test.library_header",
+      request: () => ({ method: "POST", path: "/api/x", body: {}, ...(headers && { headers }) }),
+      ...(keyed && { idempotencyKey: true }),
+      error: false,
+    });
+
+  const NAMES = [IDEMPOTENCY_HEADER, "WIRE-VERSION", "wire-passive", "Account-Expect"];
+  const KEY_STATES = [false, true];
+
+  it.each(NAMES.flatMap((name) => KEY_STATES.map((keyed) => [name, keyed] as const)))(
+    "fails a spec's %s as invalid, calling no hook and sending nothing (keyed: %s)",
+    async (name, keyed) => {
+      const hook = vi.fn((headers: Headers) => headers);
+      configureApi({ prepareHeaders: hook });
+      const outcome = await write(keyed, { [name]: "x" }).dispatch(undefined).outcome;
+      expect(outcome).toMatchObject(INVALID);
+      expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+      expect(hook).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(
+    NAMES.flatMap((name) =>
+      KEY_STATES.flatMap((keyed) =>
+        (["sets", "returns"] as const).map((how) => [name, keyed, how] as const),
+      ),
+    ),
+  )(
+    "fails a hook result with %s as invalid, sending nothing (keyed: %s, %s)",
+    async (name, keyed, how) => {
+      configureApi({
+        prepareHeaders: (headers) => {
+          if (how === "returns") {
+            return new Headers({ [name]: "x" });
+          }
+          headers.set(name, "x");
+          return undefined;
+        },
+      });
+      const outcome = await write(keyed).dispatch(undefined).outcome;
+      expect(outcome).toMatchObject(INVALID);
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  describe("with the result of prepareHeaders", () => {
+    let frame: HTMLIFrameElement;
+    beforeEach(() => {
+      frame = document.createElement("iframe");
+      document.body.append(frame);
+      mockFetch.mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
+    });
+    afterEach(() => {
+      frame.remove();
+    });
+    const realm = () => frame.contentWindow as unknown as typeof globalThis;
+    const sentHeaders = (): Headers => {
+      expect(mockFetch).toHaveBeenCalledOnce();
+      return mockFetch.mock.calls[0]?.[1]?.headers as Headers;
+    };
+
+    it.each([
+      ["a Headers", () => new Headers({ "X-From-Hook": "1" })],
+      ["another frame's Headers", () => new (realm().Headers)({ "X-From-Hook": "1" })],
+    ])("sends %s as it was when the hook gave it", async (_name, make) => {
+      configureApi({
+        prepareHeaders: () => {
+          const h = make();
+          queueMicrotask(() => {
+            h.set("X-From-Hook", "2");
+          });
+          return h;
+        },
+      });
+      await write(true).dispatch(undefined).outcome;
+      expect(sentHeaders().get("X-From-Hook")).toBe("1");
+      expect(sentHeaders().get(IDEMPOTENCY_HEADER)).not.toBeNull();
+    });
+
+    it("sends the headers it received when a JavaScript hook returns null", async () => {
+      configureApi({
+        prepareHeaders: (headers) => {
+          headers.set("X-From-Hook", "1");
+          queueMicrotask(() => {
+            headers.set("X-From-Hook", "2");
+          });
+          return null as never;
+        },
+      });
+      await write(true).dispatch(undefined).outcome;
+      expect(sentHeaders().get("X-From-Hook")).toBe("1");
+    });
+
+    it.each([
+      [
+        "another frame's promise",
+        () => realm().Promise.resolve(new Headers({ "X-From-Hook": "1" })),
+      ],
+      [
+        "a thenable",
+        () => ({
+          then(resolve: (h: Headers) => void) {
+            resolve(new Headers({ "X-From-Hook": "1" }));
+          },
+        }),
+      ],
+    ])("sends the headers %s settles with", async (_name, result) => {
+      configureApi({ prepareHeaders: () => result() as never });
+      await write(true).dispatch(undefined).outcome;
+      expect(sentHeaders().get("X-From-Hook")).toBe("1");
+      expect(sentHeaders().get(IDEMPOTENCY_HEADER)).not.toBeNull();
+    });
+  });
+});
+
 describe("apiAction over a Keyed row", () => {
   const WINDOW = 90_000;
   const WIRE = "0123456789abcdef";

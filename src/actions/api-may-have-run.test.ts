@@ -454,18 +454,9 @@ describe("apiAction, the notification's Retry", () => {
     expect(second).toEqual(first);
   });
 
-  it.each([
-    ["replaces the headers", () => new Headers({ "X-Hook": "1" })],
-    [
-      "sets its own key",
-      (h: Headers) => {
-        h.set(IDEMPOTENCY_HEADER, `"${crypto.randomUUID()}"`);
-        return undefined;
-      },
-    ],
-  ])("sends the minted key when prepareHeaders %s", async (_name, prepareHeaders) => {
+  it("sends the minted key when prepareHeaders replaces the headers", async () => {
     const fetchFn = vi.fn<typeof fetch>(lost);
-    configureApi({ fetchFn, prepareHeaders });
+    configureApi({ fetchFn, prepareHeaders: () => new Headers({ "X-Hook": "1" }) });
     await write({ retry: undefined }).dispatch("n1").outcome;
     fetchFn.mockImplementation(() => json({}));
     retryOf(0)?.onClick();
@@ -475,20 +466,6 @@ describe("apiAction, the notification's Retry", () => {
     const keys = fetchFn.mock.calls.map(([, init]) => keyOf(init));
     expect(keys[0]).toMatch(UUID);
     expect(keys[1]).toBe(keys[0]);
-  });
-
-  it("sends the minted key over a spec header naming another", async () => {
-    const fetchFn = vi.fn<typeof fetch>(() => json({}));
-    configureApi({ fetchFn });
-    await write({
-      request: () => ({
-        method: "POST",
-        path: "/api/x",
-        headers: { [IDEMPOTENCY_HEADER]: '"other-key-0123456789abcdef"' },
-        body: {},
-      }),
-    }).dispatch("n1").outcome;
-    expect(keyOf(fetchFn.mock.calls[0]?.[1])).toMatch(UUID);
   });
 
   it("runs on its own key while a newer dispatch of the same args is in flight", async () => {

@@ -1,6 +1,11 @@
 import { describe, it, expect, expectTypeOf, vi, beforeEach } from "vitest";
 import { resetActionFramework } from "./test-helpers/action-test-setup.js";
-import { configureTransport, transportAction, _resetTransportForTest } from "./transport.js";
+import {
+  configureTransport,
+  IDEMPOTENCY_COMMAND_FIELD,
+  transportAction,
+  _resetTransportForTest,
+} from "./transport.js";
 import { getActionLog } from "./registry.js";
 import { retryNetwork } from "./error.js";
 import { notifyError } from "./notifier.js";
@@ -199,6 +204,40 @@ describe("transportAction — idempotency key", () => {
     const sent = mockSend.mock.calls[0]![0] as { idempotency_key?: string };
     expect(sent.idempotency_key).toEqual(expect.any(String));
   });
+
+  it.each([false, true])(
+    "fails a command that sets idempotency_key itself as invalid, sending nothing (keyed: %s)",
+    async (keyed) => {
+      const outcome = await transportAction<undefined>({
+        name: "test.idem_field_by_hand",
+        ...(keyed && { idempotencyKey: true }),
+        command: () => ({ type: "cancel", [IDEMPOTENCY_COMMAND_FIELD]: "by-hand" }),
+        error: false,
+      }).dispatch(undefined).outcome;
+      expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+      expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+      expect(mockSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(
+    [null, undefined, "cancel", ["cancel"], {}, { type: 1 }].flatMap((built) =>
+      [false, true].map((keyed) => [built, keyed] as const),
+    ),
+  )(
+    "fails a JavaScript command that builds %j, no object with a string type, as invalid (keyed: %s)",
+    async (built, keyed) => {
+      const outcome = await transportAction<undefined>({
+        name: "test.command_shape",
+        ...(keyed && { idempotencyKey: true }),
+        command: () => built as never,
+        error: false,
+      }).dispatch(undefined).outcome;
+      expect(outcome).toMatchObject({ status: "error", error: { code: "invalid", final: true } });
+      expect(outcome.status === "error" && outcome.error.mayHaveRun).toBeFalsy();
+      expect(mockSend).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("transportAction, a command that may have been delivered", () => {

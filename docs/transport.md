@@ -65,6 +65,7 @@ The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the reque
 | `key` | The idempotency key of a `replay` call. See [Keyed writes](#keyed-writes) |
 | `expect` | The account hint the page last received, unquoted, `""` when signed out, sent as `Account-Expect`. See [The account](#the-account) |
 | `keepalive` | `true` to send the request with `keepalive`, so it still reaches the server after the page closes, such as a last report as the person signs out. The body may be at most 64 KiB (65,536 bytes), the limit browsers set for these requests. The browser counts every keepalive body still in flight against it, and fails a request past it as `network` with `sent: true` |
+| `passive` | `true` sends `Wire-Passive: ?1` on a GET or HEAD, the mark for a read the page starts on its own, such as a feed's re-read or catch-up. A server that tracks a person's activity does not count such a read, so an open tab does not keep its session from idling out. Leave a view's first read and a read the person asks for unmarked |
 
 ## What it sends
 
@@ -74,6 +75,7 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 - `Content-Type` from the body.
 - `Wire-Version`, the spec's `wire`, on every method but GET and HEAD.
 - `Idempotency-Key` from `opts.key`, `Account-Expect` from `opts.expect` and `If-None-Match` from `ifNoneMatch`, the first two as RFC 9651 Strings.
+- `Wire-Passive: ?1` from `opts.passive`, on a GET or HEAD.
 
 `Authorization`, `Proxy-Authorization` and `Cookie` are refused in `headers` too. The browser sends the session cookie itself.
 
@@ -120,12 +122,13 @@ A request answers `invalid`, with nothing sent, when:
 
 - the path does not start with a single `/`, as a URL or a scheme-relative path does, holds a tab or a newline, or does not match `route` once resolved. A HEAD request matches its GET route
 - the method is unknown, a GET or HEAD request has a body, the JSON body cannot be serialized, or an upload body is not a `Blob` with a type
-- a header name or value is refused, a header is named twice, or it is one the library sets
+- a header name or value is refused, a header is named twice, or it is one the library sets, `Wire-Passive` included
 - `ifNoneMatch` is on another method than GET, or an answer status is outside 2xx
 - `setsAccount` is on a `replay` write, or `replay` is on a read, an upload or a write that answers bytes
 - a `replay` call has no `key`, a call without `replay` has one, or the key is not 22 to 255 characters of letters, digits, `-` and `_`
 - `keepalive` is set and the body is over 65,536 bytes, its JSON counted as UTF-8
-- `expect` holds a character outside printable ASCII, or `signal`, `timeoutMs` or `keepalive` is malformed.
+- `passive` is set on a write
+- `expect` holds a character outside printable ASCII, or `signal`, `timeoutMs`, `keepalive` or `passive` is malformed.
 
 ## Keyed writes
 

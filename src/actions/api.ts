@@ -7,7 +7,14 @@ import { isStrings } from "../fetch/client.js";
 import { createFetch } from "../fetch/instance.js";
 import { KEY } from "../fetch/key.js";
 import type { FetchInstance } from "../fetch/instance.js";
-import { joinUrl, jsonPayload, ownField, sfString } from "../fetch/request.js";
+import {
+  joinUrl,
+  jsonPayload,
+  ownField,
+  settledHeaders,
+  sfString,
+  WIRE_HEADERS,
+} from "../fetch/request.js";
 import { API_TIMEOUT_MS } from "../fetch/timeout.js";
 import type { ApiErr, FetchConfig, RedirectMode, RequestOptions } from "../fetch/types.js";
 
@@ -40,7 +47,9 @@ export interface ApiConfig {
    *  against the page's base URL once per dispatch, and fetch() receives it absolute. */
   readonly baseUrl?: string;
   /** Inject headers on every request. Receives current headers + the request spec.
-   *  Mutate and/or return the headers object. May be async (e.g. to read a token store). */
+   *  Mutate and/or return the headers object. May be async (e.g. to read a token store).
+   *  A result carrying `Idempotency-Key`, `Wire-Version`, `Wire-Passive` or `Account-Expect`,
+   *  which the library sets, fails the dispatch with the code `invalid`. */
   readonly prepareHeaders?: (
     headers: Headers,
     context: { spec: RequestSpec },
@@ -283,6 +292,17 @@ function invalid(message: string, cause?: unknown): ActionError {
   });
 }
 
+/** The headers only the library sets on an action's request: a spec or hook that sets one is
+ *  `invalid`, keyed or not. */
+const ACTION_HEADERS: readonly string[] = [IDEMPOTENCY_HEADER.toLowerCase(), ...WIRE_HEADERS];
+
+function refuseActionHeaders(headers: Headers, from: string): void {
+  const name = ACTION_HEADERS.find((n) => headers.has(n));
+  if (name !== undefined) {
+    throw invalid(`${from} may not set ${name}: the library sets it`);
+  }
+}
+
 /** A present `noEffect` as a set, an absent one empty. */
 function listOf(v: unknown): ReadonlySet<string> {
   if (v === undefined) {
@@ -355,18 +375,17 @@ async function prepareCall<T>(
     for (const [k, v] of Object.entries(specHeaders)) {
       headers.set(k, v);
     }
+    refuseActionHeaders(headers, "headers");
   }
-  // A returned Headers wins (RTK convention), copied as soon as the hook returns it, so a hook
-  // that hands every call one object cannot change this call's headers or key later.
   const prepare = layer.prepareHeaders;
-  const returned =
-    prepare === undefined ? undefined : Reflect.apply(prepare, layer.config, [headers, { spec }]);
-  const effectiveHeaders =
-    returned instanceof Promise
-      ? await returned.then((h) => new Headers(h ?? headers))
-      : new Headers(returned ?? headers);
-
-  // Stamped after every hook, so neither the spec nor the hook can change or drop the key.
+  const prepared = settledHeaders(
+    prepare === undefined ? undefined : Reflect.apply(prepare, layer.config, [headers, { spec }]),
+    headers,
+  );
+  // Awaited only for an async hook, so a synchronous one builds in the same turn as no hook.
+  const effectiveHeaders = prepared instanceof Headers ? prepared : await prepared;
+  refuseActionHeaders(effectiveHeaders, "prepareHeaders");
+  // After the refusal, which would otherwise refuse the library's own key.
   if (idempotencyKey !== undefined) {
     effectiveHeaders.set(IDEMPOTENCY_HEADER, sfString(idempotencyKey) ?? "");
   }

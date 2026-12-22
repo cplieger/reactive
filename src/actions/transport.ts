@@ -52,8 +52,8 @@ export type TransportSendFn = (
 ) => Promise<TransportSendResult>;
 
 /** Command field name carrying the per-dispatch idempotency key injected by
- *  {@link transportAction}. Exported so consumer-authored custom runners can
- *  share the wire convention instead of hand-copying the literal. */
+ *  {@link transportAction}; a command that sets it itself is `invalid`. Exported so
+ *  consumer-authored custom runners can share the wire convention instead of hand-copying the literal. */
 export const IDEMPOTENCY_COMMAND_FIELD = "idempotency_key";
 
 let _send: TransportSendFn | undefined;
@@ -274,7 +274,24 @@ export function transportAction<TArgs, TResult = void, TOp = unknown>(
         if (pinned === undefined) {
           let raw: TransportCommand;
           try {
-            raw = def.command(args);
+            const built: unknown = def.command(args);
+            if (
+              typeof built !== "object" ||
+              built === null ||
+              typeof (built as Partial<TransportCommand>).type !== "string"
+            ) {
+              throw new ActionError("command must return an object with a string type", {
+                code: "invalid",
+                final: true,
+              });
+            }
+            raw = built as TransportCommand;
+            if (Object.hasOwn(raw, IDEMPOTENCY_COMMAND_FIELD)) {
+              throw new ActionError(
+                `command may not set ${IDEMPOTENCY_COMMAND_FIELD}: the library sets it`,
+                { code: "invalid", final: true },
+              );
+            }
           } catch (e) {
             return unsent(e);
           }

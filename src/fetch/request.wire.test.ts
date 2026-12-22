@@ -82,22 +82,51 @@ describe("requestRaw's Wire-Version", () => {
     expect(s.sent().has("Wire-Version")).toBe(false);
   });
 
-  it("wins over a caller's header and the prepareHeaders hook", async () => {
-    const s = server({ wire: WIRE });
-    const fx = createFetch({
-      fetchFn: s.fetchFn,
-      wireVersion: WIRE,
-      prepareHeaders: () => new Headers({ "Wire-Version": OTHER }),
-    });
-    await fx.requestRaw("POST", "/api/x", { headers: { "Wire-Version": OTHER } });
-    expect(s.sent().get("Wire-Version")).toBe(WIRE);
-  });
-
   it("is neither sent nor read without wireVersion", async () => {
     const s = server();
     const r = await createFetch({ fetchFn: s.fetchFn }).requestRaw("POST", "/api/x");
     expect(s.sent().has("Wire-Version")).toBe(false);
     expect(r).toMatchObject({ ok: true, status: 200 });
+  });
+});
+
+describe("requestRaw and the headers the library sets", () => {
+  const INVALID = { ok: false, status: 0, code: "invalid" };
+  const NAMES = ["Wire-Version", "wire-passive", "ACCOUNT-EXPECT"];
+
+  it.each(NAMES)("refuses %s in a request's headers, calling no hook", async (name) => {
+    const s = server({ wire: WIRE });
+    const hook = vi.fn((headers: Headers) => headers);
+    const fx = createFetch({ fetchFn: s.fetchFn, wireVersion: WIRE, prepareHeaders: hook });
+    const asObject = await fx.requestRaw("GET", "/api/x", { headers: { [name]: "x" } });
+    const asHeaders = await fx.requestRaw("POST", "/api/x", {
+      expect: "page",
+      headers: new Headers({ [name]: "x" }),
+    });
+    expect(asObject).toMatchObject(INVALID);
+    expect(asHeaders).toMatchObject(INVALID);
+    expect(hook).not.toHaveBeenCalled();
+    expect(s.inits).toHaveLength(0);
+  });
+
+  it.each(NAMES)("refuses %s from prepareHeaders, set or returned", async (name) => {
+    const s = server({ wire: WIRE });
+    const setting = createFetch({
+      fetchFn: s.fetchFn,
+      wireVersion: WIRE,
+      prepareHeaders: (headers) => {
+        headers.set(name, "x");
+        return undefined;
+      },
+    });
+    const returning = createFetch({
+      fetchFn: s.fetchFn,
+      wireVersion: WIRE,
+      prepareHeaders: () => new Headers({ [name]: "x" }),
+    });
+    expect(await setting.requestRaw("POST", "/api/x")).toMatchObject(INVALID);
+    expect(await returning.requestRaw("GET", "/api/x", { passive: true })).toMatchObject(INVALID);
+    expect(s.inits).toHaveLength(0);
   });
 });
 
@@ -354,19 +383,6 @@ describe("requestRaw's expect", () => {
     const s = server();
     await createFetch({ fetchFn: s.fetchFn }).requestRaw("POST", "/api/x", { expect: hint });
     expect(s.sent().get("Account-Expect")).toBe(header);
-  });
-
-  it("wins over a caller's header and the prepareHeaders hook", async () => {
-    const s = server();
-    const fx = createFetch({
-      fetchFn: s.fetchFn,
-      prepareHeaders: () => new Headers({ "Account-Expect": '"hook"' }),
-    });
-    await fx.requestRaw("POST", "/api/x", {
-      expect: "page",
-      headers: { "Account-Expect": '"caller"' },
-    });
-    expect(s.sent().get("Account-Expect")).toBe('"page"');
   });
 
   it("sends no Account-Expect when unset", async () => {
