@@ -65,7 +65,7 @@ The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the reque
 | `key` | The idempotency key of a `replay` call. See [Keyed writes](#keyed-writes) |
 | `expect` | The account hint the page last received, unquoted, `""` when signed out, sent as `Account-Expect`. See [The account](#the-account) |
 | `keepalive` | `true` to send the request with `keepalive`, so it still reaches the server after the page closes, such as a last report as the person signs out. The body may be at most 64 KiB (65,536 bytes), the limit browsers set for these requests. The browser counts every keepalive body still in flight against it, and fails a request past it as `network` with `sent: true` |
-| `passive` | `true` on a read the page starts on its own, such as a feed's re-read or catch-up, which sends `Wire-Passive: ?1` so the server does not count it as the person's activity and an open tab does not keep its session from idling out. A read the person asks for, a view's first read included, sends none |
+| `passive` | `true` sends `Wire-Passive: ?1` on a GET or HEAD, the mark for a read the page starts on its own, such as a feed's re-read or catch-up. A server that tracks a person's activity does not count such a read, so an open tab does not keep its session from idling out. Leave a view's first read and a read the person asks for unmarked |
 
 ## What it sends
 

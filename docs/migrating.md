@@ -4,7 +4,11 @@ This page lists, newest first, what each change to `@cplieger/reactive` asks you
 
 ## A read the page starts on its own can say so
 
-New. `passive: true` on a `clientRequest` read and on a `createFetch` GET sends `Wire-Passive: ?1`, the mark httpwire names `PASSIVE_HEADER`, so a server that tracks a person's activity does not count that read and an open tab does not keep its session from idling out. On a write, or as a value other than `true`, the request is `invalid` and nothing is sent, and a row header named `Wire-Passive` is refused. Edit: none, unless your page starts reads on its own, such as a feed's re-read or catch-up: pass `passive: true` on those, and leave a view's first read and a read the person asks for unmarked.
+A read can now carry `Wire-Passive: ?1`, the mark httpwire names `PASSIVE_HEADER`. A server that tracks a person's activity does not count a read with it, so an open tab does not keep its session from idling out.
+
+1. **`passive: true` on `clientRequest` and `createFetch`.** New. It marks a GET or HEAD on `clientRequest`, and a GET on `createFetch`. On a write, or as a value other than `true`, the request is `invalid` and nothing is sent. Edit: pass `passive: true` on the reads your page starts on its own, such as a feed's re-read or catch-up. Leave a view's first read and a read the person asks for unmarked.
+2. **A row header named `Wire-Passive` is refused.** Before, `clientRequest` sent such a header from a row's `headers`. Now the request is `invalid`, as for the other headers the library sets. Edit: remove it from the row and pass `passive: true` on the call.
+3. **`prepareHeaders`' returned `Headers` is copied.** Before, `createFetch` set `Wire-Version` and `Account-Expect` in the object the hook returned, so a hook that returned the same object every time carried them into later requests. Now the library sets them in a copy. Edit: none.
 
 ## A resent write stays may-have-run until an answer settles it
 

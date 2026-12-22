@@ -557,7 +557,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (keepalive !== undefined && keepalive !== true) {
         throw new TypeError("keepalive must be true");
       }
-      const passive: unknown = opts?.passive;
+      const passive: unknown = ownField(opts, "passive");
       if (passive !== undefined && (passive !== true || write)) {
         throw new TypeError("passive must be true, on a GET or HEAD request");
       }
@@ -608,7 +608,8 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       if (cfg.prepareHeaders !== undefined) {
         const prepared = await cfg.prepareHeaders(headers);
         if (prepared !== undefined) {
-          effectiveHeaders = prepared;
+          // A copy: the transport headers set below must not reach a Headers the hook reuses.
+          effectiveHeaders = new Headers(prepared);
         }
       }
       // Set after the hook: the transport owns both.

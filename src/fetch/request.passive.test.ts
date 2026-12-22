@@ -34,10 +34,27 @@ describe("createFetch passive", () => {
     expect(sent.get(PASSIVE_HEADER)).toBe("?1");
   });
 
-  it("sends no mark on a request that leaves it out", async () => {
+  it("sends no mark on a read or a write that leaves it out", async () => {
+    const get = answered();
+    await createFetch({ fetchFn: get }).apiGetRaw("/x");
+    expect(headersOf(get).has(PASSIVE_HEADER)).toBe(false);
+    const post = answered();
+    await createFetch({ fetchFn: post }).apiPostRaw("/x", {});
+    expect(headersOf(post).has(PASSIVE_HEADER)).toBe(false);
+  });
+
+  it("leaves a Headers the hook returns every time unmarked, so later requests stay unmarked", async () => {
     const fetchFn = answered();
-    await createFetch({ fetchFn }).apiGetRaw("/x");
-    expect(headersOf(fetchFn).has(PASSIVE_HEADER)).toBe(false);
+    const kept = new Headers({ "X-From-Hook": "1" });
+    const fx = createFetch({ fetchFn, prepareHeaders: () => kept });
+    await fx.apiGetRaw("/x", { passive: true });
+    await fx.apiGetRaw("/x");
+    await fx.apiPostRaw("/x", {});
+    expect(kept.has(PASSIVE_HEADER)).toBe(false);
+    const sent = fetchFn.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get(PASSIVE_HEADER),
+    );
+    expect(sent).toEqual(["?1", null, null]);
   });
 
   it("refuses it on a write, and any value but true, and sends nothing", async () => {

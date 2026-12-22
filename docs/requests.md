@@ -37,7 +37,7 @@ To change a setting, create a new instance, for example `createFetch({ ...oldCon
 
 ## Headers per request
 
-`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a new `Headers` object, which then replaces them. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
+`prepareHeaders` runs on every request, after the request's own `headers` are merged in, so its values win. Read state that changes after startup, such as a token, inside the hook. The hook can change the `Headers` it receives, or return a `Headers` object, whose copy then replaces them, so the headers the library sets after the hook never reach an object the hook keeps. A JSON body whose `Content-Type` the hook removes is sent with none. It can be `async`. If it throws, the request fails with `code: "invalid"` and nothing is sent.
 
 The request timeout starts after the hook returns, so it does not bound the hook. A hook that can hang, such as a token refresh over the network, needs its own time limit.
 
@@ -74,7 +74,7 @@ Every helper takes a last `RequestOptions<T>` argument, or `BlobRequestOptions` 
 | `as` | `"json"`, the default, or `"blob"`. See [Binary responses](#binary-responses) |
 | `redirect` | `"follow"` or `"error"` for this request, over the instance's `redirect`. See [Redirects](#redirects) |
 | `expect` | The account hint the page last received, unquoted as `accountHintOf(res.headers)` reads it, `""` when signed out, sent as `Account-Expect` in RFC 9651 String form. A value outside printable ASCII is `invalid`. Read only as the options' own property |
-| `passive` | `true` on a GET or HEAD the page starts on its own, such as a feed's re-read, sends `Wire-Passive: ?1`, so the server does not count it as the person's activity. Set after `prepareHeaders`, like `Account-Expect`. On a write, or as a value other than `true`, it is `invalid` and nothing is sent |
+| `passive` | `true` sends `Wire-Passive: ?1` on a GET, the mark for a read the page starts on its own, such as a feed's re-read. A server that tracks a person's activity does not count such a read. The library sets it after `prepareHeaders`, like `Account-Expect`. On a write, or as a value other than `true`, the request is `invalid` and nothing is sent. Read only as the options' own property |
 | `keepalive` | `true` sends the request with `keepalive`, so it still reaches the server after the page closes, such as a last report as it unloads. The body may be at most 64 KiB (65,536 bytes), the browsers' limit: a larger body, a `ReadableStream`, or a value other than `true` is `invalid` and nothing is sent. The browser counts every keepalive body still in flight against the limit, and fails a request past it as `network` with `sent: true` |
 
 ```typescript

@@ -158,8 +158,9 @@ export interface ClientOpts {
    *  The browser counts every keepalive body still in flight against the limit, and fails a
    *  request past it as `network` with `sent: true`. */
   readonly keepalive?: true;
-  /** Sent as `Wire-Passive: ?1`: a read the page starts on its own, such as a feed's re-read, so
-   *  the server does not count it as the person's activity. On a write it is `invalid`. */
+  /** Sent as `Wire-Passive: ?1` on a GET or HEAD: the mark for a read the page starts on its own,
+   *  such as a feed's re-read, which a server tracking activity does not count. On a write it is
+   *  `invalid`. */
   readonly passive?: true;
 }
 

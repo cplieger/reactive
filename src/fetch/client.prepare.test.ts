@@ -350,6 +350,20 @@ describe("passive", () => {
     expect(prepare(read, { passive: false } as never)).toBeUndefined();
     expect(prepare(read, { passive: "?1" } as never)).toBeUndefined();
   });
+
+  it("reaches fetch on a marked read, and on no write", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 204, headers: { "Wire-Version": WIRE } }));
+    configureClient({ fetchFn });
+    await clientRequest(read, () => undefined, { passive: true });
+    await clientRequest(save, () => undefined, {});
+    await clientRequest(save, () => undefined, { passive: true });
+    const sent = fetchFn.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get(PASSIVE_HEADER),
+    );
+    expect(sent).toEqual(["?1", null]);
+  });
 });
 
 describe("keepalive", () => {
