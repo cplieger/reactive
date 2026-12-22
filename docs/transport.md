@@ -258,7 +258,7 @@ In every tab, an account change:
 
 - aborts each read (`GET` or `HEAD`) that `clientRequest` has in flight, its body included, which answers `cancelled` with `sent: true`
 - refuses every answer to a request begun before it as `cancelled` with `sent: true`, except a write's refusal. It is checked when the headers arrive, before your `decode` runs and before the result is returned, so neither `decode`, `onWireChanged` nor your code sees the earlier account's answer
-- keeps a write's refusal begun before it with only what settles it: an `http` result its `status`, `code`, `noEffect` and `preLookup`, a `refused` one its `status` and `code`. Its envelope keeps the code and no text, and its `headers` are empty. `keyedAction` settles it as it would any answer, and none of the earlier account's message, detail, upstream text or `Account-Hint` reaches the page
+- keeps a write's refusal begun before it with only what settles it: an `http` result its `status`, `code`, `noEffect` and `preLookup`, a `refused` one its `status` and `code`. Its envelope keeps the code and no text, and its `headers` are empty. `keyedAction` settles it as it would any answer, and none of the earlier account's message, detail, upstream or `Account-Hint` reaches the page
 - calls each `onAccountChanged` listener with the generation
 
 A write in flight is not aborted, because aborting cannot unsend it: it runs on the server as the account that sent it, and only its answer is refused. `keyedAction` counts a refused success as `mayHaveRun`.

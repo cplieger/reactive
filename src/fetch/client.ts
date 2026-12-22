@@ -99,7 +99,7 @@ export type ClientResult<T, E extends string, S extends number = number> =
       readonly envelope: ErrorEnvelope;
       readonly headers: Headers;
       readonly retryAfterMs?: number;
-      /** The envelope's `upstream`: what another service said. Untrusted text. */
+      /** The envelope's `upstream`: the other service that answered, and its status. */
       readonly upstream?: ErrorEnvelope["upstream"];
       /** The envelope's `detail`, the code's typed detail. Untrusted. */
       readonly detail?: ErrorEnvelope["detail"];
