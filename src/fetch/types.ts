@@ -39,11 +39,14 @@ export interface FetchConfig {
    *  Returns the `Response` it got, or its `clone()`: a built object loses
    *  the `"opaqueredirect"` type a refused redirect is recognised by. */
   fetchFn?: typeof fetch;
-  /** Inject headers on every request. Mutate the provided instance and/or
-   *  return a replacement (a returned `Headers` wins wholesale, otherwise the
-   *  mutated instance is used). May be async — read late-bound state (a token
-   *  set after boot) from inside the hook rather than reconfiguring the
-   *  instance. */
+  /** Inject headers on every request that passes the option checks. Mutate
+   *  the provided instance and/or return a replacement (a returned `Headers`
+   *  wins wholesale, otherwise the mutated instance is used); the request
+   *  sends a copy of it, so the headers the library sets after the hook never
+   *  reach an object the hook keeps. A result carrying `Wire-Version`,
+   *  `Wire-Passive` or `Account-Expect` is an `"invalid"` failure. May be
+   *  async: read late-bound state (a token set after boot) from inside the
+   *  hook rather than reconfiguring the instance. */
   prepareHeaders?: (headers: Headers) => Headers | undefined | Promise<Headers | undefined>;
   /** Optional cap on the response body size in bytes. Unset or `Infinity`
    *  means unlimited. When set, a larger body is rejected instead of buffered.
@@ -154,7 +157,9 @@ interface RequestOptionsBase {
   rawBody?: BodyInit;
   /** Caller cancellation signal, composed with the request timeout. */
   signal?: AbortSignal;
-  /** Per-request headers, merged before the global `prepareHeaders` hook. */
+  /** Per-request headers, merged before the global `prepareHeaders` hook. One named
+   *  `Wire-Version`, `Wire-Passive` or `Account-Expect`, which the library sets, is an
+   *  `"invalid"` failure. */
   headers?: Record<string, string> | Headers;
   /** Overrides the default request timeout (`API_TIMEOUT_MS`) for this request. */
   timeoutMs?: number;

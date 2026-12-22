@@ -21,6 +21,7 @@ import {
   KEEPALIVE_MAX_BYTES,
   releaseQuietly,
   sfString,
+  WIRE_HEADERS,
   WIRE_VERSION,
 } from "./request.js";
 import { parseRetryAfter } from "./retry-after.js";
@@ -241,9 +242,7 @@ const TRANSPORT_HEADERS = new Set([
   "content-type",
   "if-none-match",
   "idempotency-key",
-  "wire-version",
-  "wire-passive",
-  "account-expect",
+  ...WIRE_HEADERS,
   "authorization",
   "proxy-authorization",
   "cookie",

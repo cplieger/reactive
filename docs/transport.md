@@ -75,6 +75,7 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 - `Content-Type` from the body.
 - `Wire-Version`, the spec's `wire`, on every method but GET and HEAD.
 - `Idempotency-Key` from `opts.key`, `Account-Expect` from `opts.expect` and `If-None-Match` from `ifNoneMatch`, the first two as RFC 9651 Strings.
+- `Wire-Passive: ?1` from `opts.passive`, on a GET or HEAD.
 
 `Authorization`, `Proxy-Authorization` and `Cookie` are refused in `headers` too. The browser sends the session cookie itself.
 

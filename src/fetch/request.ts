@@ -40,6 +40,19 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  *  script joined as `a, b`, which it refuses. @internal */
 export const WIRE_VERSION = /^[0-9a-f]{16}$/;
 
+/** @internal The headers only the library sets: a request whose own headers carry one is
+ *  `invalid`. */
+export const WIRE_HEADERS: readonly string[] = ["wire-version", "wire-passive", "account-expect"];
+
+/** Throws when `headers` carries a name in {@link WIRE_HEADERS}, in any case. */
+function refuseWireHeaders(headers: Headers, from: string): void {
+  for (const name of WIRE_HEADERS) {
+    if (headers.has(name)) {
+      throw new TypeError(`${from} may not set ${name}: the library sets it`);
+    }
+  }
+}
+
 /** @internal `s` as an RFC 9651 String, or `undefined` when it holds a character outside printable ASCII. */
 export function sfString(s: string): string | undefined {
   return /^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : undefined;
@@ -584,6 +597,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         headers.set("Content-Type", JSON_CT);
       }
       mergeHeaders(headers, optHeaders);
+      refuseWireHeaders(headers, "headers");
       const sent = rawBody ?? encoded;
       // Before the hook, so a refused body calls no hook and the hook sees the inferred type.
       if (keepalive === true && write && sent !== undefined) {
@@ -607,12 +621,10 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
       let effectiveHeaders = headers;
       if (cfg.prepareHeaders !== undefined) {
         const prepared = await cfg.prepareHeaders(headers);
-        if (prepared !== undefined) {
-          // A copy: the transport headers set below must not reach a Headers the hook reuses.
-          effectiveHeaders = new Headers(prepared);
-        }
+        // A copy: the headers set below must not reach an object the hook keeps for later calls.
+        effectiveHeaders = new Headers(prepared ?? headers);
+        refuseWireHeaders(effectiveHeaders, "prepareHeaders");
       }
-      // Set after the hook: the transport owns both.
       if (write && wireVersion !== undefined) {
         effectiveHeaders.set("Wire-Version", wireVersion);
       }

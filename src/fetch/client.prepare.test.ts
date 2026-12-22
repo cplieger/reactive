@@ -234,6 +234,7 @@ describe("prepare refuses, so nothing is sent,", () => {
       "Idempotency-Key",
       "Wire-Version",
       "Wire-Passive",
+      "wire-PASSIVE",
       "Account-Expect",
       "Authorization",
       "Proxy-Authorization",
@@ -351,7 +352,7 @@ describe("passive", () => {
     expect(prepare(read, { passive: "?1" } as never)).toBeUndefined();
   });
 
-  it("reaches fetch on a marked read, and on no write", async () => {
+  it("sends a marked read marked, a plain write unmarked, and no marked write", async () => {
     const fetchFn = vi
       .fn<typeof fetch>()
       .mockResolvedValue(new Response(null, { status: 204, headers: { "Wire-Version": WIRE } }));

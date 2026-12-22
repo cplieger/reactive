@@ -22,6 +22,19 @@ describe("createFetch passive", () => {
     expect(headersOf(fetchFn).get(PASSIVE_HEADER)).toBe("?1");
   });
 
+  it("marks a HEAD through requestRaw", async () => {
+    const fetchFn = answered();
+    await createFetch({ fetchFn }).requestRaw("HEAD", "/x", { passive: true });
+    expect(headersOf(fetchFn).get(PASSIVE_HEADER)).toBe("?1");
+  });
+
+  it("reads it only as the options' own property", async () => {
+    const fetchFn = answered();
+    const inherited = Object.create({ passive: true }) as { passive?: true };
+    await createFetch({ fetchFn }).apiGetRaw("/x", inherited);
+    expect(headersOf(fetchFn).has(PASSIVE_HEADER)).toBe(false);
+  });
+
   it("sets it after prepareHeaders, which cannot drop it", async () => {
     const fetchFn = answered();
     const fx = createFetch({
@@ -55,6 +68,26 @@ describe("createFetch passive", () => {
       new Headers(init?.headers).get(PASSIVE_HEADER),
     );
     expect(sent).toEqual(["?1", null, null]);
+  });
+
+  it("leaves the argument a hook keeps unmarked, so a later call that returns it stays unmarked", async () => {
+    const fetchFn = answered();
+    let kept: Headers | undefined;
+    const fx = createFetch({
+      fetchFn,
+      prepareHeaders: (headers) => {
+        const earlier = kept;
+        kept ??= headers;
+        return earlier;
+      },
+    });
+    await fx.apiGetRaw("/x", { passive: true, expect: "ada" });
+    await fx.apiGetRaw("/x");
+    expect(kept?.has(PASSIVE_HEADER)).toBe(false);
+    expect(kept?.has("Account-Expect")).toBe(false);
+    const sent = fetchFn.mock.calls.map(([, init]) => new Headers(init?.headers));
+    expect(sent.map((h) => h.get(PASSIVE_HEADER))).toEqual(["?1", null]);
+    expect(sent.map((h) => h.get("Account-Expect"))).toEqual(['"ada"', null]);
   });
 
   it("refuses it on a write, and any value but true, and sends nothing", async () => {
