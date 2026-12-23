@@ -204,9 +204,9 @@ describe("apiAction, a press answered action_unresolved", () => {
       .fn<typeof fetch>()
       .mockImplementationOnce(
         () =>
-          new Promise<Response>((r) => {
+          new Promise<Response>((r, fail) => {
             release = () => {
-              void answer(unresolved(), 409, { "Retry-After": "30" }).then(r);
+              answer(unresolved(), 409, { "Retry-After": "30" }).then(r, fail);
             };
           }),
       )

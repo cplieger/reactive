@@ -176,6 +176,7 @@ describe("throwing callbacks don't break scope chain", () => {
 
 describe("re-entrant dispatch into the same scope", () => {
   it("dispatching B from inside A's run (un-awaited) runs B after A completes", async () => {
+    const kept: PromiseLike<unknown>[] = [];
     let innerResult: string | null = null;
     const actionB = defineAction({
       name: "test.reentrant_B",
@@ -188,9 +189,11 @@ describe("re-entrant dispatch into the same scope", () => {
       run: async () => {
         // Not awaited: awaiting here would deadlock, since B queues behind A.
         const handleB = actionB.dispatch("b");
-        void handleB.then((r) => {
-          innerResult = r;
-        });
+        kept.push(
+          handleB.then((r) => {
+            innerResult = r;
+          }),
+        );
         return "A-done";
       },
     });
@@ -198,5 +201,6 @@ describe("re-entrant dispatch into the same scope", () => {
     expect(resultA).toBe("A-done");
     await new Promise((r) => setTimeout(r, 10));
     expect(innerResult).toBe("B-done");
+    await Promise.all(kept);
   });
 });

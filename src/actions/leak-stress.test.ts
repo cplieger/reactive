@@ -117,22 +117,27 @@ describe("memory leak stress — registry log eviction", () => {
 });
 
 describe("_resetForTest on live state", () => {
-  it("drops the scope chain and dedupe slot of a dispatch that never settles", () => {
+  it("drops the scope chain and dedupe slot of a dispatch that never settles", async () => {
+    const kept: PromiseLike<unknown>[] = [];
+    let finish = (_: string): void => undefined;
+    // The run's answer, which settles only after the reset below has been checked.
+    const answer = new Promise<string>((resolve) => {
+      finish = resolve;
+    });
     const action = defineAction<void, string>({
       name: "stress.reset_live",
       scope: "never-drains",
       dedupe: true,
-      run: () =>
-        new Promise<string>(() => {
-          /* deliberately never settles */
-        }),
+      run: () => answer,
     });
 
-    void action.dispatch();
+    kept.push(action.dispatch());
     expect(_internalsForTest()).toEqual({ scopeChains: 1, activeDedupes: 1 });
 
     resetDefine();
 
     expect(_internalsForTest()).toEqual({ scopeChains: 0, activeDedupes: 0 });
+    finish("late");
+    await Promise.all(kept);
   });
 });

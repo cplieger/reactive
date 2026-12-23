@@ -469,15 +469,23 @@ describe("apiAction, the notification's Retry", () => {
   });
 
   it("runs on its own key while a newer dispatch of the same args is in flight", async () => {
+    const kept: PromiseLike<unknown>[] = [];
+    let answerSecond = (_: Promise<Response>): void => undefined;
     let call = 0;
     const fetchFn = vi.fn<typeof fetch>(() => {
       call += 1;
-      return call === 1 ? lost() : call === 2 ? new Promise<Response>(() => undefined) : json({});
+      return call === 1
+        ? lost()
+        : call === 2
+          ? new Promise<Response>((resolve) => {
+              answerSecond = resolve;
+            })
+          : json({});
     });
     configureApi({ fetchFn });
     const action = write({ dedupe: true, retry: undefined });
     await action.dispatch("n1").outcome;
-    void action.dispatch("n1");
+    kept.push(action.dispatch("n1"));
     await vi.waitFor(() => {
       expect(fetchFn).toHaveBeenCalledTimes(2);
     });
@@ -488,16 +496,22 @@ describe("apiAction, the notification's Retry", () => {
     const keys = fetchFn.mock.calls.map(([, init]) => keyOf(init));
     expect(keys[1]).not.toBe(keys[0]);
     expect(keys[2]).toBe(keys[0]);
+    answerSecond(json({}));
+    await Promise.all(kept);
   });
 
   it("runs an unkeyed write's Retry on its own send while a same-args dispatch is in flight", async () => {
+    const kept: PromiseLike<unknown>[] = [];
+    let answerSecond = (_: Promise<Response>): void => undefined;
     let call = 0;
     const fetchFn = vi.fn<typeof fetch>(() => {
       call += 1;
       return call === 1
         ? Promise.resolve(new Response("slow down", { status: 429 }))
         : call === 2
-          ? new Promise<Response>(() => undefined)
+          ? new Promise<Response>((resolve) => {
+              answerSecond = resolve;
+            })
           : json({});
     });
     configureApi({ fetchFn });
@@ -508,7 +522,7 @@ describe("apiAction, the notification's Retry", () => {
       retryable: () => true,
     });
     await action.dispatch("n1").outcome;
-    void action.dispatch("n1");
+    kept.push(action.dispatch("n1"));
     await vi.waitFor(() => {
       expect(fetchFn).toHaveBeenCalledTimes(2);
     });
@@ -516,6 +530,8 @@ describe("apiAction, the notification's Retry", () => {
     await vi.waitFor(() => {
       expect(fetchFn).toHaveBeenCalledTimes(3);
     });
+    answerSecond(json({}));
+    await Promise.all(kept);
   });
 
   it("sends once however often it is clicked", async () => {
