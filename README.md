@@ -139,7 +139,7 @@ When `count.value = 1` returns, every effect that depends on `count` has already
 
 ## Credits
 
-- The signal engine follows the design of [@preact/signals-core](https://github.com/preactjs/signals) in its dependency graph, its glitch-free computed refresh, its run-on-write effects and its untracked `subscribe` callback.
+- The signal engine is adapted from [@preact/signals-core](https://github.com/preactjs/signals): its dependency graph, its glitch-free computed refresh, its run-on-write effects and its untracked `subscribe` callback.
 - The `on()` helper follows [Solid](https://github.com/solidjs/solid)'s `on()`, and `untracked()` is Solid's `untrack()` under the name Preact gives it. `createRoot`, `runWithOwner` and owned nested effects follow Solid's ownership model.
 - `onSuccess`, `onError` and `onSettled` follow TanStack Query's mutation callbacks, and `configureApi` follows RTK Query's `fetchBaseQuery`.
 
