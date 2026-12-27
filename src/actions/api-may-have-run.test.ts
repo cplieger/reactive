@@ -409,7 +409,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
       Promise.resolve(
         new Response(JSON.stringify(envelope("wire_mismatch")), {
           status: 409,
-          headers: { "Content-Type": "application/json", "Wire-Version": "5.0" },
+          headers: { "Content-Type": "application/json", "Wire-Version": "3.3" },
         }),
       ),
     );
@@ -422,7 +422,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
     });
     expect(outcome).not.toMatchObject({ error: { mayHaveRun: true } });
     expect(rollback).toHaveBeenCalledTimes(1);
-    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith("5.0");
+    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith("3.3");
   });
 });
 

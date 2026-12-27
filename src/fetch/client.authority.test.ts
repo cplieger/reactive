@@ -91,8 +91,8 @@ describe("clientRequest and a redirect", () => {
 describe("clientRequest and Wire-Version", () => {
   it.each([
     ["absent", undefined],
-    ["malformed", "0123456789ABCDEF"],
-    ["too short", "0123456789abcde"],
+    ["a fingerprint", "0123456789abcdef"],
+    ["one number", "3"],
     ["doubled", `${WIRE}, ${WIRE}`],
   ])("answers unexpected with its status when the header is %s", async (_name, wire) => {
     const onWireChanged = vi.fn();
@@ -117,9 +117,7 @@ describe("clientRequest and Wire-Version", () => {
       const onWireChanged = vi.fn();
       configureClient({ fetchFn: answering(wire), onWireChanged });
       for (const spec of [read, save]) {
-        expect(await clientRequest(spec, () => undefined)).not.toMatchObject({
-          failure: "unexpected",
-        });
+        expect(await clientRequest(spec, () => undefined)).toMatchObject({ ok: true });
       }
       expect(onWireChanged).not.toHaveBeenCalled();
     },
@@ -159,7 +157,7 @@ describe("clientRequest and Wire-Version", () => {
   it("answers invalid, sending nothing, for a spec without a well-formed wire", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     configureClient({ fetchFn });
-    for (const wire of ["0123456789ABCDEF", "0123456789abcde", "", undefined]) {
+    for (const wire of ["0123456789abcdef", "3", "", undefined]) {
       const r = await clientRequest({ ...save, wire } as EndpointSpec, () => undefined);
       expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
     }
@@ -231,7 +229,7 @@ describe("clientRequest and a write's refusal under another version", () => {
   it.each([
     ["another code", 409, envelope("conflict"), OTHER],
     ["another status", 426, envelope("wire_mismatch"), OTHER],
-    ["a malformed version", 409, envelope("wire_mismatch"), "FEDCBA9876543210"],
+    ["a malformed version", 409, envelope("wire_mismatch"), "fedcba9876543210"],
     ["a body that is not an envelope", 409, "<html></html>", OTHER],
   ])("is unexpected for %s", async (_name, status, body, wire) => {
     configureClient({ fetchFn: refusing(status, body, wire) });

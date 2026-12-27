@@ -171,7 +171,7 @@ export interface ClientOpts {
 
 /** The realm's one transport configuration. */
 export interface ClientConfig {
-  /** Called once per spec version and other well-formed `Wire-Version` an answer carries. */
+  /** Called once per spec version and each `Wire-Version` of an answer that does not serve it. */
   readonly onWireChanged?: (specWire: string, answerWire: string) => void;
   /**
    * Called with a refusal's code when `authLostCodes` lists it, for a request begun since the last
@@ -258,7 +258,7 @@ export interface Prepared {
   readonly url: string;
   readonly init: RequestInit;
   /** Every method but GET and HEAD. */
-  /** The spec's wire version, sent on a write. An answer's has to serve it. */
+  /** The spec's wire version, sent on a write, whose answer's has to serve it. */
   readonly wire: string;
   readonly write: boolean;
   readonly signal: AbortSignal | undefined;

@@ -6,7 +6,7 @@ This README may describe changes that are not released yet. For the newest stabl
 
 `@cplieger/reactive` lets you build a TypeScript browser app without a framework, from signals, keyed DOM rendering, typed JSON requests, server actions and a router.
 
-It replaces the change listeners, list re-renders and loading flags you would write between state, the server and the page. It ships as ESM-only TypeScript source, for a bundler or runtime that compiles TypeScript 6 or later. `/fetch`, `/actions` and `/actions/testing` also need [`@cplieger/httpwire`](https://github.com/cplieger/go/tree/dev/httpwire) 1.0.0-dev.20 or later, an optional peer. Widgets and stylesheets are in [`@cplieger/ui`](https://github.com/cplieger/ui). It is licensed under Apache-2.0.
+It replaces the change listeners, list re-renders and loading flags you would write between state, the server and the page. It ships as ESM-only TypeScript source, for a bundler or runtime that compiles TypeScript 6 or later. `/fetch`, `/actions` and `/actions/testing` also need [`@cplieger/httpwire`](https://github.com/cplieger/go/tree/dev/httpwire) 1.0.0-dev.106 or later, an optional peer. Widgets and stylesheets are in [`@cplieger/ui`](https://github.com/cplieger/ui). It is licensed under Apache-2.0.
 
 ## Why use it
 
