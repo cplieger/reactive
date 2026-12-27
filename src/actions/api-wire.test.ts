@@ -14,8 +14,8 @@ import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { notifyError } from "./notifier.js";
 import type { ActionErrorLike } from "./types.js";
 
-const WIRE = "0123456789abcdef";
-const OTHER = "fedcba9876543210";
+const WIRE = "3.4";
+const OTHER = "4.0";
 
 const inits: RequestInit[] = [];
 

@@ -11,7 +11,7 @@ import {
 } from "./index.js";
 import { _resetClientForTest } from "./client.js";
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 
 afterEach(() => {
   _resetClientForTest();

@@ -20,7 +20,7 @@ configureClient({
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `onWireChanged` | _(unset)_ | Called as `onWireChanged(specWire, answerWire)` once for each spec version and each other well-formed `Wire-Version` an answer to it carries, the cue to reload the page |
+| `onWireChanged` | _(unset)_ | Called as `onWireChanged(specWire, answerWire)` once for each spec version and each `Wire-Version` of an answer that does not serve it, the cue to reload the page |
 | `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES` |
 | `onAuthLost` | _(unset)_ | Called with a refusal's code when `authLostCodes` lists it, for a request begun since the last account change. When this tab or another saw the lost session signed in since that change, the transport calls [`accountChanged()`](#an-account-change) first. A bare 401 without an error body never calls it |
 | `fetchFn` | the global `fetch` | Another `fetch`, for tests. It returns the `Response` it got, or its `clone()`. A built `Response` loses the type that marks a stopped redirect |
@@ -44,7 +44,7 @@ The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the reque
 | Field | Meaning |
 | --- | --- |
 | `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE` |
-| `wire` | The `WIRE_VERSION` of the API document the client was generated from, 16 lowercase hex digits. Sent as `Wire-Version` on a write, and the version a write's answer must carry |
+| `wire` | The `WIRE_VERSION` of the API document the client was generated from, such as `3.4`. Sent as `Wire-Version` on a write. The version of a write's answer has to serve it: the same first number, and the second not lower |
 | `path` | The path on the page's own origin, arguments percent-encoded and the query included. Never a URL |
 | `operation` | The operation's id, such as `notes.read` |
 | `route` | The method and path pattern, such as `POST /api/notes/{id}`, in the syntax of Go's `http.ServeMux` |
@@ -87,13 +87,13 @@ Every request uses `mode: "same-origin"`, `cache: "no-store"`, `credentials: "sa
 | --- | --- | --- |
 | `invalid` | The request breaks a rule below, so nothing was sent | `status` 0 |
 | `cancelled`, `timeout`, `network` | No answer arrived. Your abort is `cancelled`, the time limit `timeout`, anything else `network` | `status` 0, `sent`: whether `fetch` was called |
-| `unexpected` | A redirect, or an answer without one well-formed `Wire-Version`, such as a proxy's login page. On a write, also an answer under another version, except a 409 `wire_mismatch` refusal, which is `http` with `noEffect` and `preLookup` | `status` (0 for a redirect), `headers`, `retryAfterMs` |
+| `unexpected` | A redirect, or an answer without one well-formed `Wire-Version`, such as a proxy's login page. On a write, also an answer under a version that does not serve it, except a 409 `wire_mismatch` refusal, which is `http` with `noEffect` and `preLookup` | `status` (0 for a redirect), `headers`, `retryAfterMs` |
 | `decode` | An undeclared success status, a body off its declared shape or media type, invalid JSON, or a throw from `decode` | `status`, `headers`, `reason`: what did not fit, for a log and never for a reader. It is the message `decode` threw, or the library's own words, which quote nothing of the body |
 | `http` | An error body whose code `codes` lists | `status`, `code`, `noEffect`, `preLookup`, `envelope`, `headers`, `retryAfterMs`, and the envelope's `upstream` and `detail` when it has them |
 | `refused` | An error body whose code `codes` does not list, such as a newer server's | `status`, `code`, `envelope`, `headers`, `retryAfterMs` |
 | `truncated` | The body read failed after the headers arrived, or an error body ran past httpwire's `MAX_ENVELOPE_BYTES` (65,536 bytes) | `status`, `headers`, `retryAfterMs` |
 
-An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits. A read answered under a version other than its spec's `wire` still succeeds, and `onWireChanged` hears that pair once.
+An answer counts as the API's own only when it carries one `Wire-Version` such as `3.4`. A read answered under a version that does not serve its spec's `wire` still succeeds, and `onWireChanged` hears that pair once.
 
 A 304 counts as `notModified` only on a conditional GET, and is `decode` anywhere else. A 3xx other than a redirect is `decode` too.
 

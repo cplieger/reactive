@@ -83,7 +83,7 @@ const KINDS = {
   ],
   cross: ["from", "follow", "to"],
 };
-const WIRE_VERSION = "0123456789abcdef";
+const WIRE_VERSION = "3.4";
 
 function receive(req: IncomingMessage, done: (received: Received) => void): void {
   let body = "";

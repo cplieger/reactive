@@ -12,7 +12,7 @@ import { keyedRow } from "./test-helpers/keyed-row.js";
 
 // docs/transport.md "Keeping an intent across a reload" and "The account", run as written there.
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 const WINDOW = 60_000;
 
 afterEach(() => {

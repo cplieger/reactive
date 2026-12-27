@@ -58,14 +58,16 @@ export interface FetchConfig {
    *  throw or a rejection is logged with `console.error` and swallowed, so it
    *  can never replace or delay the caller's failure. */
   onError?: (err: ApiErr, req: FailedRequest) => void | Promise<void>;
-  /** The API's `WIRE_VERSION`, 16 lowercase hex digits; {@link createFetch}
-   *  throws a `TypeError` on another form. Set, every method but GET and HEAD
+  /** The API's `WIRE_VERSION`, such as `3.4`; {@link createFetch}
+   *  throws on any other shape. Every request but GET and HEAD
    *  sends it as `Wire-Version`, and an answer counts as this API's only with
-   *  one well-formed `Wire-Version`, on a write this one: any other answer
+   *  one well-formed `Wire-Version`, on a write one that serves this one: the
+   *  same first number, and the second not lower. Any other answer
    *  fails with code `"unexpected"`. */
   wireVersion?: string;
-  /** Called once per instance for each well-formed `Wire-Version` other than
-   *  {@link wireVersion} an answer carries. A throw is logged with
+  /** Called once per instance for each version an answer carries that does not
+   *  serve {@link wireVersion}: the page is older than the server, or the
+   *  server went back. A throw is logged with
    *  `console.error`. */
   onWireChanged?: (wireVersion: string) => void;
   /** Called with a failure's lifted code when {@link authLostCodes} lists it.

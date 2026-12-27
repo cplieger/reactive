@@ -417,7 +417,7 @@ describe("apiAction, a keyed write that may have run inside its replay window", 
   });
 });
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 const wired = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   Promise.resolve(
     new Response(JSON.stringify(body), {

@@ -286,7 +286,7 @@ describe("apiAction and the headers the library sets", () => {
 
 describe("apiAction over a Keyed row", () => {
   const WINDOW = 90_000;
-  const WIRE = "0123456789abcdef";
+  const WIRE = "3.4";
   const keyedWrite = () =>
     apiAction<undefined>({
       name: "test.idem_keyed_row",
@@ -382,7 +382,7 @@ describe("apiAction over a Keyed row", () => {
 
 describe("apiAction, a keyed Retry bound to the dispatch it retries", () => {
   const WINDOW = 60_000;
-  const WIRE = "0123456789abcdef";
+  const WIRE = "3.4";
   const T0 = 1_000_000;
   const lost = () => Promise.reject(new TypeError("connection reset"));
   const ok = () =>

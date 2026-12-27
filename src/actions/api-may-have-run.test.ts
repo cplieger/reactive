@@ -15,7 +15,7 @@ import { notifyError } from "./notifier.js";
 import { isPending, _resetForTest as resetRegistry } from "./registry.js";
 import { RETRY_STANDARD } from "./types.js";
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 const WINDOW = 60_000;
 const UUID = /^"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/;
 
@@ -409,7 +409,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
       Promise.resolve(
         new Response(JSON.stringify(envelope("wire_mismatch")), {
           status: 409,
-          headers: { "Content-Type": "application/json", "Wire-Version": "1111111111111111" },
+          headers: { "Content-Type": "application/json", "Wire-Version": "5.0" },
         }),
       ),
     );
@@ -422,7 +422,7 @@ describe("apiAction, a failed write to an httpwire API", () => {
     });
     expect(outcome).not.toMatchObject({ error: { mayHaveRun: true } });
     expect(rollback).toHaveBeenCalledTimes(1);
-    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith("1111111111111111");
+    expect(onWireChanged).toHaveBeenCalledExactlyOnceWith("5.0");
   });
 });
 
@@ -757,7 +757,7 @@ describe("apiAction, a write whose answer came after a followed redirect", () =>
 describe("apiAction, an httpwire write answered with a code but no envelope", () => {
   it.each([
     ["a listed refusal", 409, "name_taken", WIRE],
-    ["a wire_mismatch under another version", 409, "wire_mismatch", "fedcba9876543210"],
+    ["a wire_mismatch under another version", 409, "wire_mismatch", "4.0"],
   ])("as %s is sent once as may have run, with no Retry", async (_name, status, code, wire) => {
     const fetchFn = vi.fn<typeof fetch>(() =>
       Promise.resolve(

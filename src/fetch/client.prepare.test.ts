@@ -11,7 +11,7 @@ import {
   type EndpointSpec,
 } from "./client.js";
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 const KEY = "00000000-0000-4000-8000-000000000000";
 
 afterEach(() => {

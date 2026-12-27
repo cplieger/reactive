@@ -7,7 +7,7 @@ import { capped, holdAnnouncements, openTab, until, type Tab } from "./test-help
 
 // docs/transport.md "An account change".
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 const HINT_A = `${"a".repeat(21)}A`;
 const HINT_B = `${"b".repeat(21)}A`;
 const CANCELLED = { ok: false, failure: "cancelled", status: 0, sent: true };
@@ -304,7 +304,7 @@ describe("an account change in this tab", () => {
   });
 
   it("announces no wire version an answer begun before it carries", async () => {
-    const other = "fedcba9876543210";
+    const other = "4.0";
     const answer = () =>
       new Response("[]", {
         status: 200,

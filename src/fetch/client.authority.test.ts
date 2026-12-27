@@ -7,8 +7,8 @@ import {
   type EndpointSpec,
 } from "./client.js";
 
-const WIRE = "0123456789abcdef";
-const OTHER = "fedcba9876543210";
+const WIRE = "3.4";
+const OTHER = "4.0";
 
 afterEach(() => {
   _resetClientForTest();
@@ -124,7 +124,7 @@ describe("clientRequest and Wire-Version", () => {
   });
 
   it("sends and checks each spec's own wire version, two clients in one realm", async () => {
-    const HOST = "1111222233334444";
+    const HOST = "6.1";
     const sent: (string | null)[] = [];
     const onWireChanged = vi.fn();
     configureClient({
@@ -153,7 +153,7 @@ describe("clientRequest and Wire-Version", () => {
   });
 
   it("calls onWireChanged once per new version, on reads and writes", async () => {
-    const third = "00000000ffffffff";
+    const third = "2.9";
     let wire = OTHER;
     const onWireChanged = vi.fn();
     configureClient({ fetchFn: (...a) => answering(wire)(...a), onWireChanged });

@@ -4,6 +4,7 @@ This page lists, newest first, what each change to `@cplieger/reactive` asks you
 
 Each of these sections is a breaking change since 2.4, newest first. An app that upgrades from 2.4 makes the edits of each:
 
+- [An API has a version number in place of a fingerprint](#an-api-has-a-version-number-in-place-of-a-fingerprint)
 - [A read the page starts on its own can say so](#a-read-the-page-starts-on-its-own-can-say-so)
 - [A resent write stays may-have-run until an answer settles it](#a-resent-write-stays-may-have-run-until-an-answer-settles-it)
 - [Route codecs read values as httpwire's server binds them](#route-codecs-read-values-as-httpwires-server-binds-them)
@@ -17,6 +18,16 @@ Each of these sections is a breaking change since 2.4, newest first. An app that
 - [The transport owns the account change](#the-transport-owns-the-account-change)
 - [A keyed write that may have run is replayed inside its window](#a-keyed-write-that-may-have-run-is-replayed-inside-its-window)
 - [A failed write is resent or rolled back only when it ran nothing](#a-failed-write-is-resent-or-rolled-back-only-when-it-ran-nothing)
+
+## An API has a version number in place of a fingerprint
+
+httpwire names an API's version `3.4` where it sent 16 hex digits, and `clientRequest`, `createFetch` and `apiAction` follow its rule: a server serves a page when the first number is the same and the server's second number is not lower. Before, every change of the API made each open page old. Now only a change that an open page cannot live with does.
+
+1. **`wireVersion` and a spec's `wire` are a version such as `3.4`.** Before, they were 16 lowercase hex digits, which `createFetch` now refuses with a `TypeError` and `clientRequest` with `invalid`. Edit: none where both come from the generated `WIRE_VERSION`. Update httpwire, wiregen and this library together, and generate the client again. A test with a version of its own writes one such as `"3.4"`.
+2. **A newer server's answer to a write is an ordinary one.** Before, any other version made it `unexpected`. Now a server at `3.5` answers a page built for `3.4` as its own server would. A server at `4.0`, or at `3.3`, is what another version was. Edit: none.
+3. **`onWireChanged` is called for fewer versions.** It hears only a version that does not serve the page. Edit: none where it offers to load the page again.
+
+A page that is open while its server is updated to the new form reads the new answers as `unexpected`, once. Name that in your release note, so people reload it.
 
 ## A read the page starts on its own can say so
 
