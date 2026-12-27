@@ -224,13 +224,22 @@ describe("clientRequest says what of an answer did not fit", () => {
       NOT_JSON,
     ],
     [
+      "an error whose message throws",
+      read,
+      "{}",
+      200,
+      "application/json",
+      thrower(Object.defineProperty(new Error(), "message", { get: thrower(1) })),
+      "unknown error",
+    ],
+    [
       "an error without a message",
       read,
       "{}",
       200,
       "application/json",
       thrower(new Error()),
-      "decode threw without a message",
+      "unknown error",
     ],
     ["a member named twice", read, '{"a":1,"a":2}', 200, "application/json", vi.fn(), NOT_JSON],
     [

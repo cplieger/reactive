@@ -126,11 +126,13 @@ export function ownField<O extends object, K extends keyof O & string>(
  *  risking a `[object Object]` stringification.
  *  @internal */
 export function errMsg(e: unknown): string {
-  if (e instanceof Error || e instanceof DOMException) {
-    return e.message;
-  }
-  if (typeof e === "string") {
-    return e;
+  try {
+    const said: unknown = e instanceof Error || e instanceof DOMException ? e.message : e;
+    if (typeof said === "string" && said !== "") {
+      return said;
+    }
+  } catch {
+    // A message getter that throws says nothing.
   }
   return "unknown error";
 }
@@ -233,7 +235,7 @@ export function joinUrl(baseUrl: string | undefined, path: string): string {
 
 /** Whether `v` is a Headers, another frame's included. */
 const isHeaders = (v: object): v is Headers =>
-  Object.prototype.toString.call(v) === "[object Headers]";
+  v instanceof Headers || Object.prototype.toString.call(v) === "[object Headers]";
 
 /** Merge caller-supplied headers (object or Headers) into the target. */
 function mergeHeaders(target: Headers, source: Record<string, string> | Headers | undefined): void {

@@ -793,7 +793,7 @@ async function exchange<T, E extends string>(
     }
     return { ok: true, status, data, headers };
   } catch (e) {
-    return decodeFailed(errMsg(e) || "decode threw without a message");
+    return decodeFailed(errMsg(e));
   }
 }
 
