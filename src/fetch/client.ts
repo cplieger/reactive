@@ -14,6 +14,7 @@ import {
   accountHintOf,
   callHook,
   envelopeOf,
+  errMsg,
   fromApi,
   isStoppedRedirect,
   mediaType,
@@ -128,6 +129,8 @@ export type ClientResult<T, E extends string, S extends number = number> =
       readonly failure: "decode";
       readonly status: number;
       readonly headers?: Headers;
+      /** What did not fit, or what `decode` threw, for a log. Untrusted, and never words for a reader. */
+      readonly reason: string;
     }
   | {
       readonly ok: false;
@@ -722,10 +725,14 @@ async function exchange<T, E extends string>(
     // A session names its account; a key names none, but a row that can refuse it admitted it.
     signIn(generation);
   }
-  const decodeFailed = { ok: false, failure: "decode", status, headers } as const;
+  const decodeFailed = (reason: string) =>
+    ({ ok: false, failure: "decode", status, headers, reason }) as const;
+  const undeclared = `status ${status} is not declared`;
   if (status === 304) {
     release();
-    return p.conditional ? { ok: true, status: 304, notModified: true, headers } : decodeFailed;
+    return p.conditional
+      ? { ok: true, status: 304, notModified: true, headers }
+      : decodeFailed(undeclared);
   }
   const readFailed = (): ClientResult<never, never> =>
     abortedRead(winner) ?? truncated(status, headers);
@@ -744,13 +751,14 @@ async function exchange<T, E extends string>(
     return refusal(p, status, headers, bytes);
   }
   const shape = p.answers.get(status);
-  if (
-    shape === undefined ||
-    (shape.body === "json" && type !== "application/json") ||
-    (shape.body === "bytes" && !shape.types.some((t) => t.toLowerCase() === type))
-  ) {
+  if (shape === undefined) {
     release();
-    return decodeFailed;
+    return decodeFailed(undeclared);
+  }
+  const types = shape.body === "bytes" ? shape.types : ["application/json"];
+  if (shape.body !== "none" && !types.some((t) => t.toLowerCase() === type)) {
+    release();
+    return decodeFailed(`answered ${type || "no media type"}, not ${types.join(" or ")}`);
   }
   let body: Blob | ArrayBuffer;
   try {
@@ -768,7 +776,7 @@ async function exchange<T, E extends string>(
       data = decode(body, status);
     } else if (shape.body === "none") {
       if (body.byteLength !== 0) {
-        return decodeFailed;
+        return decodeFailed("a body, where none is declared");
       }
       // A none answer's data is undefined; the caller's T admits it.
       data = undefined as T;
@@ -776,8 +784,8 @@ async function exchange<T, E extends string>(
       data = decode(parseJson(body), status);
     }
     return { ok: true, status, data, headers };
-  } catch {
-    return decodeFailed;
+  } catch (e) {
+    return decodeFailed(errMsg(e));
   }
 }
 

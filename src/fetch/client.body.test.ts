@@ -187,6 +187,90 @@ describe("clientRequest reads a bytes answer", () => {
   });
 });
 
+describe("clientRequest says what of an answer did not fit", () => {
+  const thrower = (thrown: unknown) => () => {
+    throw thrown;
+  };
+  const none = { ...save, answers: { 200: { body: "none" } } } as const;
+
+  it.each<[string, EndpointSpec, BodyInit | null, number, string | null, () => unknown, string]>([
+    [
+      "decode's own words",
+      read,
+      "{}",
+      200,
+      "application/json",
+      thrower(new TypeError("items[2].name: not a string")),
+      "items[2].name: not a string",
+    ],
+    ["a string decode threw", read, "{}", 200, "application/json", thrower("no id"), "no id"],
+    [
+      "nothing from an object decode threw",
+      read,
+      "{}",
+      200,
+      "application/json",
+      thrower({ id: 1 }),
+      "unknown error",
+    ],
+    [
+      "a member named twice",
+      read,
+      '{"a":1,"a":2}',
+      200,
+      "application/json",
+      vi.fn(),
+      'member "a" named twice',
+    ],
+    [
+      "another media type",
+      read,
+      "<html>",
+      200,
+      "text/html",
+      vi.fn(),
+      "answered text/html, not application/json",
+    ],
+    [
+      "no media type",
+      file,
+      "x",
+      200,
+      null,
+      vi.fn(),
+      "answered no media type, not text/plain or image/png",
+    ],
+    [
+      "an undeclared status",
+      save,
+      "{}",
+      202,
+      "application/json",
+      vi.fn(),
+      "status 202 is not declared",
+    ],
+    ["a 304 nobody asked for", read, null, 304, null, vi.fn(), "status 304 is not declared"],
+    [
+      "a body where none is declared",
+      none,
+      "{}",
+      200,
+      "application/json",
+      vi.fn(),
+      "a body, where none is declared",
+    ],
+  ])("%s", async (_name, spec, body, status, type, decode, reason) => {
+    answer(body, status, type);
+    expect(await clientRequest(spec, decode)).toEqual({
+      ok: false,
+      failure: "decode",
+      status,
+      headers: expect.any(Headers),
+      reason,
+    });
+  });
+});
+
 describe("clientRequest and an undeclared status", () => {
   it("answers a 304 to a conditional GET as notModified", async () => {
     answer(null, 304, null);

@@ -123,8 +123,9 @@ export function ownField<O extends object, K extends keyof O & string>(
 }
 
 /** Extract a human-readable message from an unknown thrown value without
- *  risking a `[object Object]` stringification. */
-function errMsg(e: unknown): string {
+ *  risking a `[object Object]` stringification.
+ *  @internal */
+export function errMsg(e: unknown): string {
   if (e instanceof Error || e instanceof DOMException) {
     return e.message;
   }
@@ -230,12 +231,16 @@ export function joinUrl(baseUrl: string | undefined, path: string): string {
   return `${base}${safeSuffix(path)}`;
 }
 
+/** Whether `v` is a Headers, another frame's included. */
+const isHeaders = (v: object): v is Headers =>
+  Object.prototype.toString.call(v) === "[object Headers]";
+
 /** Merge caller-supplied headers (object or Headers) into the target. */
 function mergeHeaders(target: Headers, source: Record<string, string> | Headers | undefined): void {
   if (source === undefined) {
     return;
   }
-  if (source instanceof Headers) {
+  if (isHeaders(source)) {
     source.forEach((value, key) => {
       target.set(key, value);
     });

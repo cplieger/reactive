@@ -152,6 +152,24 @@ describe("requestRaw — happy paths", () => {
   });
 });
 
+describe("requestRaw — headers", () => {
+  it("sends the entries of another frame's Headers", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    try {
+      const realm = frame.contentWindow as unknown as typeof globalThis;
+      const fetchFn = vi.fn<typeof fetch>(() => Promise.resolve(new Response("{}")));
+      await createFetch({ fetchFn }).requestRaw("GET", "/x", {
+        headers: new realm.Headers({ "X-One": "1", "X-Two": "2" }),
+      });
+      const sent = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
+      expect([sent.get("X-One"), sent.get("X-Two")]).toEqual(["1", "2"]);
+    } finally {
+      frame.remove();
+    }
+  });
+});
+
 describe("requestRaw — empty bodies", () => {
   it("204 resolves to ok with undefined data (no parse)", async () => {
     const fetchFn = stubFetch(new Response(null, { status: 204 }));
