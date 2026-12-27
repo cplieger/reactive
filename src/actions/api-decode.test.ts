@@ -266,7 +266,7 @@ describe("apiAction decodeError — normalizing a plain error object", () => {
 });
 
 describe("apiAction, a write's hooks never make it safe to resend", () => {
-  const WIRE = "0123456789abcdef";
+  const WIRE = "3.4";
   const html = (status: number) =>
     Promise.resolve(new Response("<html>bad gateway</html>", { status }));
   const json = (body: unknown, status: number) =>

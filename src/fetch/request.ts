@@ -1,4 +1,10 @@
-import { decodeEnvelope, MAX_ENVELOPE_BYTES, type ErrorEnvelope } from "@cplieger/httpwire";
+import {
+  apiVersionServes,
+  decodeEnvelope,
+  MAX_ENVELOPE_BYTES,
+  parseApiVersion,
+  type ErrorEnvelope,
+} from "@cplieger/httpwire";
 
 import type { FetchConfig } from "./types.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
@@ -36,9 +42,16 @@ export const KEEPALIVE_MAX_BYTES = 65_536;
 /** The Fetch standard's redirect statuses. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** A well-formed `Wire-Version`: 16 lowercase hex digits. Two fields reach
- *  script joined as `a, b`, which it refuses. @internal */
-export const WIRE_VERSION = /^[0-9a-f]{16}$/;
+/** @internal Whether `text` is an API's version, such as `3.4`. Two `Wire-Version` fields reach
+ *  script joined as `a, b`, which is none. */
+export const isWireVersion = (text: unknown): text is string =>
+  typeof text === "string" && parseApiVersion(text) !== undefined;
+
+/** @internal Whether an API of version `server` serves a client built for `built`. */
+function serves(server: string, built: string): boolean {
+  const [now, then] = [parseApiVersion(server), parseApiVersion(built)];
+  return now !== undefined && then !== undefined && apiVersionServes(now, then);
+}
 
 /** @internal The headers only the library sets: a request whose own headers carry one is
  *  `invalid`. */
@@ -83,8 +96,8 @@ export function accountHintOf(headers: Headers): string | undefined {
 }
 
 /**
- * @internal Whether an answer is this API's: one well-formed `Wire-Version`, on a write
- * `wireVersion` itself. Each other well-formed version goes to `onWireChanged` once.
+ * @internal Whether an answer is this API's: one well-formed `Wire-Version`, on a write one that
+ * serves `wireVersion`. Each version that does not goes to `onWireChanged` once.
  */
 export function fromApi(
   headers: Headers,
@@ -94,12 +107,15 @@ export function fromApi(
   onWireChanged: ((wireVersion: string) => void) | undefined,
 ): boolean {
   const version = headers.get("Wire-Version");
-  const wellFormed = version !== null && WIRE_VERSION.test(version);
-  if (wellFormed && version !== wireVersion && !announced.has(version)) {
+  if (!isWireVersion(version)) {
+    return false;
+  }
+  const served = serves(version, wireVersion);
+  if (!served && !announced.has(version)) {
     announced.add(version);
     callHook("onWireChanged", onWireChanged, version);
   }
-  return wellFormed && (!write || version === wireVersion);
+  return !write || served;
 }
 
 /** @internal Call an app's hook, reporting a throw with `console.error` so it cannot change the result. */
@@ -700,11 +716,7 @@ export function makeRequestRaw(cfg: FetchConfig): RequestRawCore {
         !fromApi(res.headers, write, wireVersion, announced, announce)
       ) {
         // A write's wire_mismatch under another version is httpwire's refusal before anything ran.
-        if (
-          write &&
-          statusOf(res) === 409 &&
-          WIRE_VERSION.test(res.headers.get("Wire-Version") ?? "")
-        ) {
+        if (write && statusOf(res) === 409 && isWireVersion(res.headers.get("Wire-Version"))) {
           // Read once; the body is consumed either way, so it is never cancelled after.
           const err = await readErrorResponse(res, cfg.maxResponseBytes, true, winner);
           return err.code === "wire_mismatch" || err.status === 0

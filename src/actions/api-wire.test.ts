@@ -14,8 +14,8 @@ import { _resetForTest as resetCleanup } from "./cleanup.js";
 import { notifyError } from "./notifier.js";
 import type { ActionErrorLike } from "./types.js";
 
-const WIRE = "0123456789abcdef";
-const OTHER = "fedcba9876543210";
+const WIRE = "3.4";
+const OTHER = "4.0";
 
 const inits: RequestInit[] = [];
 
@@ -62,6 +62,14 @@ describe("configureApi's transport settings", () => {
     const headers = inits[0]?.headers as Headers;
     expect(headers.get("Wire-Version")).toBe(WIRE);
     expect(headers.get("Account-Expect")).toBe('"AAAAAAAAAAAAAAAAAAAAAA"');
+  });
+
+  it("settles a write by the answer of a server that has only grown", async () => {
+    const onWireChanged = vi.fn();
+    configureApi({ fetchFn: answering(200, "{}", "3.10"), wireVersion: WIRE, onWireChanged });
+    expect(await save().dispatch(undefined).outcome).toMatchObject({ status: "success" });
+    expect(inits).toHaveLength(1);
+    expect(onWireChanged).not.toHaveBeenCalled();
   });
 
   it("fails a write's answer under another version as unexpected and reports it", async () => {

@@ -14,7 +14,7 @@ import { notifyError } from "./notifier.js";
 import { getActionLog, isPending, _resetForTest as resetRegistry } from "./registry.js";
 
 const NAME = "test.unresolved";
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 const WINDOW = 60_000;
 const SINCE = "2026-12-08T10:00:00Z";
 

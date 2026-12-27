@@ -8,7 +8,7 @@ import {
 } from "./client.js";
 import { API_TIMEOUT_MS } from "./timeout.js";
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 
 afterEach(() => {
   _resetClientForTest();

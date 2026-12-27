@@ -15,8 +15,8 @@ This page covers how to set up an instance and shape each request, for a develop
 | `fetchFn` | the global `fetch` | Another `fetch` implementation, for server-side rendering or tests |
 | `maxResponseBytes` | _(unset)_, no limit | A cap on the response body size. See [the size cap](security-model.md#response-size-cap) |
 | `onError` | _(unset)_ | A hook that sees every failure. See [Observing failures](#observing-failures) |
-| `wireVersion` | _(unset)_ | The API's `WIRE_VERSION`, 16 lowercase hex digits. See [The wire version](#the-wire-version) |
-| `onWireChanged` | _(unset)_ | Called once per instance with each other well-formed `Wire-Version` an answer carries. See [The wire version](#the-wire-version) |
+| `wireVersion` | _(unset)_ | The API's `WIRE_VERSION`, such as `3.4`. See [The wire version](#the-wire-version) |
+| `onWireChanged` | _(unset)_ | Called once per instance with each `Wire-Version` an answer carries that does not serve `wireVersion`. See [The wire version](#the-wire-version) |
 | `authLostCodes` | _(unset)_ | The error codes that mean the session is gone, such as access's `AUTH_LOST_CODES`. Copied when the instance is created |
 | `onAuthLost` | _(unset)_ | Called with a failure's code when `authLostCodes` lists it. A throw is logged with `console.error` |
 
@@ -121,7 +121,7 @@ The library asks `fetch` for this with `RequestInit.redirect` set to `"manual"`,
 
 ## The wire version
 
-An instance given `wireVersion` speaks the httpwire wire contract. Every request other than GET and HEAD sends that version as `Wire-Version`, which the library sets after `prepareHeaders`, as [Headers per request](#headers-per-request) says. An answer counts as the API's own only when it carries one `Wire-Version` of 16 lowercase hex digits, and on a write only when that version is the instance's. Any other answer, such as a sign-in proxy's login page or a gateway's HTML 502, fails with code `unexpected`, its real status and headers, and no `body`, so a write it answered may have run. A read answered under another version still succeeds. Each other well-formed version is passed once to `onWireChanged`, the cue to reload the page. A throw from it is logged with `console.error`. A refused redirect fails as `redirect` before the version is read.
+An instance given `wireVersion` speaks the httpwire wire contract. Every request other than GET and HEAD sends that version as `Wire-Version`, which the library sets after `prepareHeaders`, as [Headers per request](#headers-per-request) says. An answer counts as the API's own only when it carries one `Wire-Version` such as `3.4`, and on a write only when that version serves the instance's: the first number is the same and the second is not lower. So a server at `3.5` is an ordinary answer for a page built for `3.4`. One refusal is read all the same: a 409 with one version of this form and an httpwire error envelope with the code `wire_mismatch`, which httpwire gives before anything has run. Any other answer, such as a sign-in proxy's login page or a gateway's HTML 502, fails with code `unexpected`, its real status and headers, and no `body`, so a write it answered may have run. A read answered under a version that does not serve still succeeds. Each such version is passed once to `onWireChanged`, the cue to reload the page. A throw from it is logged with `console.error`. A refused redirect fails as `redirect` before the version is read.
 
 ## Timeouts
 

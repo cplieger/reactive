@@ -7,8 +7,8 @@ import {
   type EndpointSpec,
 } from "./client.js";
 
-const WIRE = "0123456789abcdef";
-const OTHER = "fedcba9876543210";
+const WIRE = "3.4";
+const OTHER = "4.0";
 
 afterEach(() => {
   _resetClientForTest();
@@ -91,8 +91,8 @@ describe("clientRequest and a redirect", () => {
 describe("clientRequest and Wire-Version", () => {
   it.each([
     ["absent", undefined],
-    ["malformed", "0123456789ABCDEF"],
-    ["too short", "0123456789abcde"],
+    ["a fingerprint", "0123456789abcdef"],
+    ["one number", "3"],
     ["doubled", `${WIRE}, ${WIRE}`],
   ])("answers unexpected with its status when the header is %s", async (_name, wire) => {
     const onWireChanged = vi.fn();
@@ -111,6 +111,18 @@ describe("clientRequest and Wire-Version", () => {
     expect(onWireChanged).not.toHaveBeenCalled();
   });
 
+  it.each(["3.5", "3.10"])(
+    "takes the answers of a server that has only grown, to %s, and stays silent",
+    async (wire) => {
+      const onWireChanged = vi.fn();
+      configureClient({ fetchFn: answering(wire), onWireChanged });
+      for (const spec of [read, save]) {
+        expect(await clientRequest(spec, () => undefined)).toMatchObject({ ok: true });
+      }
+      expect(onWireChanged).not.toHaveBeenCalled();
+    },
+  );
+
   it("reads a read's answer under another version", async () => {
     configureClient({ fetchFn: answering(OTHER), onWireChanged: () => {} });
     expect(await clientRequest(read, () => undefined)).not.toMatchObject({
@@ -124,7 +136,7 @@ describe("clientRequest and Wire-Version", () => {
   });
 
   it("sends and checks each spec's own wire version, two clients in one realm", async () => {
-    const HOST = "1111222233334444";
+    const HOST = "6.1";
     const sent: (string | null)[] = [];
     const onWireChanged = vi.fn();
     configureClient({
@@ -145,7 +157,7 @@ describe("clientRequest and Wire-Version", () => {
   it("answers invalid, sending nothing, for a spec without a well-formed wire", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     configureClient({ fetchFn });
-    for (const wire of ["0123456789ABCDEF", "0123456789abcde", "", undefined]) {
+    for (const wire of ["0123456789abcdef", "3", "", undefined]) {
       const r = await clientRequest({ ...save, wire } as EndpointSpec, () => undefined);
       expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
     }
@@ -153,7 +165,7 @@ describe("clientRequest and Wire-Version", () => {
   });
 
   it("calls onWireChanged once per new version, on reads and writes", async () => {
-    const third = "00000000ffffffff";
+    const third = "2.9";
     let wire = OTHER;
     const onWireChanged = vi.fn();
     configureClient({ fetchFn: (...a) => answering(wire)(...a), onWireChanged });
@@ -217,7 +229,7 @@ describe("clientRequest and a write's refusal under another version", () => {
   it.each([
     ["another code", 409, envelope("conflict"), OTHER],
     ["another status", 426, envelope("wire_mismatch"), OTHER],
-    ["a malformed version", 409, envelope("wire_mismatch"), "FEDCBA9876543210"],
+    ["a malformed version", 409, envelope("wire_mismatch"), "fedcba9876543210"],
     ["a body that is not an envelope", 409, "<html></html>", OTHER],
   ])("is unexpected for %s", async (_name, status, body, wire) => {
     configureClient({ fetchFn: refusing(status, body, wire) });

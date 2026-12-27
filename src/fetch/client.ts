@@ -17,13 +17,13 @@ import {
   errMsg,
   fromApi,
   isStoppedRedirect,
+  isWireVersion,
+  KEEPALIVE_MAX_BYTES,
   mediaType,
   readEnvelope,
-  KEEPALIVE_MAX_BYTES,
   releaseQuietly,
   sfString,
   WIRE_HEADERS,
-  WIRE_VERSION,
 } from "./request.js";
 import { parseRetryAfter } from "./retry-after.js";
 import { API_TIMEOUT_MS, requestSignal, type AbortSource } from "./timeout.js";
@@ -40,7 +40,7 @@ export type AnswerShape =
  */
 export interface EndpointSpec<S extends number = number, M extends string = string> {
   readonly method: M;
-  /** The `WIRE_VERSION` of the API document the spec was generated from: 16 lowercase hex digits. */
+  /** The `WIRE_VERSION` of the API document the spec was generated from: such as `3.4`. */
   readonly wire: string;
   /** Prefix and row path, each argument percent-encoded, query folded in: a path on the page's origin, never a URL. */
   readonly path: string;
@@ -118,7 +118,7 @@ export type ClientResult<T, E extends string, S extends number = number> =
     }
   | {
       readonly ok: false;
-      /** An answer not from this API, or a write's answer under another wire version. */
+      /** An answer not from this API, or a write's answer under a version that does not serve it. */
       readonly failure: "unexpected";
       readonly status: number;
       readonly headers: Headers;
@@ -171,7 +171,7 @@ export interface ClientOpts {
 
 /** The realm's one transport configuration. */
 export interface ClientConfig {
-  /** Called once per spec version and other well-formed `Wire-Version` an answer carries. */
+  /** Called once per spec version and each `Wire-Version` of an answer that does not serve it. */
   readonly onWireChanged?: (specWire: string, answerWire: string) => void;
   /**
    * Called with a refusal's code when `authLostCodes` lists it, for a request begun since the last
@@ -258,7 +258,7 @@ export interface Prepared {
   readonly url: string;
   readonly init: RequestInit;
   /** Every method but GET and HEAD. */
-  /** The spec's wire version, sent on a write and required of every answer. */
+  /** The spec's wire version, sent on a write, whose answer's has to serve it. */
   readonly wire: string;
   readonly write: boolean;
   readonly signal: AbortSignal | undefined;
@@ -380,8 +380,7 @@ export function prepare(
   if (
     typeof method !== "string" ||
     !METHODS.has(method) ||
-    typeof wire !== "string" ||
-    !WIRE_VERSION.test(wire) ||
+    !isWireVersion(wire) ||
     typeof path !== "string" ||
     typeof operation !== "string" ||
     typeof route !== "string" ||
@@ -708,7 +707,7 @@ async function exchange<T, E extends string>(
     if (
       p.write &&
       status === 409 &&
-      WIRE_VERSION.test(headers.get("Wire-Version") ?? "") &&
+      isWireVersion(headers.get("Wire-Version")) &&
       mediaType(headers) === "application/json"
     ) {
       return wireMismatch(answer, status, headers, winner);
@@ -808,7 +807,7 @@ function abortedRead(
 }
 
 /**
- * A write's 409 under another well-formed `Wire-Version`: httpwire's `wire_mismatch`, refused before
+ * A write's 409 under a `Wire-Version` that does not serve it: httpwire's `wire_mismatch`, refused before
  * anything ran (its catalog flags it NoEffect and PreLookup), is `http`; any other is `unexpected`.
  */
 async function wireMismatch<E extends string>(

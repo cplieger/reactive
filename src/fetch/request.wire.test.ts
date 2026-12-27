@@ -4,8 +4,8 @@ import { createFetch } from "./instance.js";
 import { accountHintOf } from "./request.js";
 import type { FetchConfig, HttpMethod } from "./types.js";
 
-const WIRE = "0123456789abcdef";
-const OTHER = "fedcba9876543210";
+const WIRE = "3.4";
+const OTHER = "4.0";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -41,9 +41,9 @@ function server(answer: Answer = {}) {
 
 describe("createFetch's transport settings", () => {
   it.each([
-    ["uppercase", "0123456789ABCDEF"],
-    ["short", "0123456789abcde"],
-    ["a number", 1234567890123456],
+    ["a fingerprint", "0123456789abcdef"],
+    ["one number", "3"],
+    ["a number", 3.4],
   ])("refuses a wireVersion that is %s", (_name, wireVersion) => {
     expect(() => createFetch({ wireVersion } as unknown as FetchConfig)).toThrow(TypeError);
   });
@@ -166,12 +166,36 @@ describe("requestRaw and an answer not from this API", () => {
   });
 
   it.each([
-    ["uppercase", "0123456789ABCDEF"],
+    ["a fingerprint", "0123456789abcdef"],
     ["doubled", `${WIRE}, ${WIRE}`],
-    ["short", "0123456789abcde"],
+    ["one number", "3"],
   ])("fails an answer whose Wire-Version is %s", async (_name, wire) => {
     expect(await answer("GET", { wire })).toMatchObject(unexpected(200));
   });
+
+  it.each(["GET", "POST"] as const)(
+    "takes a %s's answer from a server that has only grown, and reports nothing",
+    async (method) => {
+      const onWireChanged = vi.fn();
+      expect(await answer(method, { wire: "3.10" }, { onWireChanged })).toMatchObject({ ok: true });
+      const refused = { status: 409, body: envelope("name_taken"), wire: "3.5" };
+      expect(await answer(method, refused, { onWireChanged })).toMatchObject({
+        status: 409,
+        code: "name_taken",
+      });
+      expect(onWireChanged).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["3.3", "2.9", "4.4"])(
+    "fails a write's answer from a server at %s, takes a read's, and reports each once",
+    async (wire) => {
+      const onWireChanged = vi.fn();
+      expect(await answer("POST", { wire }, { onWireChanged })).toMatchObject(unexpected(200));
+      expect(await answer("GET", { wire }, { onWireChanged })).toMatchObject({ ok: true });
+      expect(onWireChanged.mock.calls).toEqual([[wire], [wire]]); // an instance each
+    },
+  );
 
   it("fails a write's answer under another version and reports the version", async () => {
     const onWireChanged = vi.fn();
@@ -302,7 +326,7 @@ describe("requestRaw and an answer not from this API", () => {
 
   it("calls onWireChanged once per new version for the instance", async () => {
     const onWireChanged = vi.fn();
-    const versions = [OTHER, OTHER, "1111111111111111", OTHER];
+    const versions = [OTHER, OTHER, "5.0", OTHER];
     const fetchFn = (() =>
       Promise.resolve(
         new Response("{}", {
@@ -313,7 +337,7 @@ describe("requestRaw and an answer not from this API", () => {
     for (let i = 0; i < 4; i++) {
       await fx.requestRaw("GET", "/api/x");
     }
-    expect(onWireChanged.mock.calls).toEqual([[OTHER], ["1111111111111111"]]);
+    expect(onWireChanged.mock.calls).toEqual([[OTHER], ["5.0"]]);
   });
 
   it("reports a throwing onWireChanged and keeps the result", async () => {
@@ -604,7 +628,7 @@ describe("requestRaw's sent", () => {
 
   it.each([
     ["the plain layer", undefined, { status: 429, error: "HTTP 429" }],
-    ["an httpwire layer", "0123456789abcdef", { status: 429, code: "unexpected" }],
+    ["an httpwire layer", WIRE, { status: 429, code: "unexpected" }],
   ] as const)(
     "keeps the status of an error body that fails to read, on %s",
     async (_l, wireVersion, want) => {
@@ -618,7 +642,7 @@ describe("requestRaw's sent", () => {
         Promise.resolve(
           new Response(body, {
             status: 429,
-            headers: { "Content-Type": "application/json", "Wire-Version": "0123456789abcdef" },
+            headers: { "Content-Type": "application/json", "Wire-Version": WIRE },
           }),
         )) as typeof fetch;
       const r = await createFetch({

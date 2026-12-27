@@ -11,7 +11,7 @@ import {
 import { newIdempotencyKey } from "./key.js";
 import { keyedRow } from "./test-helpers/keyed-row.js";
 
-const WIRE = "0123456789abcdef";
+const WIRE = "3.4";
 const WINDOW = 60_000;
 const SAVED = "0b5f2c1e-8d4a-4f3b-9c2d-1a2b3c4d5e6f";
 
