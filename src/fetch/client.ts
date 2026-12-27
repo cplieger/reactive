@@ -129,7 +129,8 @@ export type ClientResult<T, E extends string, S extends number = number> =
       readonly failure: "decode";
       readonly status: number;
       readonly headers?: Headers;
-      /** What did not fit, or what `decode` threw, for a log. Untrusted, and never words for a reader. */
+      /** What did not fit, or the message `decode` threw, for a log and never for a reader. The
+       *  library's own words quote nothing of the body. */
       readonly reason: string;
     }
   | {
@@ -781,11 +782,18 @@ async function exchange<T, E extends string>(
       // A none answer's data is undefined; the caller's T admits it.
       data = undefined as T;
     } else {
-      data = decode(parseJson(body), status);
+      let value: unknown;
+      try {
+        value = parseJson(body);
+      } catch {
+        // An engine's own words quote the body, which a log must not hold.
+        return decodeFailed("not JSON, a member named twice, or a number JavaScript cannot hold");
+      }
+      data = decode(value, status);
     }
     return { ok: true, status, data, headers };
   } catch (e) {
-    return decodeFailed(errMsg(e));
+    return decodeFailed(errMsg(e) || "decode threw without a message");
   }
 }
 

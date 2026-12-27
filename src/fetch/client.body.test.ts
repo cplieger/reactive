@@ -192,6 +192,7 @@ describe("clientRequest says what of an answer did not fit", () => {
     throw thrown;
   };
   const none = { ...save, answers: { 200: { body: "none" } } } as const;
+  const NOT_JSON = "not JSON, a member named twice, or a number JavaScript cannot hold";
 
   it.each<[string, EndpointSpec, BodyInit | null, number, string | null, () => unknown, string]>([
     [
@@ -214,14 +215,24 @@ describe("clientRequest says what of an answer did not fit", () => {
       "unknown error",
     ],
     [
-      "a member named twice",
+      "no word of a body that is not JSON",
       read,
-      '{"a":1,"a":2}',
+      "s3cret",
       200,
       "application/json",
       vi.fn(),
-      'member "a" named twice',
+      NOT_JSON,
     ],
+    [
+      "an error without a message",
+      read,
+      "{}",
+      200,
+      "application/json",
+      thrower(new Error()),
+      "decode threw without a message",
+    ],
+    ["a member named twice", read, '{"a":1,"a":2}', 200, "application/json", vi.fn(), NOT_JSON],
     [
       "another media type",
       read,
