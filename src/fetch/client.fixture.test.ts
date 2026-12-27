@@ -92,6 +92,7 @@ async function run(c: TransportCase) {
   const result = await clientRequest(specOf(c), ep.decode, opts);
   const { headers: _headers, ...got } = result as typeof result & { headers?: Headers };
   delete (got as { envelope?: unknown }).envelope;
+  delete (got as { reason?: unknown }).reason;
   if (got.ok && "data" in got && got.data instanceof Blob) {
     return { got: { ...got, data: await got.data.text() }, calls, sent: served.sent };
   }
