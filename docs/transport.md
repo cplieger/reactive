@@ -2,11 +2,11 @@
 
 This page covers `clientRequest`, `configureClient`, `accountChanged`, `onAccountChanged`, `keyedAction` and `parseRetryAfter` from `@cplieger/reactive/fetch`, for a developer whose front end calls a Go API built on [httpwire](https://github.com/cplieger/go/tree/dev/httpwire). A typed client that [wiregen](https://github.com/cplieger/go/blob/dev/wiregen/docs/http-client.md) generates calls `clientRequest` for every operation, and you can also write a request's spec by hand. `createFetch` stays the way to call any other JSON API.
 
-This part of the library is new in 2.5.0-dev and follows a contract that is still settling. [What may still change](#what-may-still-change) lists the parts that can move before 2.5.0.
+This part of the library is new since 2.4 and follows a contract that is still settling. [What may still change](#what-may-still-change) lists the parts that can move before 3.0.0.
 
 ## Setting up
 
-Each spec carries the `WIRE_VERSION` of the client that built it as `wire`, so two generated clients, such as a product's and its host's, can share one page. `configureClient` only sets the hooks. Call it at most once, at startup; a second call throws. Without it the transport uses the global `fetch` and calls no hook.
+Each spec carries the `WIRE_VERSION` of the client that built it as `wire`, so two generated clients, such as a product's and its host's, can share one page. `configureClient` only sets the hooks. Call it at most once, at startup. A second call throws. Without it the transport uses the global `fetch` and calls no hook.
 
 ```typescript
 import { configureClient } from "@cplieger/reactive/fetch";
@@ -293,7 +293,7 @@ The generation is the transport's alone: requests through `createFetch` and the 
 
 ## What may still change
 
-The 2.5.0-dev releases follow httpwire's client contract while it settles. These parts can change before 2.5.0:
+The 3.0.0-dev releases follow httpwire's client contract while it settles. These parts can change before 3.0.0:
 
 - the `EndpointSpec` fields `route`, `setsAccount`, `preLookup` and `replay`, until wiregen generates them
 - the result arms and fields beyond `ok`, `http`, `unexpected`, `decode` and the no-answer arms: `refused`, `truncated`, `sent`, `noEffect`, `preLookup` and `retryAfterMs`
