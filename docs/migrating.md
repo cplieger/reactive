@@ -23,7 +23,7 @@ Each of these sections is a breaking change since 2.4, newest first. An app that
 
 httpwire names an API's version `3.4` where it sent 16 hex digits, and `clientRequest`, `createFetch` and `apiAction` follow its rule: a server serves a page when the first number is the same and the server's second number is not lower. Before, every change of the API made each open page old. Now only a change that an open page cannot live with does.
 
-1. **`wireVersion` and a spec's `wire` are a version such as `3.4`.** Before, they were 16 lowercase hex digits, which `createFetch` now refuses with a `TypeError` and `clientRequest` with `invalid`. Edit: none where both come from the generated `WIRE_VERSION`. Update httpwire, wiregen and this library together, and generate the client again. A test with a version of its own writes one such as `"3.4"`.
+1. **`wireVersion` and a spec's `wire` are a version such as `3.4`.** Before, they were 16 lowercase hex digits, which `createFetch` now refuses with a `TypeError` and `clientRequest` with `invalid`. Edit: none where both come from the generated `WIRE_VERSION`. Update httpwire to 1.0.0-dev.106 or later, wiregen and this library together, and generate the client again. A test with a version of its own writes one such as `"3.4"`.
 2. **A newer server's answer to a write is an ordinary one.** Before, any other version made it `unexpected`. Now a server at `3.5` answers a page built for `3.4` as its own server would. A server at `4.0`, or at `3.3`, is what another version was. Edit: none.
 3. **`onWireChanged` is called for fewer versions.** It hears only a version that does not serve the page. Edit: none where it offers to load the page again.
 
