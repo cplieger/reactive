@@ -6,20 +6,20 @@ This README may describe changes that are not released yet. For the newest stabl
 
 `@cplieger/reactive` lets you build a TypeScript browser app without a framework, from signals, keyed DOM rendering, typed JSON requests, server actions and a router.
 
-It replaces the change listeners, list re-renders and loading flags you would otherwise write between state, the server and the page. It ships as ESM-only TypeScript source, for a bundler or runtime that compiles TypeScript 6 or later. The subpaths `/fetch`, `/actions` and `/actions/testing` also need [`@cplieger/httpwire`](https://github.com/cplieger/go/tree/dev/httpwire) 1.0.0-dev.20 or later, an optional peer. Widgets and stylesheets are in [`@cplieger/ui`](https://github.com/cplieger/ui). It is licensed under Apache-2.0.
+It replaces the change listeners, list re-renders and loading flags you would write between state, the server and the page. It ships as ESM-only TypeScript source, for a bundler or runtime that compiles TypeScript 6 or later. `/fetch`, `/actions` and `/actions/testing` also need [`@cplieger/httpwire`](https://github.com/cplieger/go/tree/dev/httpwire) 1.0.0-dev.20 or later, an optional peer. Widgets and stylesheets are in [`@cplieger/ui`](https://github.com/cplieger/ui). It is licensed under Apache-2.0.
 
 ## Why use it
 
 `@cplieger/reactive` is built for apps that draw their interface with plain DOM code.
 
 - A signal write runs every effect that depends on it before it returns.
-- `bindList` draws a keyed list in which a changed item repaints only its row, and a reorder keeps the existing rows.
+- `bindList` draws a keyed list in which a changed item repaints only its row, and a reorder keeps the rows.
 - `patch` updates a subtree in place, so focus and scroll position survive a re-render.
-- Requests never throw, and actions add optimistic updates, rollback and retry.
+- Requests never throw, and actions add optimistic updates, rollback and retry for failures you mark as transient.
 - A route table gives each screen one address with typed query values, and the router asks before leaving unsaved work and restores focus and scroll on Back.
-- No subpath touches the DOM at import, so each one loads under Node, Deno, Bun or Workers.
+- No subpath touches the DOM at import, so each loads under Node, Deno, Bun or Workers.
 
-Consider [Solid](https://github.com/solidjs/solid) if you want components, JSX and server-side rendering. Consider [TanStack Query](https://tanstack.com/query/latest) if you also need a server-state cache.
+Consider [Solid](https://github.com/solidjs/solid) if you want components, JSX and server-side rendering. Consider [TanStack Query](https://tanstack.com/query/latest) if you need a server-state cache.
 
 ## Install
 
@@ -95,7 +95,7 @@ Import each part from its own subpath. Code that imports these from `@cplieger/u
 | `@cplieger/reactive/actions/testing` | `resetActionFramework` for tests |
 | `@cplieger/reactive/router` | the route table, its codecs and the router |
 
-`package.json` sets `"sideEffects": false`, so a bundler drops every subpath you do not import.
+Every subpath shares one signal graph. An app that imports `/fetch`, `/actions` or `/actions/testing` installs `@cplieger/httpwire` itself, and one that imports only the others needs none. `package.json` sets `"sideEffects": false`, so a bundler drops every subpath you do not import.
 
 ## API
 
