@@ -311,6 +311,38 @@ describe("an app's comma-list codec", () => {
   });
 });
 
+describe("parse: a query the server refuses whole", () => {
+  const table = defineRoutes({
+    list: { path: "/list", query: { q: query(codec.text()), n: query(codec.int(), 1) } },
+  });
+
+  it.each(["?q=a&n=%zz", "?q=a&n=%", "?q=a&x=%FF", "?q=a&%E2%82=1", "?q=a;n=2", "?;", "?q=\ud800"])(
+    "reads no key of %s and names the query as received",
+    (search) => {
+      expect(table.parse("/list", search)).toEqual({
+        route: { name: "list", params: {}, query: { q: null, n: 1 } },
+        dropped: [search.slice(1)],
+      });
+    },
+  );
+
+  it("takes the same characters escaped", () => {
+    expect(table.parse("/list", "?q=%3B+%25%C3%A9&n=2")).toEqual({
+      route: { name: "list", params: {}, query: { q: "; %é", n: 2 } },
+      dropped: [],
+    });
+  });
+
+  it("orders a set by its values' UTF-8 bytes", () => {
+    const sets = defineRoutes({ s: { path: "/", query: { v: queryAll(codec.text()) } } });
+    const members = ["a", "ab", "b", "\ue000", "\u{10000}"];
+    const search = "?v=%F0%90%80%80&v=ab&v=%EE%80%80&v=b&v=a";
+    const { route } = sets.parse("/", search);
+    expect(route).toEqual({ name: "s", params: {}, query: { v: members } });
+    expect(sets.href(route)).toBe("/?v=a&v=ab&v=b&v=%EE%80%80&v=%F0%90%80%80");
+  });
+});
+
 describe("parse: malformed escapes", () => {
   it.each(["/messages/%", "/messages/%zz", "/agents/%E2%82", "/%C0%AF", "/%"])(
     "%s is not-found and never throws",

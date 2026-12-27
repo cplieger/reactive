@@ -40,7 +40,7 @@ export interface QueryAllField<T> {
 
 /**
  * Declares a repeatable query key (`?status=a&status=b`): it reads every value
- * the codec takes, without repeats and ordered by formatted value, an absent
+ * the codec takes, without repeats and ordered by the formatted values' UTF-8 bytes, an absent
  * key as [], and `href` writes one key=value per member. With `ordered`, it
  * reads every occurrence in the order sent, repeats included, and `href`
  * writes them in that order.
@@ -133,7 +133,7 @@ export type RouteOf<D extends RouteDefs> =
     }[keyof D & string]
   | NotFound;
 
-/** A route read from an address, and the values of it the table did not take, as `key=value`, `key` or `param value`. */
+/** A route read from an address, and what of it the table did not take: `key=value`, `key`, `param value`, or a whole malformed query. */
 export interface Parsed<R> {
   readonly route: R;
   readonly dropped: readonly string[];
@@ -264,14 +264,32 @@ function segmentsOf(pathname: string): string[] | null {
 
 const isAll = (f: Field): f is QueryAllField<unknown> => "all" in f;
 
+/** Go's string order, by UTF-8 byte, which sort()'s UTF-16 order leaves above U+FFFF. */
+const byBytes = (a: string, b: string): number => {
+  const [x, y] = [Array.from(a), Array.from(b)];
+  const i = x.findIndex((c, at) => c !== y[at]);
+  return i < 0 ? x.length - y.length : (x[i]?.codePointAt(0) ?? 0) - (y[i]?.codePointAt(0) ?? -1);
+};
+
 /** A set's values in the one order href writes and parse reads. */
 const canonical = (members: Map<string, unknown>): unknown[] =>
-  [...members.keys()].sort().map((s) => members.get(s));
+  [...members.keys()].sort(byBytes).map((s) => members.get(s));
+
+/** Whether the server reads the query at all: no ";", every escape whole, all of it UTF-8. */
+function legible(search: string): boolean {
+  try {
+    decodeURIComponent(search);
+    return !search.includes(";") && search.isWellFormed();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Reads the query keys a route knows; every other key, a repeated scalar key
  * (or repeated member of a set queryAll key) and a value its codec refuses
- * land in dropped, as "key=value" or "key".
+ * land in dropped, as "key=value" or "key", and so does a whole query the
+ * server refuses, as received.
  */
 function readQuery(
   search: string,
@@ -282,7 +300,11 @@ function readQuery(
   const read = new Map<string, unknown>();
   const sets = new Map<string, Map<string, unknown>>();
   const lists = new Map<string, unknown[]>();
-  for (const [key, value] of new URLSearchParams(search)) {
+  const whole = legible(search);
+  if (!whole) {
+    dropped.push(search.replace(/^\?/, ""));
+  }
+  for (const [key, value] of new URLSearchParams(whole ? search : "")) {
     const field = known.get(key);
     if (field === undefined) {
       dropped.push(value === "" ? key : `${key}=${value}`);
@@ -496,7 +518,7 @@ export function defineRoutes<const D extends RouteDefs>(defs: D): Routes<RouteOf
       }
       if (isAll(field)) {
         const written = (v as readonly unknown[]).map((m) => field.codec.format(m));
-        for (const s of field.ordered === true ? written : [...new Set(written)].sort()) {
+        for (const s of field.ordered === true ? written : [...new Set(written)].sort(byBytes)) {
           append(key, s);
         }
         continue;
