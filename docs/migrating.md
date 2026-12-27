@@ -27,7 +27,7 @@ httpwire names an API's version `3.4` where it sent 16 hex digits, and `clientRe
 2. **A newer server's answer to a write is an ordinary one.** Before, any other version made it `unexpected`. Now a server at `3.5` answers a page built for `3.4` as its own server would. A server at `4.0`, or at `3.3`, is what another version was. Edit: none.
 3. **`onWireChanged` is called for fewer versions.** It hears only a version that does not serve the page. Edit: none where it offers to load the page again.
 
-A page that is open while its server is updated to the new form reads the new answers as `unexpected`, once. Name that in your release note, so people reload it.
+**Once, at this update:** a page that was open before it knows neither the number nor the rule. It reads every answer as `unexpected`, and its `onWireChanged` stays silent, so your offer to load the page again does not come. Release the server together with the page built for it, and write into the release note that people reload each open tab by hand. From this version on, `onWireChanged` tells them.
 
 ## A read the page starts on its own can say so
 

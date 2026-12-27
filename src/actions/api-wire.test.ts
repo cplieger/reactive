@@ -64,6 +64,14 @@ describe("configureApi's transport settings", () => {
     expect(headers.get("Account-Expect")).toBe('"AAAAAAAAAAAAAAAAAAAAAA"');
   });
 
+  it("settles a write by the answer of a server that has only grown", async () => {
+    const onWireChanged = vi.fn();
+    configureApi({ fetchFn: answering(200, "{}", "3.10"), wireVersion: WIRE, onWireChanged });
+    expect(await save().dispatch(undefined).outcome).toMatchObject({ status: "success" });
+    expect(inits).toHaveLength(1);
+    expect(onWireChanged).not.toHaveBeenCalled();
+  });
+
   it("fails a write's answer under another version as unexpected and reports it", async () => {
     const onWireChanged = vi.fn();
     configureApi({ fetchFn: answering(200, "{}", OTHER), wireVersion: WIRE, onWireChanged });

@@ -111,6 +111,20 @@ describe("clientRequest and Wire-Version", () => {
     expect(onWireChanged).not.toHaveBeenCalled();
   });
 
+  it.each(["3.5", "3.10"])(
+    "takes the answers of a server that has only grown, to %s, and stays silent",
+    async (wire) => {
+      const onWireChanged = vi.fn();
+      configureClient({ fetchFn: answering(wire), onWireChanged });
+      for (const spec of [read, save]) {
+        expect(await clientRequest(spec, () => undefined)).not.toMatchObject({
+          failure: "unexpected",
+        });
+      }
+      expect(onWireChanged).not.toHaveBeenCalled();
+    },
+  );
+
   it("reads a read's answer under another version", async () => {
     configureClient({ fetchFn: answering(OTHER), onWireChanged: () => {} });
     expect(await clientRequest(read, () => undefined)).not.toMatchObject({
