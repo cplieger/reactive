@@ -292,6 +292,9 @@ describe("a write that is sent again", () => {
     server(DONE);
     const r = await clientRequest(KEYED, () => accountChanged());
     expect(r).toMatchObject({ ok: false, failure: "cancelled", mayHaveRun: true });
+    const { body: _, ...read } = write("GET", undefined);
+    const got = await clientRequest(read, () => accountChanged());
+    expect(got).toMatchObject({ ok: false, failure: "cancelled", mayHaveRun: false });
   });
 
   it("knows that nothing was done when refusals alone came before another account", async () => {
