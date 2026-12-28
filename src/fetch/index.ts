@@ -16,6 +16,7 @@ export type {
   ConditionalSpec,
   EndpointSpec,
   NotModified,
+  Replay,
 } from "./client.js";
 
 export { accountHintOf } from "./request.js";

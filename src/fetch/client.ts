@@ -38,6 +38,17 @@ export type AnswerShape =
  * One request of a generated client: what its row declares and what this call sends. `S` is the
  * row's declared 2xx statuses and `M` its method (GET, HEAD, POST, PUT, PATCH or DELETE), as literals.
  */
+/** How the server knows a call it is sent again. By a key it keeps the answer of for `windowMs`,
+ *  or by the `If-Match` the call carries: a `PUT` or `DELETE` whose tag it made old itself. */
+export type Replay =
+  | { readonly windowMs: number; readonly tag?: undefined; readonly gone?: undefined }
+  | {
+      readonly tag: true;
+      /** The code of a `DELETE` that says on a repeat that it is done, such as `job_missing`. */
+      readonly gone?: string | undefined;
+      readonly windowMs?: undefined;
+    };
+
 export interface EndpointSpec<S extends number = number, M extends string = string> {
   readonly method: M;
   /** The `WIRE_VERSION` of the API document the spec was generated from: such as `3.4`. */
@@ -64,8 +75,9 @@ export interface EndpointSpec<S extends number = number, M extends string = stri
   readonly noEffect: readonly string[];
   /** The codes of `codes` answered before any key state was read. */
   readonly preLookup: readonly string[];
-  /** A Keyed row's replay window; such a call needs `opts.key`. */
-  readonly replay?: { readonly windowMs: number };
+  /** How the call may be sent again. One with `windowMs` needs `opts.key`, one with `tag` takes
+   *  none. `clientRequest` itself sends once. */
+  readonly replay?: Replay;
 }
 
 /** A conditional GET: `ifNoneMatch` is sent as If-None-Match, and a 304 answers {@link NotModified}. */
@@ -373,7 +385,7 @@ export function prepare(
   const answers = ownCopy(s.answers);
   const body: Fields<"kind" | "value" | "type"> | undefined =
     s.body === undefined ? undefined : ownCopy(s.body);
-  const replay: Fields<"windowMs"> | undefined =
+  const replay: Fields<"windowMs" | "tag" | "gone"> | undefined =
     s.replay === undefined ? undefined : ownCopy(s.replay);
   const rowHeaders = s.headers === undefined ? {} : ownCopy(s.headers);
   const { signal, timeoutMs, key, expect, keepalive, passive } = o;
@@ -421,7 +433,23 @@ export function prepare(
     if (key !== undefined) {
       return undefined;
     }
+  } else if (replay.tag !== undefined) {
+    const { tag, gone, windowMs } = replay;
+    const isTagged = Object.keys(rowHeaders).some((name) => name.toLowerCase() === "if-match");
+    if (
+      tag !== true ||
+      windowMs !== undefined ||
+      !(method === "PUT" || method === "DELETE") ||
+      !isTagged ||
+      setsAccount === true ||
+      key !== undefined ||
+      (gone !== undefined &&
+        !(method === "DELETE" && typeof gone === "string" && codes.includes(gone)))
+    ) {
+      return undefined;
+    }
   } else if (
+    replay.gone !== undefined ||
     typeof replay.windowMs !== "number" ||
     !Number.isSafeInteger(replay.windowMs) ||
     replay.windowMs <= 0 ||
