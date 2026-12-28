@@ -303,11 +303,8 @@ function refuseActionHeaders(headers: Headers, from: string): void {
   }
 }
 
-/** A present `noEffect` as a set, an absent one empty. */
+/** `noEffect` as a set. */
 function listOf(v: unknown): ReadonlySet<string> {
-  if (v === undefined) {
-    return new Set();
-  }
   if (!isStrings(v)) {
     throw invalid("noEffect and preLookup must be string arrays");
   }
