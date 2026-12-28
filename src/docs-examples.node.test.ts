@@ -53,11 +53,7 @@ function missing(snippet: readonly string[], test: readonly string[]): string[] 
 
 describe.each([
   ["docs/http.md", "### More than one request", "src/actions/composed-write-example.test.ts"],
-  [
-    "docs/transport.md",
-    "### Keeping an intent across a reload",
-    "src/fetch/transport-example.test.ts",
-  ],
+  ["docs/transport.md", "## A write that is sent again", "src/fetch/client.resend.test.ts"],
   ["docs/transport.md", "## The account", "src/fetch/transport-example.test.ts"],
 ])("%s %s", (doc, heading, test) => {
   const blocks = snippets(doc, heading);

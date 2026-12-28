@@ -159,7 +159,7 @@ describe("clientRequest and Wire-Version", () => {
     configureClient({ fetchFn });
     for (const wire of ["0123456789abcdef", "3", "", undefined]) {
       const r = await clientRequest({ ...save, wire } as EndpointSpec, () => undefined);
-      expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
+      expect(r).toEqual({ ok: false, failure: "invalid", status: 0, mayHaveRun: false });
     }
     expect(fetchFn).not.toHaveBeenCalled();
   });

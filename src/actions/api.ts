@@ -2,7 +2,6 @@
 // instances-only), fully isolated from any instance a consuming app builds,
 // and maps fetch's ApiResult envelope onto ActionError.
 
-import { KEY_ENDED_CODES } from "../fetch/action.js";
 import { isStrings } from "../fetch/client.js";
 import { createFetch } from "../fetch/instance.js";
 import { KEY } from "../fetch/key.js";
@@ -25,6 +24,7 @@ import type { Action, ActionDefinition, ErrorDecision, RequestSpec } from "./typ
 import {
   decideFailure,
   failedAttempt,
+  KEY_ENDED_CODES,
   NO_LISTS,
   refused,
   waitingOf,
@@ -303,11 +303,8 @@ function refuseActionHeaders(headers: Headers, from: string): void {
   }
 }
 
-/** A present `noEffect` as a set, an absent one empty. */
+/** `noEffect` as a set. */
 function listOf(v: unknown): ReadonlySet<string> {
-  if (v === undefined) {
-    return new Set();
-  }
   if (!isStrings(v)) {
     throw invalid("noEffect and preLookup must be string arrays");
   }

@@ -9,9 +9,13 @@ import {
   _resetClientForTest,
   clientRequest,
   configureClient,
+  type ClientFailure,
   type ClientOpts,
   type ConditionalSpec,
 } from "./client.js";
+import { newIdempotencyKey } from "./key.js";
+
+vi.mock("./key.js", { spy: true });
 
 afterEach(() => {
   _resetClientForTest();
@@ -45,7 +49,7 @@ function specOf(c: TransportCase): ConditionalSpec {
                   type: body.type,
                 },
         }),
-    ...(replay === undefined ? {} : { replay: { windowMs: replay.windowMs } }),
+    ...(replay === undefined ? {} : { replay }),
     wire: TRANSPORT_FIXTURE.wireVersion,
   };
 }
@@ -53,6 +57,7 @@ function specOf(c: TransportCase): ConditionalSpec {
 async function run(c: TransportCase) {
   const served = serveTransportCase(c);
   const ctrl = new AbortController();
+  let once: ClientFailure<string> | undefined;
   const calls = { onWireChanged: 0, onAuthLost: 0, reported: 0 };
   const hook = (name: "onWireChanged" | "onAuthLost") => () => {
     calls[name]++;
@@ -60,6 +65,9 @@ async function run(c: TransportCase) {
       throw new Error(`${name} threw`);
     }
   };
+  if (c.key !== undefined) {
+    vi.mocked(newIdempotencyKey).mockReturnValue(c.key);
+  }
   vi.spyOn(console, "error").mockImplementation(() => {
     calls.reported++;
   });
@@ -82,14 +90,19 @@ async function run(c: TransportCase) {
   const opts: ClientOpts = {
     signal: ctrl.signal,
     ...(c.opts?.timeoutMs === undefined ? {} : { timeoutMs: c.opts.timeoutMs }),
-    ...(c.opts?.key === undefined ? {} : { key: c.opts.key }),
+    // Its second sending is RESEND_CASES' affair; here each case is one.
+    onAgain: (failure) => {
+      once = failure;
+      ctrl.abort();
+    },
     ...(expectHint === undefined ? {} : { expect: expectHint }),
   };
   const ep = TRANSPORT_FIXTURE.endpoints[c.spec.operation];
   if (ep === undefined) {
     throw new Error(`no row ${c.spec.operation}`);
   }
-  const result = await clientRequest(specOf(c), ep.decode, opts);
+  const last = await clientRequest(specOf(c), ep.decode, opts);
+  const result = once ?? last;
   const { headers: _headers, ...got } = result as typeof result & { headers?: Headers };
   delete (got as { envelope?: unknown }).envelope;
   delete (got as { reason?: unknown }).reason;
@@ -112,7 +125,8 @@ describe("TRANSPORT_FIXTURE", () => {
     for (const [i, x] of c.exchanges.entries()) {
       const req = sent[i];
       for (const name of SENT_HEADERS) {
-        expect(req?.headers.get(name) ?? undefined, name).toBe(x.request.headers[name]);
+        const want = x.request.headers[name];
+        expect(req?.headers.get(name) ?? undefined, name).toBe(want);
       }
       const body = (await req?.text()) ?? "";
       const want = c.spec.body;

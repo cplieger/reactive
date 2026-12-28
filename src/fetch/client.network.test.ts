@@ -73,7 +73,13 @@ describe("clientRequest over the network", () => {
       const id = crypto.randomUUID();
       configureClient({});
       const r = await clientRequest(spec("drop", id, method), identity);
-      expect(r).toEqual({ ok: false, failure: "network", status: 0, sent: true });
+      expect(r).toEqual({
+        ok: false,
+        failure: "network",
+        status: 0,
+        sent: true,
+        mayHaveRun: method === "POST",
+      });
       expect((await hitsOf(id)).from).toBeGreaterThanOrEqual(1);
     },
   );

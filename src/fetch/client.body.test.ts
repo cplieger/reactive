@@ -287,6 +287,7 @@ describe("clientRequest says what of an answer did not fit", () => {
       status,
       headers: expect.any(Headers),
       reason,
+      mayHaveRun: spec.method !== "GET",
     });
   });
 });
@@ -352,12 +353,18 @@ describe("clientRequest and a failing body read", () => {
     const pending = clientRequest(read, identity, { signal: caller.signal });
     await new Promise((resolve) => setTimeout(resolve, 20));
     caller.abort();
-    expect(await pending).toEqual({ ok: false, failure: "cancelled", status: 0, sent: true });
+    expect(await pending).toEqual({
+      ok: false,
+      failure: "cancelled",
+      status: 0,
+      sent: true,
+      mayHaveRun: false,
+    });
   });
 
   it("is timeout, sent, when the call's timeout fires during the read", async () => {
     configureClient({ fetchFn: stalled(false) });
     const r = await clientRequest(read, identity, { timeoutMs: 30 });
-    expect(r).toEqual({ ok: false, failure: "timeout", status: 0, sent: true });
+    expect(r).toEqual({ ok: false, failure: "timeout", status: 0, sent: true, mayHaveRun: false });
   });
 });

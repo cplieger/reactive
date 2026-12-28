@@ -9,7 +9,7 @@ import {
   _resetAccountForTest,
   type Generation,
 } from "./account.js";
-import { KEY } from "./key.js";
+import { newIdempotencyKey } from "./key.js";
 import {
   accountHintOf,
   callHook,
@@ -77,8 +77,8 @@ export interface EndpointSpec<S extends number = number, M extends string = stri
   readonly noEffect: readonly string[];
   /** The codes of `codes` answered before any key state was read. */
   readonly preLookup: readonly string[];
-  /** How the call may be sent again. One with `windowMs` needs `opts.key`, one with `tag` takes
-   *  none. `clientRequest` itself sends once. */
+  /** How the server knows the call when it is sent again. {@link clientRequest} sends such a write
+   *  again by itself, and every other call once. */
   readonly replay?: Replay;
 }
 
@@ -98,13 +98,23 @@ export interface NotModified {
   readonly headers: Headers;
 }
 
-/**
- * Every outcome of {@link clientRequest}. `S` is the spec's declared 2xx statuses. On a write,
- * `sent: true` without an answer, `unexpected`, `decode`, `truncated` and `refused` leave the outcome
- * unknown.
- */
+/** Every outcome of {@link clientRequest}. `S` is the spec's declared 2xx statuses. */
 export type ClientResult<T, E extends string, S extends number = number> =
   | { readonly ok: true; readonly status: S; readonly data: T; readonly headers: Headers }
+  | ClientFailure<E>;
+
+/** A call without a success, and whether it may have run all the same. */
+export type ClientFailure<E extends string> = Refusal<E> & {
+  /**
+   * On a write, whether it may have run. `false` is certain: each sending was refused with a code
+   * the server marks as having had no effect. On `true`, say that it is not known and read what is
+   * there now. Always `false` on a read.
+   */
+  readonly mayHaveRun: boolean;
+};
+
+/** What one sending came back with, other than a success. */
+type Refusal<E extends string> =
   | {
       readonly ok: false;
       readonly failure: "http";
@@ -169,8 +179,9 @@ export interface ClientOpts {
   readonly signal?: AbortSignal;
   /** The transport's own timeout for this call, {@link API_TIMEOUT_MS} by default; 0 has already fired. */
   readonly timeoutMs?: number;
-  /** A Keyed call's idempotency key, required exactly when the spec's `replay` has a window. */
-  readonly key?: string;
+  /** Called before each pause after which the write is sent again, with what the last sending came
+   *  back with: the moment for "No connection, trying again". */
+  readonly onAgain?: (failure: ClientFailure<string>) => void;
   /** The account hint of the answer that filled the view this call acts on, unquoted as `accountHintOf` reads it, `""` signed out, sent as `Account-Expect`. */
   readonly expect?: string;
   /** Sent with `keepalive`, so the request outlives the page; a body over 64 KiB is `invalid`.
@@ -284,6 +295,11 @@ export interface Prepared {
   readonly noEffect: ReadonlySet<string>;
   readonly preLookup: ReadonlySet<string>;
   readonly setsAccount: boolean;
+  /** For how long after its first sending it is sent again; 0 is never. */
+  readonly againMs: number;
+  /** The code that means done on a repeat, and the status it is then answered with. */
+  readonly gone: { readonly code: string; readonly status: number } | undefined;
+  readonly onAgain: ClientOpts["onAgain"];
 }
 
 type Fields<K extends string> = Partial<Readonly<Record<K, unknown>>>;
@@ -393,7 +409,7 @@ export function prepare(
   const replay: Fields<"windowMs" | "tag" | "gone"> | undefined =
     s.replay === undefined ? undefined : ownCopy(s.replay);
   const rowHeaders = s.headers === undefined ? {} : ownCopy(s.headers);
-  const { signal, timeoutMs, key, expect, keepalive, passive } = o;
+  const { signal, timeoutMs, expect, keepalive, passive, onAgain } = o;
   if (
     typeof method !== "string" ||
     !METHODS.has(method) ||
@@ -414,7 +430,8 @@ export function prepare(
       !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 0)) ||
     (expect !== undefined && typeof expect !== "string") ||
     (keepalive !== undefined && keepalive !== true) ||
-    (passive !== undefined && passive !== true)
+    (passive !== undefined && passive !== true) ||
+    (onAgain !== undefined && typeof onAgain !== "function")
   ) {
     return undefined;
   }
@@ -434,11 +451,10 @@ export function prepare(
   ) {
     return undefined;
   }
-  if (replay === undefined) {
-    if (key !== undefined) {
-      return undefined;
-    }
-  } else if (replay.tag !== undefined) {
+  let againMs = 0;
+  let key: string | undefined;
+  let done: Prepared["gone"];
+  if (replay?.tag !== undefined) {
     const { tag, gone, windowMs } = replay;
     const tags = Object.entries(rowHeaders)
       .filter(([name]) => name.toLowerCase() === "if-match")
@@ -451,28 +467,36 @@ export function prepare(
       typeof tags[0] !== "string" ||
       !STRONG_TAG.test(tags[0]) ||
       setsAccount === true ||
-      key !== undefined ||
       body?.kind === "bytes" ||
-      (method === "DELETE"
-        ? !(typeof gone === "string" && codes.includes(gone))
-        : gone !== undefined)
+      (method === "DELETE") !== (gone !== undefined)
     ) {
       return undefined;
     }
-  } else if (
-    replay.gone !== undefined ||
-    typeof replay.windowMs !== "number" ||
-    !Number.isSafeInteger(replay.windowMs) ||
-    replay.windowMs <= 0 ||
-    !write ||
-    setsAccount === true ||
-    ifNoneMatch !== undefined ||
-    body?.kind === "bytes" ||
-    [...shapes.values()].some((shape) => shape.body === "bytes") ||
-    typeof key !== "string" ||
-    !KEY.test(key)
-  ) {
-    return undefined;
+    if (gone !== undefined) {
+      const status = [...shapes].find(([, shape]) => shape.body === "none")?.[0];
+      if (typeof gone !== "string" || !codes.includes(gone) || status === undefined) {
+        return undefined;
+      }
+      done = { code: gone, status };
+    }
+    againMs = TAG_AGAIN_MS;
+  } else if (replay !== undefined) {
+    if (
+      replay.gone !== undefined ||
+      typeof replay.windowMs !== "number" ||
+      !Number.isSafeInteger(replay.windowMs) ||
+      replay.windowMs <= 0 ||
+      !write ||
+      setsAccount === true ||
+      ifNoneMatch !== undefined ||
+      body?.kind === "bytes" ||
+      [...shapes.values()].some((shape) => shape.body === "bytes")
+    ) {
+      return undefined;
+    }
+    // One call is one press: a key kept for a second one would outlive the time counted here.
+    key = newIdempotencyKey();
+    againMs = replay.windowMs / 2;
   }
 
   // A row path only: a scheme or an authority, `\` read as `/`, is a URL, and URL parsing
@@ -539,7 +563,7 @@ export function prepare(
     if (passive === true) {
       headers.set("Wire-Passive", "?1");
     }
-    if (typeof key === "string") {
+    if (key !== undefined) {
       headers.set("Idempotency-Key", `"${key}"`);
     }
     if (ifNoneMatch !== undefined) {
@@ -582,6 +606,9 @@ export function prepare(
     noEffect: new Set(noEffect),
     preLookup: new Set(preLookup),
     setsAccount: setsAccount === true,
+    againMs,
+    gone: done,
+    onAgain: onAgain as ClientOpts["onAgain"],
   };
 }
 
@@ -593,15 +620,23 @@ function byteLength(payload: BodyInit | null): number {
   return payload instanceof Blob ? payload.size : 0;
 }
 
-const INVALID = Object.freeze({ ok: false, failure: "invalid", status: 0 } as const);
+const INVALID = Object.freeze({
+  ok: false,
+  failure: "invalid",
+  status: 0,
+  mayHaveRun: false,
+} as const);
 
 /**
  * Send one request a generated client built, and answer how it went; never throws. An `undefined`
  * spec, a generated builder's answer to arguments it cannot send, is `invalid` and sends nothing.
- * A spec that is or may be a {@link ConditionalSpec} answers {@link NotModified} too. An answer
- * begun before an `accountChanged()` in any tab is `cancelled`, unseen by `decode`, except a
- * write's refusal, which keeps only its status, code and flags. An `authLostCodes` refusal calls
- * `onAuthLost`, after `accountChanged()` when the lost session was seen signed in.
+ * A write with `replay` whose answer does not come is sent again, the same request each time, until
+ * an answer ends it, its time is over, `signal` aborts or the account changes; the answer is then one,
+ * as for a call sent once. A spec that is or may be a {@link ConditionalSpec} answers
+ * {@link NotModified} too. An answer begun before an `accountChanged()` in any tab is `cancelled`,
+ * unseen by `decode`, except a write's refusal, which keeps only its status, code and flags. An
+ * `authLostCodes` refusal calls `onAuthLost`, after `accountChanged()` when the lost session was
+ * seen signed in.
  */
 export function clientRequest<T, E extends string, S extends number = number>(
   spec: EndpointSpec<S> | undefined,
@@ -630,21 +665,17 @@ export async function clientRequest<T, E extends string>(
     return INVALID;
   }
   if (p.signal?.aborted === true) {
-    return noAnswer("cancelled", false);
+    return { ...noAnswer("cancelled", false), mayHaveRun: false };
   }
   // AbortSignal.timeout(0) fires on a later task, after fetch was called.
   if (p.timeoutMs === 0) {
-    return noAnswer("timeout", false);
+    return { ...noAnswer("timeout", false), mayHaveRun: false };
   }
-  // A write is never aborted, which could not unsend it: only its answer is refused.
-  const { signal, winner } = requestSignal(
-    p.signal,
-    p.timeoutMs,
-    p.write ? undefined : generation.signal,
-  );
-  const result = await exchange<T, E>(cfg, p, decode, signal, winner, generation);
+  const { result, mayHaveRun } = await sendings<T, E>(cfg, p, decode, generation);
   if (!fresh(generation)) {
-    return p.write ? settlement(result) : CANCELLED;
+    const kept = p.write ? settlement(result) : CANCELLED;
+    // Of a success nobody is told, since it was for the account before.
+    return { ...kept, mayHaveRun: mayHaveRun || (p.write && result.ok) };
   }
   if (p.setsAccount && result.ok) {
     ceremony(generation, accountHintOf(result.headers) ?? "");
@@ -657,7 +688,122 @@ export async function clientRequest<T, E extends string>(
     sessionLost(generation);
     callHook("onAuthLost", cfg.onAuthLost, result.code);
   }
-  return result;
+  return result.ok ? result : { ...result, mayHaveRun };
+}
+
+/** One sending's answer. */
+type Answer<T, E extends string> =
+  | { readonly ok: true; readonly status: number; readonly data: T; readonly headers: Headers }
+  | NotModified
+  | Refusal<E>;
+
+/** httpwire's time for a write under a tag, and its first pause; each pause doubles. */
+const TAG_AGAIN_MS = 120_000;
+const PAUSE_MS = 1000;
+
+/** What came back says that the server cannot tell yet, or cannot take the write now. */
+const AGAIN_CODES: ReadonlySet<string> = new Set([
+  "outcome_unknown",
+  "idempotency_in_flight",
+  "store_unavailable",
+]);
+
+/** Whether a write that came back with `r` is sent again: no answer, or one about this moment. */
+function asksAgain(r: Refusal<string>): boolean {
+  switch (r.failure) {
+    case "network":
+    case "timeout":
+    case "truncated":
+      return true;
+    case "unexpected":
+      return r.status === 502 || r.status === 503 || r.status === 504;
+    case "http":
+      return (
+        AGAIN_CODES.has(r.code) ||
+        ((r.status === 429 || r.status === 503) && r.noEffect && r.preLookup)
+      );
+    default:
+      return false;
+  }
+}
+
+/** Whether `r` proves that its sending ran nothing. One in flight speaks of the sending before it. */
+function didNothing(r: Refusal<string>): boolean {
+  return r.failure === "http" && r.noEffect && r.code !== "idempotency_in_flight";
+}
+
+/**
+ * Send `p`, and send it again while the rules of httpwire's "Sending a write again" say so. Answers
+ * the last result, and whether any sending of a write that failed may have run.
+ * https://github.com/cplieger/go/blob/dev/httpwire/docs/concepts/resend.md
+ */
+async function sendings<T, E extends string>(
+  cfg: Realm,
+  p: Prepared,
+  decode: (value: unknown, status: number) => T,
+  generation: Generation,
+): Promise<{ readonly result: Answer<T, E>; readonly mayHaveRun: boolean }> {
+  const wall = Date.now();
+  const mono = performance.now();
+  // A clock can be set back, and one can stand still while the computer sleeps.
+  const left = () => p.againMs - Math.max(Date.now() - wall, performance.now() - mono);
+  let mayHaveRun = false;
+  for (let pause = PAUSE_MS; ; pause *= 2) {
+    // A write is never aborted by an account change, which could not unsend it: its answer is refused.
+    const { signal, winner } = requestSignal(
+      p.signal,
+      p.timeoutMs,
+      p.write ? undefined : generation.signal,
+    );
+    const result = await exchange<T, E>(cfg, p, decode, signal, winner, generation);
+    if (result.ok) {
+      return { result, mayHaveRun };
+    }
+    if (pause > PAUSE_MS && result.failure === "http" && result.code === p.gone?.code) {
+      const { status } = p.gone;
+      // As for a none answer, the caller's T admits undefined.
+      return {
+        result: { ok: true, status, data: undefined as T, headers: result.headers },
+        mayHaveRun,
+      };
+    }
+    mayHaveRun ||= p.write && !didNothing(result);
+    const wait = Math.max(pause, ("retryAfterMs" in result && result.retryAfterMs) || 0);
+    if (!asksAgain(result) || wait >= left()) {
+      return { result, mayHaveRun };
+    }
+    // An answer can come although the page has ended the call, or another
+    // account has come.
+    if (p.signal?.aborted !== true && fresh(generation)) {
+      callHook("onAgain", p.onAgain, { ...result, mayHaveRun });
+      await paused(wait, [p.signal, generation.signal]);
+    }
+    if (p.signal?.aborted === true) {
+      return { result: noAnswer("cancelled", true), mayHaveRun };
+    }
+    if (!fresh(generation) || left() <= 0) {
+      return { result, mayHaveRun };
+    }
+  }
+}
+
+/** Resolves after `ms`, or as soon as one of `ends` aborts. */
+function paused(ms: number, ends: readonly (AbortSignal | undefined)[]): Promise<void> {
+  return new Promise((resolve) => {
+    const over = new AbortController();
+    const end = () => {
+      clearTimeout(timer);
+      over.abort();
+      resolve();
+    };
+    const timer = setTimeout(end, ms);
+    for (const s of ends) {
+      if (s?.aborted === true) {
+        end();
+      }
+      s?.addEventListener("abort", end, { signal: over.signal });
+    }
+  });
 }
 
 const CANCELLED = Object.freeze({
@@ -672,7 +818,7 @@ const CANCELLED = Object.freeze({
  * status, code and flags) and none of the envelope's text, detail, upstream or headers; anything else is
  * `cancelled`, so a success counts as sent.
  */
-function settlement<T, E extends string>(r: ClientResult<T, E> | NotModified): ClientResult<T, E> {
+function settlement<E extends string>(r: Answer<unknown, E>): Refusal<E> {
   if (r.ok || (r.failure !== "http" && r.failure !== "refused")) {
     return CANCELLED;
   }
@@ -695,7 +841,7 @@ async function exchange<T, E extends string>(
   signal: AbortSignal,
   winner: () => AbortSource | undefined,
   generation: Generation,
-): Promise<ClientResult<T, E> | NotModified> {
+): Promise<Answer<T, E>> {
   let res: unknown;
   try {
     res = await (cfg.fetchFn ?? fetch)(p.url, Object.assign(p.init, { signal }));
@@ -773,8 +919,7 @@ async function exchange<T, E extends string>(
       ? { ok: true, status: 304, notModified: true, headers }
       : decodeFailed(undeclared);
   }
-  const readFailed = (): ClientResult<never, never> =>
-    abortedRead(winner) ?? truncated(status, headers);
+  const readFailed = (): Refusal<never> => abortedRead(winner) ?? truncated(status, headers);
   const type = mediaType(headers);
   if (status >= 400) {
     if (type !== "application/json") {
@@ -836,9 +981,7 @@ async function exchange<T, E extends string>(
 }
 
 /** `cancelled` or `timeout` when an abort source ended a body read, else `undefined`. */
-function abortedRead(
-  winner: () => AbortSource | undefined,
-): ClientResult<never, never> | undefined {
+function abortedRead(winner: () => AbortSource | undefined): Refusal<never> | undefined {
   const source = winner();
   return source === undefined
     ? undefined
@@ -854,7 +997,7 @@ async function wireMismatch<E extends string>(
   status: number,
   headers: Headers,
   winner: () => AbortSource | undefined,
-): Promise<ClientResult<never, E>> {
+): Promise<Refusal<E>> {
   // Read once; the body is consumed either way, so it is never cancelled after.
   let bytes: ArrayBuffer;
   try {
@@ -893,7 +1036,7 @@ function refusal<E extends string>(
   status: number,
   headers: Headers,
   bytes: ArrayBuffer,
-): ClientResult<never, E> {
+): Refusal<E> {
   const envelope = envelopeOf(bytes);
   if (envelope === undefined) {
     return unexpected(status, headers);
@@ -924,11 +1067,11 @@ function liftedOf(envelope: ErrorEnvelope): Pick<ErrorEnvelope, "upstream" | "de
   return { ...(upstream !== undefined && { upstream }), ...(detail !== undefined && { detail }) };
 }
 
-function truncated(status: number, headers: Headers): ClientResult<never, never> {
+function truncated(status: number, headers: Headers): Refusal<never> {
   return { ok: false, failure: "truncated", status, headers, ...retryOf(headers) };
 }
 
-function unexpected(status: number, headers: Headers): ClientResult<never, never> {
+function unexpected(status: number, headers: Headers): Refusal<never> {
   return { ok: false, failure: "unexpected", status, headers, ...retryOf(headers) };
 }
 
@@ -1010,9 +1153,6 @@ function keepsNumber(token: string): boolean {
   return e >= 0 && BigInt(digits) * 10n ** BigInt(e) === BigInt(Math.abs(v));
 }
 
-function noAnswer(
-  failure: "network" | "timeout" | "cancelled",
-  sent: boolean,
-): ClientResult<never, never> {
+function noAnswer(failure: "network" | "timeout" | "cancelled", sent: boolean): Refusal<never> {
   return { ok: false, failure, status: 0, sent };
 }
