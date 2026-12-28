@@ -1,6 +1,5 @@
 // Whether a failed write may have run, decided before any app hook sees the failure.
 
-import { laterFailure, MAY_HAVE_RUN_CODES, UNRESOLVED } from "../fetch/action.js";
 import { retryOf } from "../fetch/client.js";
 
 import { ActionError, toActionError } from "./error.js";
@@ -36,6 +35,46 @@ export interface Failed {
   readonly outcome: WriteOutcome;
   readonly refused?: boolean;
   readonly waiting?: ActionWaiting;
+}
+
+/**
+ * Codes whose refusal leaves the effect unknown: the key's state, or a handler
+ * that may still commit.
+ */
+const MAY_HAVE_RUN_CODES: ReadonlySet<string> = new Set([
+  "internal_error",
+  "timeout",
+  "outcome_unknown",
+  "idempotency_in_flight",
+  "idempotency_key_reused",
+  "idempotency_credential_changed",
+]);
+
+/**
+ * Codes after which a keyed write sends no more: the key's record is another sign-in's, or
+ * the server's expected-account check failed.
+ */
+export const KEY_ENDED_CODES: ReadonlySet<string> = new Set([
+  "idempotency_credential_changed",
+  "account_mismatch",
+]);
+
+/** httpwire's 409 for a press refused with no effect while an earlier press of the act is
+ *  unresolved (`app-api-layer.md` 4.7). */
+const UNRESOLVED = "action_unresolved";
+
+/**
+ * What a failed answer to a copy sent after one that may have run settles. Only httpwire's 409 `action_unresolved` (app-api-layer.md
+ * 4.7) answers from the key's slot that no copy under the key ran. Any other refusal, a final one
+ * of the app's own included, can come before the server read the slot or, like
+ * `idempotency_key_reused`, says nothing of what the earlier copy did, so it settles nothing.
+ */
+function laterFailure(
+  status: number,
+  code: string | undefined,
+  httpwire: boolean,
+): "notRun" | "mayHaveRun" {
+  return httpwire && status === 409 && code === UNRESOLVED ? "notRun" : "mayHaveRun";
 }
 
 /** Codes that leave the first copy's outcome still to come, so they refuse nothing. */

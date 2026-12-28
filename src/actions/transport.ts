@@ -1,4 +1,3 @@
-import { KEY_ENDED_CODES } from "../fetch/action.js";
 import { isStrings } from "../fetch/client.js";
 
 import { createAction, PAST_BOUND } from "./define.js";
@@ -8,6 +7,7 @@ import type { Action, ActionDefinition, ErrorDecision } from "./types.js";
 import {
   decideFailure,
   failedAttempt,
+  KEY_ENDED_CODES,
   NO_LISTS,
   refused,
   waitingOf,

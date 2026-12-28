@@ -128,6 +128,7 @@ describe("clientRequest reads an error envelope", () => {
       preLookup,
       envelope: envelope(code),
       headers: expect.any(Headers),
+      mayHaveRun: false,
     });
   });
 
@@ -140,6 +141,7 @@ describe("clientRequest reads an error envelope", () => {
       code: "quota_exceeded",
       envelope: envelope("quota_exceeded", { reason: "daily" }),
       headers: expect.any(Headers),
+      mayHaveRun: false,
     });
   });
 
@@ -166,6 +168,7 @@ describe("clientRequest reads an error envelope", () => {
       failure: "unexpected",
       status: 502,
       headers: expect.any(Headers),
+      mayHaveRun: false,
     });
   });
 
@@ -288,6 +291,7 @@ describe("clientRequest reads retryAfterMs", () => {
       status: 503,
       headers: expect.any(Headers),
       retryAfterMs: 2000,
+      mayHaveRun: false,
     });
   });
 });
@@ -313,7 +317,13 @@ describe("clientRequest and a refusal's body read", () => {
     const pending = clientRequest(read, identity, { signal: caller.signal });
     await new Promise((resolve) => setTimeout(resolve, 20));
     caller.abort();
-    expect(await pending).toEqual({ ok: false, failure: "cancelled", status: 0, sent: true });
+    expect(await pending).toEqual({
+      ok: false,
+      failure: "cancelled",
+      status: 0,
+      sent: true,
+      mayHaveRun: false,
+    });
   });
 });
 

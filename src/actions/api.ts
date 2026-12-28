@@ -2,7 +2,6 @@
 // instances-only), fully isolated from any instance a consuming app builds,
 // and maps fetch's ApiResult envelope onto ActionError.
 
-import { KEY_ENDED_CODES } from "../fetch/action.js";
 import { isStrings } from "../fetch/client.js";
 import { createFetch } from "../fetch/instance.js";
 import { KEY } from "../fetch/key.js";
@@ -25,6 +24,7 @@ import type { Action, ActionDefinition, ErrorDecision, RequestSpec } from "./typ
 import {
   decideFailure,
   failedAttempt,
+  KEY_ENDED_CODES,
   NO_LISTS,
   refused,
   waitingOf,

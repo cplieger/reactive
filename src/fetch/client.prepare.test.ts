@@ -12,7 +12,6 @@ import {
 } from "./client.js";
 
 const WIRE = "3.4";
-const KEY = "00000000-0000-4000-8000-000000000000";
 
 afterEach(() => {
   _resetClientForTest();
@@ -122,14 +121,16 @@ describe("prepare builds", () => {
     });
   });
 
-  it("a Keyed write's key and the expected account as sf-strings", () => {
-    expect(headersOf(register, { key: KEY, expect: "AAAAAAAAAAAAAAAAAAAAAA" })).toEqual({
+  it("a write under a key with a new key each time, and the expected account as an sf-string", () => {
+    const sent = headersOf(register, { expect: "AAAAAAAAAAAAAAAAAAAAAA" });
+    expect(sent).toEqual({
       accept: "application/json",
       "content-type": "application/json",
       "wire-version": WIRE,
-      "idempotency-key": `"${KEY}"`,
+      "idempotency-key": expect.stringMatching(/^"[A-Za-z0-9_-]{22,255}"$/),
       "account-expect": '"AAAAAAAAAAAAAAAAAAAAAA"',
     });
+    expect(headersOf(register)["idempotency-key"]).not.toBe(sent["idempotency-key"]);
     expect(headersOf(read, { expect: "" })["account-expect"]).toBe('""');
     expect(headersOf(read, { expect: 'a"b\\c' })["account-expect"]).toBe('"a\\"b\\\\c"');
   });
@@ -246,18 +247,17 @@ describe("prepare refuses, so nothing is sent,", () => {
     ]),
     ["ifNoneMatch on a PUT", { ...save, ifNoneMatch: '"v1"' } as never],
     ["an ifNoneMatch that is not a string", { ...cover, ifNoneMatch: 1 as never }],
-    ["setsAccount with replay", { ...register, setsAccount: true }, { key: KEY }],
+    ["setsAccount with replay", { ...register, setsAccount: true }],
     ["setsAccount that is not true", { ...save, setsAccount: 1 as never }],
-    ["replay with ifNoneMatch", { ...register, ifNoneMatch: '"v1"' } as never, { key: KEY }],
-    ["replay with a bytes body", { ...register, body: upload.body! }, { key: KEY }],
+    ["replay with ifNoneMatch", { ...register, ifNoneMatch: '"v1"' } as never],
+    ["replay with a bytes body", { ...register, body: upload.body! }],
     [
       "replay with a bytes answer",
       { ...register, answers: { 201: { body: "bytes", types: ["text/plain"] } } },
-      { key: KEY },
     ],
-    ["replay on a GET", { ...read, replay: { windowMs: 90_000 } }, { key: KEY }],
-    ["replay on a HEAD", { ...read, method: "HEAD", replay: { windowMs: 90_000 } }, { key: KEY }],
-    ["replay without a window", { ...register, replay: {} as never }, { key: KEY }],
+    ["replay on a GET", { ...read, replay: { windowMs: 90_000 } }],
+    ["replay on a HEAD", { ...read, method: "HEAD", replay: { windowMs: 90_000 } }],
+    ["replay without a window", { ...register, replay: {} as never }],
     ["replay by a tag on a POST", { ...tagged, method: "POST", route: "POST /api/notes/{id}" }],
     [
       "replay by a tag with a body of bytes",
@@ -272,7 +272,6 @@ describe("prepare refuses, so nothing is sent,", () => {
     ["replay by a weak tag", { ...tagged, headers: { "If-Match": 'W/"a"' } }],
     ["replay by one of two tags", { ...tagged, headers: { "If-Match": '"a", "b"' } }],
     ["replay by two headers", { ...tagged, headers: { "If-Match": '"a"', "if-match": '"b"' } }],
-    ["replay by a tag with a key", tagged, { key: KEY }],
     ["replay by a tag and a window", { ...tagged, replay: { tag: true, windowMs: 1 } as never }],
     ["replay by a tag that is not true", { ...tagged, replay: { tag: "yes" } as never }],
     ["replay by a tag with setsAccount", { ...tagged, setsAccount: true }],
@@ -287,15 +286,19 @@ describe("prepare refuses, so nothing is sent,", () => {
       },
     ],
     [
-      "a code for gone beside a window",
-      { ...register, replay: { windowMs: 1, gone: "x" } as never },
-      { key: KEY },
+      "a code for gone on a call that always answers a body",
+      {
+        ...tagged,
+        method: "DELETE",
+        route: "DELETE /api/notes/{id}",
+        replay: { tag: true, gone: "stale_version" },
+      },
     ],
     [
-      "replay with an endless window",
-      { ...register, replay: { windowMs: Infinity } },
-      { key: KEY },
+      "a code for gone beside a window",
+      { ...register, replay: { windowMs: 1, gone: "x" } as never },
     ],
+    ["replay with an endless window", { ...register, replay: { windowMs: Infinity } }],
     [
       "an answer status outside 2xx",
       { ...read, answers: { 200: { body: "json" }, 304: { body: "none" } } },
@@ -304,18 +307,13 @@ describe("prepare refuses, so nothing is sent,", () => {
     ["a bytes answer without types", { ...read, answers: { 200: { body: "bytes" } as never } }],
     ["codes that are not strings", { ...read, codes: [1] as never }],
     ["a missing noEffect", { ...read, noEffect: undefined as never }],
-    ["a Keyed spec without a key", register],
-    ["a key on a spec without replay", save, { key: KEY }],
-    ["a key under 22 characters", register, { key: "a".repeat(21) }],
-    ["a key over 255 characters", register, { key: "a".repeat(256) }],
-    ["a key outside base64url", register, { key: `${"a".repeat(21)}=` }],
-    ["a key that is not a string", register, { key: 1 as never }],
     ["an expected account outside printable ASCII", read, { expect: "caf\u00e9" }],
     ["an expected account that is not a string", read, { expect: null as never }],
     ["a signal that is not an AbortSignal", read, { signal: {} as never }],
     ["a negative timeout", read, { timeoutMs: -1 }],
     ["a row Accept header", { ...read, headers: { Accept: "text/html" } }],
     ["a fractional timeout", read, { timeoutMs: 1.5 }],
+    ["an onAgain that is no function", tagged, { onAgain: 1 as never }],
     ["a spec that is not an object", null as never],
     ["options that are not an object", read, 1 as never],
   ];
@@ -334,6 +332,7 @@ describe("prepare takes", () => {
       ...rest,
       method: "DELETE",
       route: "DELETE /api/notes/{id}",
+      answers: { 204: { body: "none" } },
       codes: ["note_missing", "stale_version"],
       replay: { tag: true, gone: "note_missing" },
     };
@@ -358,16 +357,16 @@ describe("prepare reads", () => {
   });
 
   it("only the options' own properties", () => {
-    const opts = Object.create({ key: KEY }) as ClientOpts;
-    expect(prepare(register, opts)).toBeUndefined();
+    const opts = Object.create({ expect: "ada" }) as ClientOpts;
+    expect(headersOf(read, opts)).not.toHaveProperty("account-expect");
   });
 
   it("no inherited property when the options are omitted", () => {
-    Object.defineProperty(Object.prototype, "key", { value: KEY, configurable: true });
+    Object.defineProperty(Object.prototype, "expect", { value: "ada", configurable: true });
     try {
-      expect(prepare(register, undefined)).toBeUndefined();
+      expect(headersOf(read)).not.toHaveProperty("account-expect");
     } finally {
-      delete (Object.prototype as { key?: unknown }).key;
+      delete (Object.prototype as { expect?: unknown }).expect;
     }
   });
 });
@@ -376,8 +375,8 @@ describe("clientRequest", () => {
   it("sends nothing for a spec rule 1 refuses", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     configureClient({ fetchFn });
-    const r = await clientRequest(register, () => undefined);
-    expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
+    const r = await clientRequest({ ...register, path: "//elsewhere" }, () => undefined);
+    expect(r).toEqual({ ok: false, failure: "invalid", status: 0, mayHaveRun: false });
     expect(fetchFn).not.toHaveBeenCalled();
   });
 });
@@ -413,6 +412,7 @@ describe("passive", () => {
       ok: false,
       failure: "invalid",
       status: 0,
+      mayHaveRun: false,
     });
     const sent = fetchFn.mock.calls.map(([, init]) =>
       new Headers(init?.headers).get(PASSIVE_HEADER),
@@ -479,7 +479,7 @@ describe("keepalive", () => {
     const fetchFn = answered();
     configureClient({ fetchFn });
     const r = await clientRequest(blobOf(65_537), () => undefined, { keepalive: true });
-    expect(r).toEqual({ ok: false, failure: "invalid", status: 0 });
+    expect(r).toEqual({ ok: false, failure: "invalid", status: 0, mayHaveRun: false });
     expect(fetchFn).not.toHaveBeenCalled();
   });
 

@@ -4,6 +4,7 @@ This page lists, newest first, what each change to `@cplieger/reactive` asks you
 
 Each of these sections is a breaking change since 2.4, newest first. An app that upgrades from 2.4 makes the edits of each:
 
+- [A write sends itself again](#a-write-sends-itself-again)
 - [An API has a version number in place of a fingerprint](#an-api-has-a-version-number-in-place-of-a-fingerprint)
 - [A read the page starts on its own can say so](#a-read-the-page-starts-on-its-own-can-say-so)
 - [A resent write stays may-have-run until an answer settles it](#a-resent-write-stays-may-have-run-until-an-answer-settles-it)
@@ -19,9 +20,19 @@ Each of these sections is a breaking change since 2.4, newest first. An app that
 - [A keyed write that may have run is replayed inside its window](#a-keyed-write-that-may-have-run-is-replayed-inside-its-window)
 - [A failed write is resent or rolled back only when it ran nothing](#a-failed-write-is-resent-or-rolled-back-only-when-it-ran-nothing)
 
+## A write sends itself again
+
+`clientRequest` sends a write whose spec has `replay` again by itself when its answer does not come, under httpwire's rules. See [A write that is sent again](transport.md#a-write-that-is-sent-again).
+
+1. **A call can take longer.** It ends at half of the key's window or 2 minutes after its first sending at the latest, where it ended with the first lost answer before. Edit: pass `onAgain` and say "No connection, trying again", and pass a `signal` where the person can leave.
+2. **Each failure has `mayHaveRun`.** Edit: where you worked that out from `sent`, `noEffect` and the failure's name, read it instead. A test that compares a whole failure gets the field.
+3. **`key` is gone from the options.** The library makes a key for each call. Edit: remove it, and generate the client again with a wiregen that no longer lists it.
+4. **`keyedAction`, `KeyedAction`, `KeyedOutcome` and `KeyedSaved` are gone.** Edit: call `clientRequest` once for each press. After `mayHaveRun`, read what is there now in place of a second press under the same key. Nothing is kept over a reload of the page.
+5. **A `DELETE` with `gone` declares an answer without a body,** such as 204. Without one the call is `invalid`. Edit: none with httpwire's own table, which asks for it.
+
 ## A call can be known again by its tag
 
-`EndpointSpec.replay` is `{ windowMs }` or, on a call with `If-Match`, `{ tag: true }` for a `PUT` and `{ tag: true, gone }` for a `DELETE`. Nothing is sent again by it yet. Edit: only where your own code reads `spec.replay` or passes it on. Its `windowMs` may be `undefined` now, so test for that first. The type is exported as `Replay`.
+`EndpointSpec.replay` is `{ windowMs }` or, on a call with `If-Match`, `{ tag: true }` for a `PUT` and `{ tag: true, gone }` for a `DELETE`. Edit: only where your own code reads `spec.replay` or passes it on. Its `windowMs` may be `undefined` now, so test for that first. The type is exported as `Replay`.
 
 ## An API has a version number in place of a fingerprint
 

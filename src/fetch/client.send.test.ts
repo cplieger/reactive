@@ -46,7 +46,13 @@ function hanging(): typeof fetch {
     });
 }
 
-const noAnswer = (failure: string, sent: boolean) => ({ ok: false, failure, status: 0, sent });
+const noAnswer = (failure: string, sent: boolean, mayHaveRun = false) => ({
+  ok: false,
+  failure,
+  status: 0,
+  sent,
+  mayHaveRun,
+});
 
 describe("clientRequest sends", () => {
   it("the prepared request with its signal", async () => {
@@ -83,7 +89,7 @@ describe("clientRequest sends", () => {
 describe("clientRequest without an answer", () => {
   it("is network, sent, when fetch rejects", async () => {
     configureClient({ fetchFn: () => Promise.reject(new TypeError("reset")) });
-    expect(await clientRequest(save, () => undefined)).toEqual(noAnswer("network", true));
+    expect(await clientRequest(save, () => undefined)).toEqual(noAnswer("network", true, true));
   });
 
   it("is network, sent, when fetchFn throws", async () => {
@@ -128,7 +134,7 @@ describe("clientRequest without an answer", () => {
   it("is timeout, sent, when its timeout fires first", async () => {
     configureClient({ fetchFn: hanging() });
     expect(await clientRequest(save, () => undefined, { timeoutMs: 20 })).toEqual(
-      noAnswer("timeout", true),
+      noAnswer("timeout", true, true),
     );
   });
 
@@ -137,7 +143,7 @@ describe("clientRequest without an answer", () => {
     const ctl = new AbortController();
     const pending = clientRequest(save, () => undefined, { signal: ctl.signal, timeoutMs: 60_000 });
     ctl.abort();
-    expect(await pending).toEqual(noAnswer("cancelled", true));
+    expect(await pending).toEqual(noAnswer("cancelled", true, true));
   });
 
   it("stays timeout when the caller aborts after the timeout fired", async () => {

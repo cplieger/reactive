@@ -121,6 +121,7 @@ describe("clientRequest and an undefined spec", () => {
       ok: false,
       failure: "invalid",
       status: 0,
+      mayHaveRun: false,
     });
     expect(fetchFn).not.toHaveBeenCalled();
   });
@@ -137,6 +138,7 @@ describe("clientRequest and a row header the transport sets", () => {
         ok: false,
         failure: "invalid",
         status: 0,
+        mayHaveRun: false,
       });
       expect(fetchFn).not.toHaveBeenCalled();
     },
@@ -165,7 +167,7 @@ describe("clientRequest's types", () => {
 
   it("answers NotModified only for a conditional spec", () => {
     expectTypeOf(
-      clientRequest<Job, JobsStartError, 200 | 201>(jobsStart, decodeJob, { key: "k" }),
+      clientRequest<Job, JobsStartError, 200 | 201>(jobsStart, decodeJob),
     ).resolves.toEqualTypeOf<ClientResult<Job, JobsStartError, 200 | 201>>();
     expectTypeOf(
       clientRequest<Blob, "not_found", 200>(coverGet, decodeBlob),

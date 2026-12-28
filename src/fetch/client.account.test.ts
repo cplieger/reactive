@@ -10,7 +10,14 @@ import { capped, holdAnnouncements, openTab, until, type Tab } from "./test-help
 const WIRE = "3.4";
 const HINT_A = `${"a".repeat(21)}A`;
 const HINT_B = `${"b".repeat(21)}A`;
-const CANCELLED = { ok: false, failure: "cancelled", status: 0, sent: true };
+const CANCELLED = {
+  ok: false,
+  failure: "cancelled",
+  status: 0,
+  sent: true,
+  mayHaveRun: false,
+};
+const LEFT_OPEN = { ...CANCELLED, mayHaveRun: true };
 
 let tab: Tab | undefined;
 
@@ -236,62 +243,50 @@ describe("an account change in this tab", () => {
         ...flags,
         envelope: { code, message: "", remediation: "", request_id: "" },
         headers: expect.any(Headers) as Headers,
+        mayHaveRun: !("noEffect" in flags && flags.noEffect),
       });
       expect("headers" in res && [...res.headers]).toEqual([]);
     },
   );
 
-  it.each([
-    ["an http", "idempotency_credential_changed", 409, true],
-    ["a refused", "idempotency_credential_changed", 409, false],
-  ])("ends the key on %s %s answered after it to a resend", async (_arm, code, status, listed) => {
+  it("ends a write that waits to be sent again: it belongs to who began it", async () => {
     let sent = 0;
-    const resend = held(() => refusal(code, status));
     here.configureClient({
-      fetchFn: (input, init) =>
-        ++sent === 1 ? Promise.reject(new TypeError("lost")) : resend.fetchFn(input, init),
+      fetchFn: () => {
+        sent++;
+        return Promise.reject(new TypeError("lost"));
+      },
     });
-    const spec = listed
-      ? { ...keyedSaveSpec, codes: [...keyedSaveSpec.codes, code], noEffect: [code] }
-      : keyedSaveSpec;
-    const intent = here.keyedAction(60_000);
-    const send = () =>
-      intent.send((key) => here.clientRequest(spec, decodeNotes, { key, expect: HINT_A }));
-    await send();
-    expect(intent.canSend()).toBe(true);
-    const pending = send();
-    await until(() => resend.signals.length > 0);
-    here.accountChanged();
-    resend.release();
-    await expect(pending).resolves.toMatchObject({ code, envelope: { message: "" } });
-    expect(intent.outcome).toBe("mayHaveRun");
-    expect(intent.canSend()).toBe(false);
+    const pending = here.clientRequest(keyedSaveSpec, decodeNotes, {
+      onAgain: () => queueMicrotask(() => here.accountChanged()),
+    });
+    await expect(pending).resolves.toEqual(LEFT_OPEN);
+    expect(sent).toBe(1);
   });
 
-  it("ends the key on a resend's account_mismatch answered after it", async () => {
+  it("keeps what settles a repeat it refused after the first was lost: it may have run", async () => {
     let sent = 0;
-    const resend = held(() => refusal("account_mismatch", 409));
+    const repeat = held(() => refusal("account_mismatch", 409));
     here.configureClient({
       fetchFn: (input, init) =>
-        ++sent === 1 ? Promise.reject(new TypeError("lost")) : resend.fetchFn(input, init),
+        ++sent === 1 ? Promise.reject(new TypeError("lost")) : repeat.fetchFn(input, init),
     });
-    const intent = here.keyedAction(60_000);
-    const send = () =>
-      intent.send((key) => here.clientRequest(keyedSaveSpec, decodeNotes, { key, expect: HINT_A }));
-    await send();
-    const pending = send();
-    await until(() => resend.signals.length > 0);
+    const pending = here.clientRequest(keyedSaveSpec, decodeNotes, { expect: HINT_A });
+    await until(() => repeat.signals.length > 0);
     here.accountChanged();
-    resend.release();
-    await expect(pending).resolves.toMatchObject({ failure: "http", code: "account_mismatch" });
-    expect(intent.outcome).toBe("mayHaveRun");
-    expect(intent.canSend()).toBe(false);
+    repeat.release();
+    await expect(pending).resolves.toMatchObject({
+      failure: "http",
+      code: "account_mismatch",
+      envelope: { message: "" },
+      mayHaveRun: true,
+    });
   });
 
   it.each([
-    ["read", notesSpec],
-    ["write", saveSpec],
-  ])("never hands the decoder a %s body that arrives after it", async (_kind, spec) => {
+    ["read", notesSpec, CANCELLED],
+    ["write", saveSpec, LEFT_OPEN],
+  ])("never hands the decoder a %s body that arrives after it", async (_kind, spec, want) => {
     const body = streaming(HINT_A);
     const { seen, decode } = recording();
     here.configureClient({ fetchFn: () => Promise.resolve(body.res) });
@@ -299,7 +294,7 @@ describe("an account change in this tab", () => {
     await tick();
     here.accountChanged();
     body.end('["A\'s note"]');
-    await expect(pending).resolves.toEqual(CANCELLED);
+    await expect(pending).resolves.toEqual(want);
     expect(seen).toEqual([]);
   });
 
@@ -367,13 +362,10 @@ describe("an account change in this tab", () => {
     await Promise.all(kept);
   });
 
-  it("keeps a keyed write's account_mismatch, which ran nothing and ends the key", async () => {
+  it("keeps a write's account_mismatch, which ran nothing", async () => {
     const server = held(() => refusal("account_mismatch", 409));
     here.configureClient({ fetchFn: server.fetchFn });
-    const intent = here.keyedAction(60_000);
-    const pending = intent.send((key) =>
-      here.clientRequest(keyedSaveSpec, decodeNotes, { key, expect: HINT_A }),
-    );
+    const pending = here.clientRequest(keyedSaveSpec, decodeNotes, { expect: HINT_A });
     await until(() => server.signals.length > 0);
     here.accountChanged();
     server.release();
@@ -382,9 +374,8 @@ describe("an account change in this tab", () => {
       failure: "http",
       code: "account_mismatch",
       noEffect: true,
+      mayHaveRun: false,
     });
-    expect(intent.outcome).toBe("notRun");
-    expect(intent.canSend()).toBe(false);
   });
 
   it("leaves a write in flight to finish, and refuses its answer", async () => {
@@ -395,7 +386,7 @@ describe("an account change in this tab", () => {
     here.accountChanged();
     expect(server.signals[0]?.aborted).toBe(false);
     server.release();
-    await expect(pending).resolves.toEqual(CANCELLED);
+    await expect(pending).resolves.toEqual(LEFT_OPEN);
   });
 
   it("answers a request begun after it", async () => {
@@ -439,7 +430,7 @@ describe("a session loss", () => {
     expect(order).toEqual(["onAccountChanged", "onAuthLost auth_required"]);
   });
 
-  it("settles a keyed write the loss refused as notRun", async () => {
+  it("knows of a write the loss refused that it did not run", async () => {
     const server = held(authRequired);
     here.configureClient({
       fetchFn: afterA((input, init) =>
@@ -448,13 +439,15 @@ describe("a session loss", () => {
       authLostCodes: ["auth_required"],
     });
     await signInAsA();
-    const intent = here.keyedAction(60_000);
-    const save = intent.send((key) => here.clientRequest(keyedSaveSpec, decodeNotes, { key }));
+    const save = here.clientRequest(keyedSaveSpec, decodeNotes);
     await until(() => server.signals.length > 0);
     await here.clientRequest(notesSpec, decodeNotes);
     server.release();
-    await expect(save).resolves.toMatchObject({ failure: "http", code: "auth_required" });
-    expect(intent.outcome).toBe("notRun");
+    await expect(save).resolves.toMatchObject({
+      failure: "http",
+      code: "auth_required",
+      mayHaveRun: false,
+    });
   });
 
   it("changes the account once when a reloading listener is refused again", async () => {

@@ -4,8 +4,8 @@ This page lists what `@cplieger/reactive/fetch` leaves out on purpose, for a dev
 
 | Feature | Reason |
 | --- | --- |
-| Retries and backoff | They belong to the code that dispatches the request. Use [`@cplieger/reactive/actions`](lifecycle.md) or your own retry helper. `clientRequest` never resends |
-| Idempotency-key or `X-Request-ID` injection on an instance | Pass them per request in `headers`, or set them in `prepareHeaders`. `clientRequest` sends a keyed write's key from its `key` option |
+| Retries and backoff of any request | They belong to the code that dispatches the request. Use [`@cplieger/reactive/actions`](lifecycle.md) or your own retry helper. `clientRequest` repeats only [a write the server knows again](transport.md#a-write-that-is-sent-again) |
+| Idempotency-key or `X-Request-ID` injection on an instance | Pass them per request in `headers`, or set them in `prepareHeaders`. `clientRequest` makes the key of a write that takes one |
 | Interceptor or middleware chains | `prepareHeaders` sets headers on every request, `onError` sees every failure, and a custom `fetchFn` can wrap the call itself, so no plugin pipeline is needed |
 | Decoder combinators | The library ships only the `Decoder<T>` type and calls it. Keep your own validators, hand-written or from a library such as zod or valibot |
 | Response caching and revalidation | This is a request envelope, not a data cache |
