@@ -23,7 +23,7 @@
     "lint:fix": "eslint . --fix && prettier --write ."
   },
   "devDependencies": {
-    "@cplieger/httpwire": "1.0.0-dev.109",
+    "@cplieger/httpwire": "1.0.0-dev.112",
     "@eslint/js": "10.0.1",
     "@stryker-mutator/core": "10.2.0",
     "@stryker-mutator/typescript-checker": "10.2.0",
@@ -94,7 +94,7 @@
     ]
   },
   "peerDependencies": {
-    "@cplieger/httpwire": "^1.0.0-dev.106"
+    "@cplieger/httpwire": "^1.0.0-dev.112"
   },
   "peerDependenciesMeta": {
     "@cplieger/httpwire": {

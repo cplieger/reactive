@@ -13,6 +13,9 @@ import {
   type ClientOpts,
   type ConditionalSpec,
 } from "./client.js";
+import { newIdempotencyKey } from "./key.js";
+
+vi.mock("./key.js", { spy: true });
 
 afterEach(() => {
   _resetClientForTest();
@@ -62,6 +65,9 @@ async function run(c: TransportCase) {
       throw new Error(`${name} threw`);
     }
   };
+  if (c.key !== undefined) {
+    vi.mocked(newIdempotencyKey).mockReturnValue(c.key);
+  }
   vi.spyOn(console, "error").mockImplementation(() => {
     calls.reported++;
   });
@@ -100,20 +106,14 @@ async function run(c: TransportCase) {
   const { headers: _headers, ...got } = result as typeof result & { headers?: Headers };
   delete (got as { envelope?: unknown }).envelope;
   delete (got as { reason?: unknown }).reason;
-  delete (got as { mayHaveRun?: unknown }).mayHaveRun;
   if (got.ok && "data" in got && got.data instanceof Blob) {
     return { got: { ...got, data: await got.data.text() }, calls, sent: served.sent };
   }
   return { got, calls, sent: served.sent };
 }
 
-/** `clientRequest` makes the key itself, so what a caller's key may be is no case of it. */
-const cases = TRANSPORT_FIXTURE.cases.filter(
-  (c) => !/^a (Keyed key|Keyed spec without a key|key on a spec without)/.test(c.name),
-);
-
 describe("TRANSPORT_FIXTURE", () => {
-  it.each(cases)("$name", async (c) => {
+  it.each(TRANSPORT_FIXTURE.cases)("$name", async (c) => {
     const { got, calls, sent } = await run(c);
     expect(got).toEqual(c.want);
     expect(calls).toEqual({
@@ -126,9 +126,7 @@ describe("TRANSPORT_FIXTURE", () => {
       const req = sent[i];
       for (const name of SENT_HEADERS) {
         const want = x.request.headers[name];
-        expect(req?.headers.get(name) ?? undefined, name).toEqual(
-          name === "Idempotency-Key" && want !== undefined ? expect.stringMatching(/^".+"$/) : want,
-        );
+        expect(req?.headers.get(name) ?? undefined, name).toBe(want);
       }
       const body = (await req?.text()) ?? "";
       const want = c.spec.body;
