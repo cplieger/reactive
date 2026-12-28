@@ -771,12 +771,15 @@ async function sendings<T, E extends string>(
     if (!asksAgain(result) || wait >= left() || !fresh(generation)) {
       return { result, mayHaveRun };
     }
-    callHook("onAgain", p.onAgain, { ...result, mayHaveRun });
-    await paused(wait, [p.signal, generation.signal]);
+    // An answer can come although the page has ended the call.
+    if (p.signal?.aborted !== true) {
+      callHook("onAgain", p.onAgain, { ...result, mayHaveRun });
+      await paused(wait, [p.signal, generation.signal]);
+    }
     if (p.signal?.aborted === true) {
       return { result: noAnswer("cancelled", true), mayHaveRun };
     }
-    if (left() <= 0 || !fresh(generation)) {
+    if (!fresh(generation) || left() <= 0) {
       return { result, mayHaveRun };
     }
   }

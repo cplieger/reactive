@@ -69,11 +69,13 @@ const DONE: ResendAnswer = { kind: "success" };
 
 /** A server that gives `answers` in their order and the last one for good. */
 function server(...answers: readonly ResendAnswer[]) {
-  const sent: RequestInit[] = [];
+  // As text, since each sending reuses the request it is made from.
+  const sent: string[] = [];
   const at: number[] = [];
   configureClient({
-    fetchFn: (_url, init) => {
-      sent.push(init ?? {});
+    fetchFn: (url, init) => {
+      const { signal: _signal, headers, ...rest } = init ?? {};
+      sent.push(JSON.stringify([url, rest, [...new Headers(headers)]]));
       at.push(performance.now());
       const next = answers[Math.min(sent.length, answers.length) - 1];
       return next === undefined ? Promise.reject(new Error("no answer")) : answer(next);
@@ -131,10 +133,15 @@ describe("a write that is sent again", () => {
     const r = await ended(clientRequest(KEYED, (v) => v, { expect: "ada" }));
     expect(r).toMatchObject({ ok: true, data: {} });
     expect(at()).toEqual([0, 1000, 3000, 7000]);
-    const seen = sent.map((init) => [init.body, [...new Headers(init.headers)]]);
-    expect(new Set(seen.map((s) => JSON.stringify(s))).size).toBe(1);
-    expect(seen[0]?.[0]).toBe('{"text":"x"}');
-    expect(new Headers(sent[0]?.headers).get("idempotency-key")).toMatch(/^".{22,}"$/);
+    expect(new Set(sent).size).toBe(1);
+    expect(JSON.parse(sent[0] ?? "")).toEqual([
+      new URL("/api/notes/n1", location.href).href,
+      expect.objectContaining({ method: "POST", body: '{"text":"x"}' }),
+      expect.arrayContaining([
+        ["idempotency-key", expect.stringMatching(/^".{22,}"$/)],
+        ["account-expect", '"ada"'],
+      ]),
+    ]);
   });
 
   it("answers a delete that finds the thing gone with the delete's own success", async () => {
@@ -184,6 +191,20 @@ describe("a write that is sent again", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sent).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tells the page nothing more once it has ended the call, whatever still comes", async () => {
+    const ctrl = new AbortController();
+    configureClient({
+      fetchFn: () => {
+        ctrl.abort();
+        return Promise.resolve(new Response("late", { status: 502 }));
+      },
+    });
+    const onAgain = vi.fn();
+    const r = await clientRequest(KEYED, (v) => v, { signal: ctrl.signal, onAgain });
+    expect(r).toMatchObject({ failure: "cancelled", mayHaveRun: true });
+    expect(onAgain).not.toHaveBeenCalled();
   });
 
   it("knows that nothing was done when the page ends it after refusals alone", async () => {

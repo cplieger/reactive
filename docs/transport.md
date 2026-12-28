@@ -151,7 +151,7 @@ if (res.ok) {
 - Every sending is the same request: the same address, headers, body and key.
 - It is sent again when no answer came, when an answer broke off, when a proxy answered 502, 503 or 504 on its own, and when the server says that it cannot tell yet or cannot take the write now. Any other answer ends it.
 - The pause is 1 second and doubles each time. It is longer when the answer asks for more. `onAgain` is called before each pause with what the last sending came back with.
-- It is sent for at most half of `replay.windowMs` under a key, and for 2 minutes under a tag, counted from the first sending. When the next sending would come later than that, the write ends at once.
+- It is sent for at most half of `replay.windowMs` under a key, and for 2 minutes under a tag, counted from the first sending. When the next sending would come later than that, the write ends at once. The last sending still has its own time limit, `timeoutMs`.
 - A `DELETE` that finds the thing gone when it is sent again is a success, with the declared status that has no body and `data` `undefined`.
 - It ends with `cancelled` when you abort `signal` or when the account changes. What is on its way to the server then still arrives.
 - A write without `replay`, such as a sign-in or an upload, is sent once.
