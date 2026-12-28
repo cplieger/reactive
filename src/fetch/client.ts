@@ -34,21 +34,23 @@ export type AnswerShape =
   | { readonly body: "json" }
   | { readonly body: "bytes"; readonly types: readonly string[] };
 
-/**
- * One request of a generated client: what its row declares and what this call sends. `S` is the
- * row's declared 2xx statuses and `M` its method (GET, HEAD, POST, PUT, PATCH or DELETE), as literals.
- */
 /** How the server knows a call it is sent again. By a key it keeps the answer of for `windowMs`,
- *  or by the `If-Match` the call carries: a `PUT` or `DELETE` whose tag it made old itself. */
+ *  or by the `If-Match` the call carries: a `PUT` or `DELETE` whose tag it made old itself. Only
+ *  one strong tag does that: `*` matches again after the call has run. */
 export type Replay =
   | { readonly windowMs: number; readonly tag?: undefined; readonly gone?: undefined }
   | {
       readonly tag: true;
-      /** The code of a `DELETE` that says on a repeat that it is done, such as `job_missing`. */
+      /** On a `DELETE`, and only there: the code that says on a repeat that it is done, such as
+       *  `job_missing`. */
       readonly gone?: string | undefined;
       readonly windowMs?: undefined;
     };
 
+/**
+ * One request of a generated client: what its row declares and what this call sends. `S` is the
+ * row's declared 2xx statuses and `M` its method (GET, HEAD, POST, PUT, PATCH or DELETE), as literals.
+ */
 export interface EndpointSpec<S extends number = number, M extends string = string> {
   readonly method: M;
   /** The `WIRE_VERSION` of the API document the spec was generated from: such as `3.4`. */
@@ -167,7 +169,7 @@ export interface ClientOpts {
   readonly signal?: AbortSignal;
   /** The transport's own timeout for this call, {@link API_TIMEOUT_MS} by default; 0 has already fired. */
   readonly timeoutMs?: number;
-  /** A Keyed call's idempotency key, required exactly when the spec has `replay`. */
+  /** A Keyed call's idempotency key, required exactly when the spec's `replay` has a window. */
   readonly key?: string;
   /** The account hint of the answer that filled the view this call acts on, unquoted as `accountHintOf` reads it, `""` signed out, sent as `Account-Expect`. */
   readonly expect?: string;
@@ -353,6 +355,9 @@ function shapeOf(v: unknown): AnswerShape | undefined {
   return s?.body === "bytes" && isStrings(types) ? { body: "bytes", types } : undefined;
 }
 
+/** One strong entity tag. */
+const STRONG_TAG = /^"[\x21\x23-\x7e\x80-\xff]*"$/;
+
 /**
  * @internal httpwire's client contract, rule 1, in wiregen's "Transport module" section: build
  * the request `spec` and `opts` describe, or answer `undefined` when it cannot be built or breaks
@@ -435,16 +440,22 @@ export function prepare(
     }
   } else if (replay.tag !== undefined) {
     const { tag, gone, windowMs } = replay;
-    const isTagged = Object.keys(rowHeaders).some((name) => name.toLowerCase() === "if-match");
+    const tags = Object.entries(rowHeaders)
+      .filter(([name]) => name.toLowerCase() === "if-match")
+      .map(([, value]) => value);
     if (
       tag !== true ||
       windowMs !== undefined ||
       !(method === "PUT" || method === "DELETE") ||
-      !isTagged ||
+      tags.length !== 1 ||
+      typeof tags[0] !== "string" ||
+      !STRONG_TAG.test(tags[0]) ||
       setsAccount === true ||
       key !== undefined ||
-      (gone !== undefined &&
-        !(method === "DELETE" && typeof gone === "string" && codes.includes(gone)))
+      body?.kind === "bytes" ||
+      (method === "DELETE"
+        ? !(typeof gone === "string" && codes.includes(gone))
+        : gone !== undefined)
     ) {
       return undefined;
     }

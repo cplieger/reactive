@@ -21,7 +21,7 @@ Each of these sections is a breaking change since 2.4, newest first. An app that
 
 ## A call can be known again by its tag
 
-`EndpointSpec.replay` is `{ windowMs }` or, on a `PUT` or `DELETE` with `If-Match`, `{ tag: true, gone? }`. Nothing is sent again by it yet. Edit: only where your own code reads `spec.replay.windowMs`, which may be `undefined` now. The type is exported as `Replay`.
+`EndpointSpec.replay` is `{ windowMs }` or, on a call with `If-Match`, `{ tag: true }` for a `PUT` and `{ tag: true, gone }` for a `DELETE`. Nothing is sent again by it yet. Edit: only where your own code reads `spec.replay` or passes it on. Its `windowMs` may be `undefined` now, so test for that first. The type is exported as `Replay`.
 
 ## An API has a version number in place of a fingerprint
 

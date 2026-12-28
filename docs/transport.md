@@ -55,7 +55,7 @@ The spec, an `EndpointSpec<S, M>` or a `ConditionalSpec<S>`, describes the reque
 | `noEffect` | The codes of `codes` that mean the request had no effect |
 | `preLookup` | The codes of `codes` the server answers before it reads the idempotency key's record |
 | `setsAccount` | `true` on a request whose answer can sign in or out |
-| `replay` | How the server knows the call when it is sent again. `{windowMs}` on a write with a key: it keeps the answer that long, and the call needs `opts.key`. `{tag: true}` on a `PUT` or `DELETE` with `If-Match`, which takes no key; with `gone`, the code of a `DELETE` that means it is done, such as `{tag: true, gone: "job_missing"}`. `clientRequest` itself sends once |
+| `replay` | How the server knows the call when it is sent again. `{windowMs}` on a write with a key: it keeps the answer that long, and the call needs `opts.key`. `{tag: true}` on a `PUT` or `DELETE` whose `If-Match` is one strong tag, which takes no key, no `setsAccount` and no body of bytes. A `DELETE` also names in `gone` the one of `codes` that says on a repeat that it is done, such as `{tag: true, gone: "job_missing"}`. `clientRequest` itself sends once |
 | `ifNoneMatch` | A validator for a conditional GET. A 304 then answers `{ok: true, status: 304, notModified: true}` |
 
 | Option | Meaning |
