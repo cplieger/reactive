@@ -131,7 +131,7 @@ A request answers `invalid`, with nothing sent, when:
 
 ## A write that is sent again
 
-A connection can break after the server ran a write and before its answer arrives. Then nobody at the page knows whether it was saved. A write whose spec has `replay` is sent again by itself until an answer says how it ended. The server knows the repeat and runs the write at most once: by an idempotency key, which `clientRequest` makes for each call, or by the tag in `If-Match`. The rules are the API's own, in httpwire's [Sending a write again](https://github.com/cplieger/go/blob/main/httpwire/docs/concepts/resend.md).
+A connection can break after the server ran a write and before its answer arrives. Then nobody at the page knows whether it was saved. A write whose spec has `replay` is sent again by itself until an answer says how it ended. The server knows the repeat and runs the write at most once: by an idempotency key, which `clientRequest` makes for each call, or by the tag in `If-Match`. The rules are the API's own, in httpwire's [Sending a write again](https://github.com/cplieger/go/blob/dev/httpwire/docs/concepts/resend.md).
 
 ```typescript
 const res = await clientRequest(spec, decodeNote, {
@@ -153,7 +153,7 @@ if (res.ok) {
 - The pause is 1 second and doubles each time. It is longer when the answer asks for more. `onAgain` is called before each pause with what the last sending came back with.
 - It is sent for at most half of `replay.windowMs` under a key, and for 2 minutes under a tag, counted from the first sending. When the next sending would come later than that, the write ends at once. The last sending still has its own time limit, `timeoutMs`.
 - A `DELETE` that finds the thing gone when it is sent again is a success, with the declared status that has no body and `data` `undefined`.
-- It ends with `cancelled` when you abort `signal` or when the account changes. What is on its way to the server then still arrives.
+- It ends when you abort `signal`, with `cancelled`, and when the account changes, with `cancelled` or the last refusal. What is on its way to the server then still arrives.
 - A write without `replay`, such as a sign-in or an upload, is sent once.
 
 `mayHaveRun` is on every failure. `false` is certain: nothing was sent, or each sending was refused with a code that `noEffect` lists, other than `idempotency_in_flight`. `true` means that the write may have run, also when the last sending was refused, because the refusal says nothing about the one before it. Say so, and read what is there now before the person acts again. On a read it is always `false`.

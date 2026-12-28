@@ -282,6 +282,7 @@ describe("prepare refuses, so nothing is sent,", () => {
         ...tagged,
         method: "DELETE",
         route: "DELETE /api/notes/{id}",
+        answers: { 204: { body: "none" } },
         replay: { tag: true, gone: "no" },
       },
     ],

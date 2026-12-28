@@ -1,6 +1,7 @@
 import { RESEND_CASES, type ResendAnswer } from "@cplieger/httpwire/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { accountChanged } from "./account.js";
 import {
   _resetClientForTest,
   clientRequest,
@@ -27,6 +28,8 @@ afterEach(() => {
 
 const head = { "Content-Type": "application/json", "Wire-Version": WIRE };
 
+const proxy = (status: number) => new Response("<h1>Bad gateway</h1>", { status });
+
 /** The answer of one sending, `afterMs` after it. */
 async function answer(a: ResendAnswer): Promise<Response> {
   if (a.afterMs !== undefined) {
@@ -45,7 +48,7 @@ async function answer(a: ResendAnswer): Promise<Response> {
         { headers: head },
       );
     case "proxy":
-      return new Response("<h1>Bad gateway</h1>", { status: 502 });
+      return proxy(502);
     case "other":
       return new Response("<h1>Sign in</h1>", { headers: { "Content-Type": "text/html" } });
     case "success":
@@ -177,6 +180,7 @@ describe("a write that is sent again", () => {
 
   it("ends when the page ends it, in a pause too", async () => {
     const { sent } = server(LOST);
+    const began = performance.now();
     const ctrl = new AbortController();
     const pending = clientRequest(KEYED, (v) => v, { signal: ctrl.signal });
     await vi.advanceTimersByTimeAsync(500);
@@ -188,9 +192,20 @@ describe("a write that is sent again", () => {
       sent: true,
       mayHaveRun: true,
     });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(sent).toHaveLength(1);
+    expect(performance.now() - began).toBe(500);
     expect(vi.getTimerCount()).toBe(0);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("leaves nothing on the page's signal after a pause", async () => {
+    server(LOST, DONE);
+    const { signal } = new AbortController();
+    const hear = vi.spyOn(signal, "addEventListener");
+    await ended(clientRequest(KEYED, (v) => v, { signal }));
+    const ends = hear.mock.calls.flatMap(([, , how]) =>
+      typeof how === "object" && how.signal !== undefined ? [how.signal.aborted] : [],
+    );
+    expect(ends).toEqual([true]);
   });
 
   it("tells the page nothing more once it has ended the call, whatever still comes", async () => {
@@ -215,6 +230,7 @@ describe("a write that is sent again", () => {
       noEffect: true,
     } as const;
     server(busy);
+    const began = performance.now();
     const ctrl = new AbortController();
     const pending = clientRequest(write("PUT", { tag: true }, [busy]), (v) => v, {
       signal: ctrl.signal,
@@ -222,7 +238,79 @@ describe("a write that is sent again", () => {
         ctrl.abort();
       },
     });
-    expect(await ended(pending)).toMatchObject({ failure: "cancelled", mayHaveRun: false });
+    expect(await pending).toMatchObject({ failure: "cancelled", mayHaveRun: false });
+    expect(performance.now()).toBe(began);
+  });
+
+  it.each([502, 503, 504])("takes a proxy's own %i for no answer", async (status) => {
+    let sent = 0;
+    configureClient({
+      fetchFn: () => (++sent === 1 ? Promise.resolve(proxy(status)) : answer(DONE)),
+    });
+    expect((await ended(clientRequest(KEYED, (v) => v))).ok).toBe(true);
+    expect(sent).toBe(2);
+  });
+
+  it("takes a refusal that is not about this moment for an answer, whenever it was made", async () => {
+    const forbidden = {
+      kind: "refusal",
+      status: 403,
+      code: "auth_forbidden",
+      noEffect: true,
+      preLookup: true,
+    } as const;
+    const { sent } = server(forbidden);
+    const r = await ended(clientRequest(write("PUT", { tag: true }, [forbidden]), (v) => v));
+    expect(r).toMatchObject({ code: "auth_forbidden", mayHaveRun: false });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("ends at once in a pause when another account comes", async () => {
+    server(LOST);
+    const began = performance.now();
+    const pending = clientRequest(KEYED, (v) => v);
+    await vi.advanceTimersByTimeAsync(500);
+    accountChanged();
+    expect(await pending).toMatchObject({ failure: "cancelled", mayHaveRun: true });
+    expect(performance.now() - began).toBe(500);
+  });
+
+  it("tells the page nothing more once another account has come", async () => {
+    configureClient({
+      fetchFn: () => {
+        accountChanged();
+        return Promise.reject(new TypeError("lost"));
+      },
+    });
+    const onAgain = vi.fn();
+    const r = await clientRequest(KEYED, (v) => v, { onAgain });
+    expect(r).toMatchObject({ failure: "cancelled", mayHaveRun: true });
+    expect(onAgain).not.toHaveBeenCalled();
+  });
+
+  it("calls a success open that came for the account before", async () => {
+    server(DONE);
+    const r = await clientRequest(KEYED, () => accountChanged());
+    expect(r).toMatchObject({ ok: false, failure: "cancelled", mayHaveRun: true });
+  });
+
+  it("knows that nothing was done when refusals alone came before another account", async () => {
+    const busy = {
+      kind: "refusal",
+      status: 503,
+      code: "store_unavailable",
+      noEffect: true,
+    } as const;
+    server(busy);
+    const ctrl = new AbortController();
+    const pending = clientRequest(write("PUT", { tag: true }, [busy]), (v) => v, {
+      signal: ctrl.signal,
+      onAgain: () => {
+        accountChanged();
+        ctrl.abort();
+      },
+    });
+    expect(await pending).toMatchObject({ failure: "cancelled", mayHaveRun: false });
   });
 
   it.each([
