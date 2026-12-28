@@ -19,6 +19,10 @@ Each of these sections is a breaking change since 2.4, newest first. An app that
 - [A keyed write that may have run is replayed inside its window](#a-keyed-write-that-may-have-run-is-replayed-inside-its-window)
 - [A failed write is resent or rolled back only when it ran nothing](#a-failed-write-is-resent-or-rolled-back-only-when-it-ran-nothing)
 
+## A call can be known again by its tag
+
+`EndpointSpec.replay` is `{ windowMs }` or, on a call with `If-Match`, `{ tag: true }` for a `PUT` and `{ tag: true, gone }` for a `DELETE`. Nothing is sent again by it yet. Edit: only where your own code reads `spec.replay` or passes it on. Its `windowMs` may be `undefined` now, so test for that first. The type is exported as `Replay`.
+
 ## An API has a version number in place of a fingerprint
 
 httpwire names an API's version `3.4` where it sent 16 hex digits, and `clientRequest`, `createFetch` and `apiAction` follow its rule: a server serves a page when the first number is the same and the server's second number is not lower. Before, every change of the API made each open page old. Now only a change that an open page cannot live with does.

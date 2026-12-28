@@ -34,6 +34,19 @@ export type AnswerShape =
   | { readonly body: "json" }
   | { readonly body: "bytes"; readonly types: readonly string[] };
 
+/** How the server knows a call it is sent again. By a key it keeps the answer of for `windowMs`,
+ *  or by the `If-Match` the call carries: a `PUT` or `DELETE` whose tag it made old itself. Only
+ *  one strong tag does that: `*` matches again after the call has run. */
+export type Replay =
+  | { readonly windowMs: number; readonly tag?: undefined; readonly gone?: undefined }
+  | {
+      readonly tag: true;
+      /** On a `DELETE`, and only there: the code that says on a repeat that it is done, such as
+       *  `job_missing`. */
+      readonly gone?: string | undefined;
+      readonly windowMs?: undefined;
+    };
+
 /**
  * One request of a generated client: what its row declares and what this call sends. `S` is the
  * row's declared 2xx statuses and `M` its method (GET, HEAD, POST, PUT, PATCH or DELETE), as literals.
@@ -64,8 +77,9 @@ export interface EndpointSpec<S extends number = number, M extends string = stri
   readonly noEffect: readonly string[];
   /** The codes of `codes` answered before any key state was read. */
   readonly preLookup: readonly string[];
-  /** A Keyed row's replay window; such a call needs `opts.key`. */
-  readonly replay?: { readonly windowMs: number };
+  /** How the call may be sent again. One with `windowMs` needs `opts.key`, one with `tag` takes
+   *  none. `clientRequest` itself sends once. */
+  readonly replay?: Replay;
 }
 
 /** A conditional GET: `ifNoneMatch` is sent as If-None-Match, and a 304 answers {@link NotModified}. */
@@ -155,7 +169,7 @@ export interface ClientOpts {
   readonly signal?: AbortSignal;
   /** The transport's own timeout for this call, {@link API_TIMEOUT_MS} by default; 0 has already fired. */
   readonly timeoutMs?: number;
-  /** A Keyed call's idempotency key, required exactly when the spec has `replay`. */
+  /** A Keyed call's idempotency key, required exactly when the spec's `replay` has a window. */
   readonly key?: string;
   /** The account hint of the answer that filled the view this call acts on, unquoted as `accountHintOf` reads it, `""` signed out, sent as `Account-Expect`. */
   readonly expect?: string;
@@ -341,6 +355,9 @@ function shapeOf(v: unknown): AnswerShape | undefined {
   return s?.body === "bytes" && isStrings(types) ? { body: "bytes", types } : undefined;
 }
 
+/** One strong entity tag. */
+const STRONG_TAG = /^"[\x21\x23-\x7e\x80-\xff]*"$/;
+
 /**
  * @internal httpwire's client contract, rule 1, in wiregen's "Transport module" section: build
  * the request `spec` and `opts` describe, or answer `undefined` when it cannot be built or breaks
@@ -373,7 +390,7 @@ export function prepare(
   const answers = ownCopy(s.answers);
   const body: Fields<"kind" | "value" | "type"> | undefined =
     s.body === undefined ? undefined : ownCopy(s.body);
-  const replay: Fields<"windowMs"> | undefined =
+  const replay: Fields<"windowMs" | "tag" | "gone"> | undefined =
     s.replay === undefined ? undefined : ownCopy(s.replay);
   const rowHeaders = s.headers === undefined ? {} : ownCopy(s.headers);
   const { signal, timeoutMs, key, expect, keepalive, passive } = o;
@@ -421,7 +438,29 @@ export function prepare(
     if (key !== undefined) {
       return undefined;
     }
+  } else if (replay.tag !== undefined) {
+    const { tag, gone, windowMs } = replay;
+    const tags = Object.entries(rowHeaders)
+      .filter(([name]) => name.toLowerCase() === "if-match")
+      .map(([, value]) => value);
+    if (
+      tag !== true ||
+      windowMs !== undefined ||
+      !(method === "PUT" || method === "DELETE") ||
+      tags.length !== 1 ||
+      typeof tags[0] !== "string" ||
+      !STRONG_TAG.test(tags[0]) ||
+      setsAccount === true ||
+      key !== undefined ||
+      body?.kind === "bytes" ||
+      (method === "DELETE"
+        ? !(typeof gone === "string" && codes.includes(gone))
+        : gone !== undefined)
+    ) {
+      return undefined;
+    }
   } else if (
+    replay.gone !== undefined ||
     typeof replay.windowMs !== "number" ||
     !Number.isSafeInteger(replay.windowMs) ||
     replay.windowMs <= 0 ||

@@ -43,6 +43,7 @@ const save: EndpointSpec = {
   noEffect: ["stale_version"],
   preLookup: [],
 };
+const tagged: EndpointSpec = { ...save, replay: { tag: true } };
 const register: EndpointSpec = {
   method: "POST",
   wire: WIRE,
@@ -257,6 +258,39 @@ describe("prepare refuses, so nothing is sent,", () => {
     ["replay on a GET", { ...read, replay: { windowMs: 90_000 } }, { key: KEY }],
     ["replay on a HEAD", { ...read, method: "HEAD", replay: { windowMs: 90_000 } }, { key: KEY }],
     ["replay without a window", { ...register, replay: {} as never }, { key: KEY }],
+    ["replay by a tag on a POST", { ...tagged, method: "POST", route: "POST /api/notes/{id}" }],
+    [
+      "replay by a tag with a body of bytes",
+      { ...tagged, body: { kind: "bytes", value: new Blob(["a"]), type: "image/png" } },
+    ],
+    [
+      "replay by a tag on a DELETE that does not say what gone is",
+      { ...tagged, method: "DELETE", route: "DELETE /api/notes/{id}" },
+    ],
+    ["replay by a tag without If-Match", { ...tagged, headers: {} }],
+    ["replay by any tag", { ...tagged, headers: { "If-Match": "*" } }],
+    ["replay by a weak tag", { ...tagged, headers: { "If-Match": 'W/"a"' } }],
+    ["replay by one of two tags", { ...tagged, headers: { "If-Match": '"a", "b"' } }],
+    ["replay by two headers", { ...tagged, headers: { "If-Match": '"a"', "if-match": '"b"' } }],
+    ["replay by a tag with a key", tagged, { key: KEY }],
+    ["replay by a tag and a window", { ...tagged, replay: { tag: true, windowMs: 1 } as never }],
+    ["replay by a tag that is not true", { ...tagged, replay: { tag: "yes" } as never }],
+    ["replay by a tag with setsAccount", { ...tagged, setsAccount: true }],
+    ["a code for gone on a PUT", { ...tagged, replay: { tag: true, gone: "stale_version" } }],
+    [
+      "a code for gone that the call does not have",
+      {
+        ...tagged,
+        method: "DELETE",
+        route: "DELETE /api/notes/{id}",
+        replay: { tag: true, gone: "no" },
+      },
+    ],
+    [
+      "a code for gone beside a window",
+      { ...register, replay: { windowMs: 1, gone: "x" } as never },
+      { key: KEY },
+    ],
     [
       "replay with an endless window",
       { ...register, replay: { windowMs: Infinity } },
@@ -288,6 +322,22 @@ describe("prepare refuses, so nothing is sent,", () => {
 
   it.each(cases)("%s", (_, spec, opts) => {
     expect(prepare(spec, opts)).toBeUndefined();
+  });
+});
+
+describe("prepare takes", () => {
+  it("a write that is known again by its tag, whatever the case of the header", () => {
+    expect(prepare(tagged, undefined)).toBeDefined();
+    expect(prepare({ ...tagged, headers: { "if-match": '"a"' } }, undefined)).toBeDefined();
+    const { body: _, ...rest } = tagged;
+    const remove: EndpointSpec = {
+      ...rest,
+      method: "DELETE",
+      route: "DELETE /api/notes/{id}",
+      codes: ["note_missing", "stale_version"],
+      replay: { tag: true, gone: "note_missing" },
+    };
+    expect(prepare(remove, undefined)).toBeDefined();
   });
 });
 
