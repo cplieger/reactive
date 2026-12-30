@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { el } from "./el.js";
+import { el, type AttrValue } from "./el.js";
 import { patch } from "./reconcile-tree.js";
 
 let host: HTMLElement | undefined;
@@ -16,13 +16,17 @@ type Entries = readonly (string | Entry | readonly string[])[];
 
 const option = (one: string | Entry): HTMLOptionElement => {
   const { value, key } = typeof one === "string" ? { value: one } : one;
-  return el("option", { value, ...(key === true && { "data-id": value }) }, value);
+  return el(
+    "option",
+    { value, ...(key === true && { "data-id": value }) },
+    value,
+  ) as HTMLOptionElement;
 };
 /** A select of `entries`, a list among them being a group, with `chosen`. */
 function select(
   entries: Entries,
   chosen: readonly string[],
-  attrs: Readonly<Record<string, unknown>> = {},
+  attrs: Record<string, AttrValue> = {},
 ): HTMLSelectElement {
   const made = el(
     "select",
@@ -32,7 +36,7 @@ function select(
         ? el("optgroup", { label: one.join(" ") }, ...(one as string[]).map(option))
         : option(one as string | Entry),
     ),
-  );
+  ) as HTMLSelectElement;
   made.selectedIndex = -1;
   for (const one of made.options) {
     if (chosen.includes(one.value)) {
