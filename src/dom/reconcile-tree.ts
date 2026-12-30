@@ -103,7 +103,10 @@ export function patch(
       newChildren.push(child);
     }
   }
+  // A select inside chooses for its groups as well.
+  const choice = nodeName(parent) === "OPTGROUP" ? choiceOf(newChildren) : undefined;
   reconcileChildren(parent, newChildren);
+  choice?.(parent as HTMLSelectElement);
 }
 
 /** Reconcile a parent node's children against a new set of child nodes, patching in place.
@@ -184,6 +187,7 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
     }
   }
 
+  const choice = nodeName(parent) === "SELECT" ? choiceOf(newChildren) : undefined;
   place(parent, seats);
 
   for (const [host, template] of hosts) {
@@ -197,6 +201,39 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
       reconcileChildren(host, Array.from(childNodes(template)));
     }
   }
+  choice?.(parent as HTMLSelectElement);
+}
+
+/** The options among `nodes` and in their groups. */
+const optionsIn = (nodes: readonly Node[]): readonly HTMLOptionElement[] =>
+  nodes.flatMap((node) =>
+    nodeName(node) === "OPTION"
+      ? [node as HTMLOptionElement]
+      : optionsIn(Array.from(childNodes(node))),
+  );
+
+/** Reads which options of `template` are chosen, to choose the same in the
+ *  select it is patched into. A select that loses or gets an option may choose
+ *  another one by itself, and each move of a patch does that to both
+ *  (https://html.spec.whatwg.org/multipage/form-elements.html#selectedness-setting-algorithm). */
+function choiceOf(template: readonly Node[]): (select: HTMLSelectElement) => void {
+  const chosen = optionsIn(template).map((option) => option.selected);
+  const isWhole = template.some((node) => nodeName(parentNode(node) ?? node) === "SELECT");
+  return (select) => {
+    if (isWhole && !chosen.includes(true)) {
+      select.selectedIndex = -1;
+      return;
+    }
+    const options = optionsIn(Array.from(childNodes(select)));
+    // The chosen ones first: without any, the select would choose by itself.
+    for (const is of [true, false]) {
+      for (const [i, option] of options.entries()) {
+        if (chosen[i] === is && option.selected !== is) {
+          option.selected = is;
+        }
+      }
+    }
+  };
 }
 
 /** Makes the children of `parent` exactly `seats`, in order. A node named twice
@@ -292,9 +329,9 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
     patchOpen(oldEl, hasAttribute(newEl, "open"));
   }
 
-  // `checked`, `indeterminate`, `selected` and `value` are IDL properties whose
-  // attributes are only defaults or absent, so the loops above never reach the
-  // live state (docs/dom.md has the caret obligation). canPatch guarantees both
+  // `checked`, `indeterminate` and `value` are IDL properties whose attributes
+  // are only defaults or absent, so the loops above never reach the live state
+  // (docs/dom.md has the caret obligation, choiceOf the options of a select). canPatch guarantees both
   // nodes share a nodeName, so one side picks the branch.
   if (name === "INPUT") {
     const oldInput = oldEl as HTMLInputElement;
@@ -319,12 +356,6 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
     const newArea = newEl as HTMLTextAreaElement;
     if (oldArea.value !== newArea.value) {
       oldArea.value = newArea.value;
-    }
-  } else if (name === "OPTION") {
-    const oldOption = oldEl as HTMLOptionElement;
-    const newOption = newEl as HTMLOptionElement;
-    if (oldOption.selected !== newOption.selected) {
-      oldOption.selected = newOption.selected;
     }
   }
 
