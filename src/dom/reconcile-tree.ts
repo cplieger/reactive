@@ -103,10 +103,7 @@ export function patch(
       newChildren.push(child);
     }
   }
-  // A select inside chooses for its groups as well.
-  const choice = nodeName(parent) === "OPTGROUP" ? choiceOf(newChildren) : undefined;
   reconcileChildren(parent, newChildren);
-  choice?.(parent as HTMLSelectElement);
 }
 
 /** Reconcile a parent node's children against a new set of child nodes, patching in place.
@@ -115,7 +112,10 @@ export function patch(
  * the same call for a `Node[]`, with string, fragment and nullish handling on
  * top.
  */
-export function reconcileChildren(parent: Node, newChildren: Node[]): void {
+export function reconcileChildren(parent: Node, newChildren: Node[], outer?: Chosen): void {
+  const isOwn = outer === undefined && ["SELECT", "OPTGROUP"].includes(nodeName(parent));
+  const chosen = isOwn ? chosenIn(newChildren) : outer;
+
   // A node the caller NAMED is reserved for itself (tier 1), so tiers 2 and 3
   // never hand it to another child: a second claim would remove it as a tag
   // mismatch or patch another child's content into it.
@@ -187,7 +187,6 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
     }
   }
 
-  const choice = nodeName(parent) === "SELECT" ? choiceOf(newChildren) : undefined;
   place(parent, seats);
 
   for (const [host, template] of hosts) {
@@ -197,12 +196,38 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
         host.textContent = template.textContent;
       }
     } else if (type === 1) {
+      const isBlank =
+        nodeName(template) === "SELECT" && (template as HTMLSelectElement).selectedIndex === -1;
       patchAttrs(host as HTMLElement, template as HTMLElement);
-      reconcileChildren(host, Array.from(childNodes(template)));
+      if (nodeName(host) === "OPTION") {
+        patchChosen(host as HTMLOptionElement, template as HTMLOptionElement, chosen);
+      }
+      reconcileChildren(host, Array.from(childNodes(template)), chosen);
+      if (isBlank && (host as HTMLSelectElement).selectedIndex !== -1) {
+        (host as HTMLSelectElement).selectedIndex = -1;
+      }
     }
   }
-  choice?.(parent as HTMLSelectElement);
+  if (isOwn && chosen !== undefined) {
+    // The chosen ones first: without any, a select would choose by itself.
+    for (const is of [true, false]) {
+      for (const option of optionsIn(Array.from(childNodes(parent)))) {
+        if (chosen.get(option) === is && option.selected !== is) {
+          option.selected = is;
+        }
+      }
+    }
+  }
 }
+
+/** Which options of a select are to be chosen, read before anything moved. A
+ *  select that loses or gets an option may choose another one by itself, and a
+ *  patch moves options out of the template's select into the kept one
+ *  (https://html.spec.whatwg.org/multipage/form-elements.html#selectedness-setting-algorithm). */
+type Chosen = Map<Node, boolean>;
+
+const chosenIn = (nodes: readonly Node[]): Chosen =>
+  new Map(optionsIn(nodes).map((option) => [option, option.selected]));
 
 /** The options among `nodes` and in their groups. */
 const optionsIn = (nodes: readonly Node[]): readonly HTMLOptionElement[] =>
@@ -212,28 +237,18 @@ const optionsIn = (nodes: readonly Node[]): readonly HTMLOptionElement[] =>
       : optionsIn(Array.from(childNodes(node))),
   );
 
-/** Reads which options of `template` are chosen, to choose the same in the
- *  select it is patched into. A select that loses or gets an option may choose
- *  another one by itself, and each move of a patch does that to both
- *  (https://html.spec.whatwg.org/multipage/form-elements.html#selectedness-setting-algorithm). */
-function choiceOf(template: readonly Node[]): (select: HTMLSelectElement) => void {
-  const chosen = optionsIn(template).map((option) => option.selected);
-  const isWhole = template.some((node) => nodeName(parentNode(node) ?? node) === "SELECT");
-  return (select) => {
-    if (isWhole && !chosen.includes(true)) {
-      select.selectedIndex = -1;
-      return;
-    }
-    const options = optionsIn(Array.from(childNodes(select)));
-    // The chosen ones first: without any, the select would choose by itself.
-    for (const is of [true, false]) {
-      for (const [i, option] of options.entries()) {
-        if (chosen[i] === is && option.selected !== is) {
-          option.selected = is;
-        }
-      }
-    }
-  };
+/** A kept option takes the template's `selected`, inside a select once all of
+ *  them have their places. */
+function patchChosen(
+  option: HTMLOptionElement,
+  template: HTMLOptionElement,
+  chosen: Chosen | undefined,
+): void {
+  if (chosen !== undefined) {
+    chosen.set(option, chosen.get(template) === true);
+  } else if (option.selected !== template.selected) {
+    option.selected = template.selected;
+  }
 }
 
 /** Makes the children of `parent` exactly `seats`, in order. A node named twice
@@ -331,8 +346,9 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
 
   // `checked`, `indeterminate` and `value` are IDL properties whose attributes
   // are only defaults or absent, so the loops above never reach the live state
-  // (docs/dom.md has the caret obligation, choiceOf the options of a select). canPatch guarantees both
-  // nodes share a nodeName, so one side picks the branch.
+  // (docs/dom.md has the caret obligation; patchChosen does an option's
+  // `selected`). canPatch guarantees both nodes share a nodeName, so one side
+  // picks the branch.
   if (name === "INPUT") {
     const oldInput = oldEl as HTMLInputElement;
     const newInput = newEl as HTMLInputElement;

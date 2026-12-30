@@ -74,6 +74,7 @@ describe("the choice of a select", () => {
     ["with one more in a group", [["a", "b"], "c"], ["a"], [["a", "b", "x"], "c"], ["x"]],
     ["with a whole new group", ["a"], ["a"], ["a", ["b", "c"]], ["c"]],
     ["where nothing is chosen", ["a", "b"], ["b"], ["a", "b", "c"], []],
+    ["where nothing is chosen in its groups", [["a", "b"]], ["b"], [["a", "b", "c"]], []],
   ])("is the new one's, %s", (_, before, was, after, is) => {
     expect(patched(select(before, was), select(after, is))).toEqual(is);
   });
@@ -104,7 +105,46 @@ describe("the choice of a select", () => {
     expect((host as HTMLSelectElement).value).toBe("a");
   });
 
-  it("is not written where it is the same, so a reset still finds the first one", () => {
+  it("is that of its own options, of which one is named twice", () => {
+    const own = select(["a", "b"], ["b"]);
+    host = own;
+    document.body.append(host);
+    const [a, b] = [...own.options] as [HTMLOptionElement, HTMLOptionElement];
+    patch(own, a, b, a);
+    expect([...own.options]).toEqual([b, a]);
+    expect(own.selectedOptions[0]).toBe(b);
+  });
+
+  it("is that of an option out of another select, in a group of several choices", () => {
+    host = select([["a"]], ["a"], { multiple: true });
+    document.body.append(host);
+    const other = select(["a", "b"], ["b"]);
+    patch(host.querySelector("optgroup")!, other.options[0]);
+    expect((host as HTMLSelectElement).selectedOptions).toHaveLength(0);
+  });
+
+  it("is kept for options outside of a select", () => {
+    host = el("datalist", {}, el("option", { value: "a" }));
+    patch(host, el("option", { value: "a", selected: true }));
+    expect((host.firstElementChild as HTMLOptionElement).selected).toBe(true);
+  });
+
+  it("goes back to the default of the new one when its form is reset", () => {
+    const form = document.createElement("form");
+    form.innerHTML = "<select><option>a</option><option selected>b</option></select>";
+    host = form;
+    document.body.append(form);
+    const after = document.createElement("select");
+    after.innerHTML = "<option>a</option><option selected>b</option><option>c</option>";
+    after.value = "c";
+    patch(form, after);
+    const box = form.firstElementChild as HTMLSelectElement;
+    expect(box.value).toBe("c");
+    form.reset();
+    expect(box.value).toBe("b");
+  });
+
+  it("is not written where it is the same, so it still follows its attribute", () => {
     const form = el("form", {}, select([], []));
     const box = form.firstElementChild as HTMLSelectElement;
     box.innerHTML = "<option>a</option><option selected>b</option>";
