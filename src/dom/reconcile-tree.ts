@@ -112,7 +112,10 @@ export function patch(
  * the same call for a `Node[]`, with string, fragment and nullish handling on
  * top.
  */
-export function reconcileChildren(parent: Node, newChildren: Node[]): void {
+export function reconcileChildren(parent: Node, newChildren: Node[], outer?: Chosen): void {
+  const isOwn = outer === undefined && ["SELECT", "OPTGROUP"].includes(nodeName(parent));
+  const chosen = isOwn ? chosenIn(newChildren) : outer;
+
   // A node the caller NAMED is reserved for itself (tier 1), so tiers 2 and 3
   // never hand it to another child: a second claim would remove it as a tag
   // mismatch or patch another child's content into it.
@@ -193,9 +196,58 @@ export function reconcileChildren(parent: Node, newChildren: Node[]): void {
         host.textContent = template.textContent;
       }
     } else if (type === 1) {
+      const isBlank =
+        nodeName(template) === "SELECT" && (template as HTMLSelectElement).selectedIndex === -1;
       patchAttrs(host as HTMLElement, template as HTMLElement);
-      reconcileChildren(host, Array.from(childNodes(template)));
+      if (nodeName(host) === "OPTION") {
+        patchChosen(host as HTMLOptionElement, template as HTMLOptionElement, chosen);
+      }
+      reconcileChildren(host, Array.from(childNodes(template)), chosen);
+      if (isBlank && (host as HTMLSelectElement).selectedIndex !== -1) {
+        (host as HTMLSelectElement).selectedIndex = -1;
+      }
     }
+  }
+  if (isOwn && chosen !== undefined) {
+    // The chosen ones first: without any, a select would choose by itself.
+    for (const is of [true, false]) {
+      for (const option of optionsIn(Array.from(childNodes(parent)))) {
+        if (chosen.get(option) === is && option.selected !== is) {
+          option.selected = is;
+        }
+      }
+    }
+  }
+}
+
+/** Which options of a select are to be chosen, read before anything moved. A
+ *  select that loses or gets an option may choose another one by itself, and a
+ *  patch moves options out of the template's select into the kept one
+ *  (https://html.spec.whatwg.org/multipage/form-elements.html#selectedness-setting-algorithm). */
+type Chosen = Map<Node, boolean>;
+
+const chosenIn = (nodes: readonly Node[]): Chosen =>
+  new Map(optionsIn(nodes).map((option) => [option, option.selected]));
+
+/** The options among `nodes` and in their groups. */
+const optionsIn = (nodes: readonly Node[]): readonly HTMLOptionElement[] =>
+  nodes.flatMap((node) =>
+    nodeName(node) === "OPTION"
+      ? [node as HTMLOptionElement]
+      : optionsIn(Array.from(childNodes(node))),
+  );
+
+/** A kept option takes the template's `selected`, inside a select once all of
+ *  them have their places. */
+function patchChosen(
+  option: HTMLOptionElement,
+  template: HTMLOptionElement,
+  chosen: Chosen | undefined,
+): void {
+  if (chosen !== undefined) {
+    chosen.set(option, chosen.get(template) === true);
+  } else if (option.selected !== template.selected) {
+    option.selected = template.selected;
   }
 }
 
@@ -292,10 +344,11 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
     patchOpen(oldEl, hasAttribute(newEl, "open"));
   }
 
-  // `checked`, `indeterminate`, `selected` and `value` are IDL properties whose
-  // attributes are only defaults or absent, so the loops above never reach the
-  // live state (docs/dom.md has the caret obligation). canPatch guarantees both
-  // nodes share a nodeName, so one side picks the branch.
+  // `checked`, `indeterminate` and `value` are IDL properties whose attributes
+  // are only defaults or absent, so the loops above never reach the live state
+  // (docs/dom.md has the caret obligation; patchChosen does an option's
+  // `selected`). canPatch guarantees both nodes share a nodeName, so one side
+  // picks the branch.
   if (name === "INPUT") {
     const oldInput = oldEl as HTMLInputElement;
     const newInput = newEl as HTMLInputElement;
@@ -319,12 +372,6 @@ function patchAttrs(oldEl: HTMLElement, newEl: HTMLElement): void {
     const newArea = newEl as HTMLTextAreaElement;
     if (oldArea.value !== newArea.value) {
       oldArea.value = newArea.value;
-    }
-  } else if (name === "OPTION") {
-    const oldOption = oldEl as HTMLOptionElement;
-    const newOption = newEl as HTMLOptionElement;
-    if (oldOption.selected !== newOption.selected) {
-      oldOption.selected = newOption.selected;
     }
   }
 
